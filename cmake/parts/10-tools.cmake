@@ -20,6 +20,7 @@ qilin_tool(qilin_recomp)
 
 add_executable(qilin recomp/src/main.cpp)
 target_link_libraries(qilin PRIVATE qilin_recomp qilin_warnings)
+target_compile_definitions(qilin PRIVATE QILIN_VERSION="${PROJECT_VERSION}")
 qilin_tool(qilin)
 if(WIN32)
     target_link_libraries(qilin PRIVATE shell32)  # CommandLineToArgvW (qilin/command_line.hpp)

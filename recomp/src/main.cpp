@@ -181,6 +181,7 @@ constexpr cli::Command kCommands[] = {
 
 int cmd_help(const Args&) {
     std::println("usage: qilin <command> ...  (<game>: a PS2 disc image (.iso) or a folder of its files)");
+    std::println("       qilin --version");
     for (const cli::Command& c : kCommands) std::println("  qilin {} {}\n      {}", c.name, c.usage, c.summary);
     return 0;
 }
@@ -195,6 +196,10 @@ int main(int argc, char** argv) {
             return 2;
         }
         const std::string_view name = line.values()[1];
+        if (name == "--version") {  // (the player kit's checks and the launcher's updater compare it with the release)
+            std::println("qilin {}", QILIN_VERSION);
+            return 0;
+        }
         for (const cli::Command& c : kCommands)
             if (c.name == name) return c.run(Args::parse(line.count() - 2, line.values() + 2));
         std::println(stderr, "qilin: unknown command \"{}\" (qilin help lists them)", name);
