@@ -582,8 +582,8 @@ void Iop::rpc_call(uint32_t id, uint32_t fn, std::span<const uint8_t> send, std:
     RpcCall call{*this, id, fn, std::span<const uint8_t>(buff, send.size()), std::vector<uint8_t>(recv.size()), 0, true, {}};
     s.server.handler(call);
     for (const auto& [address, bytes] : call.ee_writes)
-        std::memcpy(ee_ptr(address, static_cast<uint32_t>(bytes.size())), bytes.data(), bytes.size());
-    std::memcpy(recv.data(), call.recv.data(), recv.size());
+        if (!bytes.empty()) std::memcpy(ee_ptr(address, static_cast<uint32_t>(bytes.size())), bytes.data(), bytes.size());
+    if (!recv.empty()) std::memcpy(recv.data(), call.recv.data(), recv.size());
 }
 
 // ---- Modules ----
