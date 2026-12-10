@@ -47,6 +47,16 @@ classified in `known_difference` (anything else fails):
   The first CI run settles them; then the rules should be narrowed to the exact difference.
 - `div zero,a,b` vs older binutils' `div a,b`; sync's stype spelling.
 
+Added after the first CI run (Ubuntu 24.04's `binutils-mips-linux-gnu`), each checked against the R5900 manuals:
+
+- binutils decodes what the R5900 lacks: `jalx` (opcode 0x1D, no MIPS16), `cfc0`/`ctc0`, and the FPU's
+  `round`/`trunc`/`ceil`/`floor` and `cvt.l.s`.
+- binutils has no entry for the VU0 macro broadcast-Q/I forms (`vaddq` ... `vminii`), their ACC forms (`vaddaq` ...
+  `vmsubai`) or `vsqrt`, and prints them as `c2 <imm25>`; it takes `vilwr`/`viswr` only with one field in dest.
+- `sqrt.s fd,ft` on the R5900 (fs reserved) vs binutils' generic `sqrt.s fd,fs`; function 0x24 is `cvt.w.s` in the
+  manuals and `trunc.w.s` in binutils.
+- Spelling: shift amounts in decimal vs hex, `not rd,rs` vs `nor rd,rs,zero`, FCR0 as `$0` vs `c1_fir`.
+
 ## Control flow (`ee_cfg`)
 
 The ELF has one RWX segment (`.text`, data, VU microcode packets, strings, ...), no symbols. The pass:

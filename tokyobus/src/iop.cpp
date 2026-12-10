@@ -384,7 +384,7 @@ void Iop::send_command(uint32_t cid, std::span<const uint8_t> payload, uint32_t 
     const uint32_t size = 16 + ((static_cast<uint32_t>(payload.size()) + 15) & ~15u);
     put_header(r, size, cid);
     wr32(r.packet.data() + 12, opt);
-    std::memcpy(r.packet.data() + 16, payload.data(), payload.size());
+    if (!payload.empty()) std::memcpy(r.packet.data() + 16, payload.data(), payload.size());
     r.writes = std::move(writes);
     r.due = now() + delay_cycles;
     if (!sif_.replies.empty()) r.due = std::max(r.due, sif_.replies.back().due);

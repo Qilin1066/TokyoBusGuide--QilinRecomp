@@ -70,6 +70,14 @@ def ours_mnemonics(qilin):
                     "beqz", "bnez", "beqzl", "bnezl", "sync.p"}
 
 
+VU0_MACRO_NOT_IN_BINUTILS = {
+    "vaddq", "vsubq", "vmulq", "vmaddq", "vmsubq", "vaddi", "vsubi", "vmuli", "vmaddi", "vmsubi", "vmaxi", "vminii",
+    "vaddaq", "vsubaq", "vmulaq", "vmaddaq", "vmsubaq", "vaddai", "vsubai", "vmulai", "vmaddai", "vmsubai", "vsqrt"}
+
+SHIFTS = {"sll", "srl", "sra", "dsll", "dsrl", "dsra", "dsll32", "dsrl32", "dsra32",
+          "psllh", "psrlh", "psrah", "psllw", "psrlw", "psraw"}
+
+
 # Reviewed or expected differences between qilin and binutils' mips:5900. Each rule is as narrow as the case it
 # explains, so anything else still fails.
 def known_difference(word, ours, theirs, known):
@@ -78,6 +86,10 @@ def known_difference(word, ours, theirs, known):
     tname = theirs.split()[0] if theirs_ok else ""
     if not ours_ok and theirs_ok:
         base = tname.split(".")[0]
+        if tname == "sqrt.s" and op == 0x11 and (word >> 11) & 31:
+            # The R5900's SQRT.S is `sqrt.s fd, ft` (source in bits 16-20, bits 11-15 reserved); binutils has no
+            # EE-specific entry and decodes the generic MIPS `sqrt.s fd, fs`, so a word with fs set is valid only there.
+            return "sqrt.s: binutils reads the source from fs, the R5900 from ft (fs reserved)"
         if tname in known or base in known:
             # qilin requires every field the R5900 manuals mark reserved (0) to be zero; binutils masks fewer bits
             # for many instructions (jr's hint field, mfc0's low bits, sync's stype values, COP1 unused fields,
@@ -87,6 +99,17 @@ def known_difference(word, ours, theirs, known):
                      "ldc2", "sdc2", "lwxc1", "swxc1", "madd.d", "dmfc1", "dmtc1", "c0", "c1", "c2", "c3",
                      "lwc3", "swc3", "movf", "movt", "bc3f", "bc3t", "rfe", "wait", "deret", "sdbbp"):
             return "an instruction the R5900 doesn't implement (binutils' mips:5900 table is wider)"
+        if tname == "jalx" and op == 0x1D:
+            # Primary opcode 0x1D is reserved on the R5900 (no MIPS16 ASE, so no JALX); binutils decodes it everywhere.
+            return "jalx (opcode 0x1D): reserved on the R5900, which has no MIPS16"
+        if tname in ("cfc0", "ctc0") and op == 0x10:
+            # The R5900's COP0 has MF0/MT0/BC0/C0 only (rs 0, 4, 8, 16); rs 2 and 6 are reserved.
+            return "cfc0/ctc0: COP0 has no control registers on the R5900"
+        if op == 0x11 and ((word >> 21) & 31) == 0x10 and re.fullmatch(r"(round|trunc|ceil|floor)\.[wl]\.s|cvt\.l\.s",
+                                                                       tname):
+            # The R5900 FPU's S-format functions are add..neg, rsqrt, the accumulator ops, cvt.w.s, max, min and the
+            # compares; ROUND/TRUNC/CEIL/FLOOR (0x08-0x0F) and CVT.L (0x25) are not implemented.
+            return "round/trunc/ceil/floor/cvt.l: not on the R5900's FPU"
         if op == 0x12 and word & 0x02000000:
             return "a VU0 macro encoding qilin's decoder leaves out (reserved slot of the special1/special2 tables)"
         if tname.endswith(".d") or ".d." in tname or tname.endswith(".l") or ".ps" in tname:
@@ -102,6 +125,38 @@ def known_difference(word, ours, theirs, known):
         # suffix, viaddi's immediate base) are listed here once confirmed by CI.
         if oname.split(".")[0] == tname.split(".")[0]:
             return "VU0 macro operand spelling"
+    if op == 0x12 and (word & 0x02000000) and theirs == f"c2 {word & 0x01FFFFFF:#x}":
+        base = oname.split(".")[0]
+        if base in VU0_MACRO_NOT_IN_BINUTILS:
+            # Encodings from the VU0 macro tables of the EE Core Instruction Set Manual (special1 0x1C-0x27, special2
+            # 0x1C/0x1E/0x20-0x27 and 0x39) that this binutils' mips:5900 table has no entry for: the broadcast-Q/I
+            # forms, their ACC forms, and vsqrt. It falls back to `c2 <imm25>`.
+            return "VU0 macro Q/I/ACC broadcast forms and vsqrt: not in binutils' mips:5900 table"
+        if base in ("vilwr", "viswr") and bin((word >> 21) & 15).count("1") != 1:
+            # binutils accepts vilwr/viswr only with exactly one field in dest (and agrees with qilin on those);
+            # qilin decodes any dest, with the meaning documented in docs/ee-ops.md (vilwr: first field in dest,
+            # viswr: every field in dest).
+            return "vilwr/viswr with a dest other than one field: binutils' syntax takes exactly one"
+    if oname in SHIFTS and tname == oname:
+        # Shift amounts: qilin prints decimal, binutils hex (`sll a0,a1,12` / `sll a0,a1,0xc`); same value.
+        o, t = ours.split()[1].split(","), theirs.split()[1].split(",")
+        if len(o) == len(t) == 3 and o[:2] == t[:2] and re.fullmatch(r"\d+", o[2]) and \
+                re.fullmatch(r"0x[0-9a-f]+", t[2]) and int(o[2]) == int(t[2], 16):
+            return "shift amount in decimal (qilin) or hex (binutils)"
+    if oname == "not" and tname == "nor" and theirs == "nor " + ours.split()[1] + ",zero":
+        # `not rd,rs` is the alias for `nor rd,rs,zero`; this binutils prints the plain form for some operands.
+        return "not rd,rs printed as nor rd,rs,zero"
+    if oname == "cvt.w.s" and theirs == "trunc.w.s " + ours.split()[1]:
+        # FPU S function 0x24: the R5900 manuals call it CVT.W.S (it always rounds toward zero);
+        # binutils' mips:5900 prints it as trunc.w.s. Same instruction.
+        return "cvt.w.s named trunc.w.s by binutils (the R5900's CVT.W.S truncates)"
+    if oname == "sqrt.s" and op == 0x11 and theirs == f"c1 {word & 0x01FFFFFF:#x}":
+        # SQRT.S fd, ft on the R5900 (source in bits 16-20, fs reserved); binutils knows only the generic
+        # `sqrt.s fd, fs`, which needs ft = 0, so a word with ft set falls back to `c1 <imm25>` there.
+        return "sqrt.s: binutils reads the source from fs, the R5900 from ft (fs reserved)"
+    if oname in ("cfc1", "ctc1") and tname == oname and ours.endswith(",$0") and theirs == ours[:-2] + "c1_fir":
+        # FCR0 (the implementation/revision register) spelled by number or by binutils' name.
+        return "FPU control register 0 spelling ($0 / c1_fir)"
     if oname in ("cfc2", "ctc2", "cfc2.i", "ctc2.i") and oname == tname:
         return "COP2 control register spelling ($viN / $N / named registers)"
     if oname in ("qmfc2", "qmtc2", "qmfc2.i", "qmtc2.i", "lqc2", "sqc2") and oname == tname:

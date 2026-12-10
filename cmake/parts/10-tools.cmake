@@ -16,13 +16,16 @@ target_include_directories(qilin_recomp PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include")
 target_compile_features(qilin_recomp PUBLIC cxx_std_23)
 target_link_libraries(qilin_recomp PRIVATE qilin_warnings)
+qilin_tool(qilin_recomp)
 
 add_executable(qilin recomp/src/main.cpp)
 target_link_libraries(qilin PRIVATE qilin_recomp qilin_warnings)
+qilin_tool(qilin)
 if(WIN32)
     target_link_libraries(qilin PRIVATE shell32)  # CommandLineToArgvW (qilin/command_line.hpp)
 endif()
 
 add_executable(qilin_disc_test recomp/tests/disc_test.cpp)
 target_link_libraries(qilin_disc_test PRIVATE qilin_recomp qilin_warnings)
+qilin_tool(qilin_disc_test)
 add_test(NAME qilin_disc_test COMMAND qilin_disc_test)

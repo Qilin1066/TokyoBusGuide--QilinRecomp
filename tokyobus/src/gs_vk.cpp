@@ -141,18 +141,21 @@ uint64_t tex_index_key(uint64_t key, uint64_t texa, uint64_t clut) {
 }
 
 // A fast 64-bit hash of words (four lanes, multiply-xorshift), for the texture cache's contents checks.
-uint64_t hash_words(const uint32_t* w, size_t n, uint64_t seed) {
+// Words are read with memcpy: the CLUT copy it hashes need not be 4-byte aligned.
+uint64_t hash_words(const void* words, size_t n, uint64_t seed) {
+    const auto* b = static_cast<const unsigned char*>(words);
+    const auto w = [b](size_t i) { uint32_t v; std::memcpy(&v, b + i * 4, 4); return v; };
     constexpr uint64_t k = 0x9E3779B97F4A7C15ull;
     uint64_t h[4] = {seed ^ k, seed + k, seed * k + 1, ~seed};
     size_t i = 0;
     for (; i + 8 <= n; i += 8)
         for (unsigned l = 0; l < 4; ++l) {
-            const uint64_t v = uint64_t(w[i + 2 * l]) | uint64_t(w[i + 2 * l + 1]) << 32;
+            const uint64_t v = uint64_t(w(i + 2 * l)) | uint64_t(w(i + 2 * l + 1)) << 32;
             h[l] = (h[l] ^ v) * k;
             h[l] ^= h[l] >> 29;
         }
     uint64_t r = h[0] ^ (h[1] * 3) ^ (h[2] * 5) ^ (h[3] * 7) ^ n;
-    for (; i < n; ++i) r = (r ^ w[i]) * k;
+    for (; i < n; ++i) r = (r ^ w(i)) * k;
     r ^= r >> 31;
     return r * k ^ (r >> 29);
 }
@@ -911,7 +914,7 @@ struct GsVk::Impl {
         if (indexed) {
             if (c.clut_gen != clut_hashed_gen) {
                 clut_hashed_gen = c.clut_gen;
-                clut_hash = hash_words(reinterpret_cast<const uint32_t*>(c.clut), 256, 0x434C5554);
+                clut_hash = hash_words(c.clut, 256, 0x434C5554);
             }
             cg = clut_hash;
         }

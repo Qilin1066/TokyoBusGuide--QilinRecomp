@@ -408,7 +408,7 @@ static void add_chunk(std::vector<uint8_t>& f, const char tag[5], const std::vec
     f.resize(o + 16 + data.size());
     std::memcpy(&f[o], tag, 4);
     put_le(f, o + 4, static_cast<uint32_t>(data.size()));
-    std::memcpy(&f[o + 16], data.data(), data.size());
+    if (!data.empty()) std::memcpy(&f[o + 16], data.data(), data.size());
 }
 
 static void test_snd2() {

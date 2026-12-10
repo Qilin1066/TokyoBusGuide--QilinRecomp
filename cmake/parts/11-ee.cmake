@@ -8,6 +8,7 @@ target_sources(qilin_recomp PRIVATE
 
 add_executable(qilin_ee_test recomp/tests/ee_test.cpp)
 target_link_libraries(qilin_ee_test PRIVATE qilin_recomp qilin_warnings)
+qilin_tool(qilin_ee_test)
 add_test(NAME qilin_ee_test COMMAND qilin_ee_test)
 
 # The executed differential test of lifted code (docs/ee-lift.md, "Verification"): qilin_ee_progtest_gen writes random
@@ -15,6 +16,7 @@ add_test(NAME qilin_ee_test COMMAND qilin_ee_test)
 # qilin_ee_progtest, which runs every program from random states against its own reference interpreter.
 add_executable(qilin_ee_progtest_gen recomp/tests/ee_progtest/gen.cpp)
 target_link_libraries(qilin_ee_progtest_gen PRIVATE qilin_recomp qilin_warnings)
+qilin_tool(qilin_ee_progtest_gen)
 
 set(QILIN_PROGTEST_PROGRAMS 160 CACHE STRING "Random programs in the EE program test")
 set(QILIN_PROGTEST_SEED 0x9E3779B97F4A7C15 CACHE STRING "The EE program test generator's seed")
@@ -42,4 +44,5 @@ endif()
 add_executable(qilin_ee_progtest recomp/tests/ee_progtest/run.cpp recomp/tests/ee_difftest/ref.cpp)
 target_include_directories(qilin_ee_progtest PRIVATE recomp/src recomp/tests/ee_difftest)
 target_link_libraries(qilin_ee_progtest PRIVATE qilin_ee_progtest_lifted qilin_recomp qilin_rt qilin_warnings)
+qilin_tool(qilin_ee_progtest)
 add_test(NAME qilin_ee_progtest COMMAND qilin_ee_progtest ${QILIN_PROGTEST_DIR}/progtest_image.bin)
