@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 #include "qilin/rt/report.hpp"
 
@@ -390,6 +391,35 @@ void Gs::start_transfer() {
     }
 }
 
+namespace {
+
+// For T8 and T4, each unit of a block (its bytes, its nibbles) in memory order: the pixel's row (high byte) and
+// column (low byte) in the block. A block is 64 words either way (16x16 bytes, 32x16 nibbles).
+struct BlockGather {
+    uint16_t rc[512] = {};
+};
+
+BlockGather make_gather(uint32_t psm) {
+    const gs::InnerTable& t = gs::inner_table(psm);
+    BlockGather g;
+    std::vector<bool> seen(size_t(t.w) * t.h);
+    for (uint32_t r = 0; r < t.h; ++r)
+        for (uint32_t c = 0; c < t.w; ++c) {
+            const uint32_t u = t.at[r][c] - t.at[0][0];
+            if (u >= t.w * t.h || seen[u]) qilin::rt::fatal("GS: block layout of format 0x%02x isn't a permutation", psm);
+            seen[u] = true;
+            g.rc[u] = static_cast<uint16_t>(r << 8 | c);
+        }
+    return g;
+}
+
+const BlockGather& block_gather(uint32_t psm) {
+    static const BlockGather t8 = make_gather(gs::PSMT8), t4 = make_gather(gs::PSMT4);
+    return psm == gs::PSMT8 ? t8 : t4;
+}
+
+}  // namespace
+
 void Gs::host_to_local(const uint8_t* data, size_t bytes) {
     ++mem_->stamp;
     uint32_t dbp = bits(bitbltbuf_, 32, 14), dbw = bits(bitbltbuf_, 48, 6), dpsm = bits(bitbltbuf_, 56, 6);
@@ -413,6 +443,49 @@ void Gs::host_to_local(const uint8_t* data, size_t bytes) {
     const bool fast = xfer_carry_.empty() && (dpsm == PSMCT32 || dpsm == PSMCT16 || dpsm == PSMCT16S || dpsm == PSMT8 || dpsm == PSMT4);
     while (fast && xfer_active_) {
         const size_t left = bytes - i;
+        // Whole rows of blocks at once (T8, T4: most of the textures games stream): each word of a block gathered
+        // from the rows' pixels and written once, instead of each pixel read, modified and written in place. Only
+        // where the rows start a block row and cover whole blocks; the words written are the same.
+        if ((bpp == 8 || bpp == 4) && xfer_x_ == 0) {
+            const InnerTable& t = inner_table(dpsm);
+            const uint32_t y0 = dsay + xfer_y_;
+            const size_t row_bytes = size_t(rrw) * bpp / 8;
+            if (((dsax | rrw) & (t.w - 1)) == 0 && (y0 & (t.h - 1)) == 0 && xfer_y_ + t.h <= rrh && y0 + t.h <= 2048 &&
+                dsax + rrw <= 2048 && left >= row_bytes * t.h) {
+                const BlockGather& g = block_gather(dpsm);
+                const uint8_t* d = data + i;
+                for (uint32_t bx = 0; bx < rrw; bx += t.w) {
+                    const uint32_t x = dsax + bx;
+                    const uint32_t base = (bpp == 8 ? addr8(dbp, dbw, x, y0) : addr4(dbp, dbw, x, y0)) - t.at[0][0];
+                    ps[(base >> t.page_shift) & 511] = st;
+                    uint32_t* out = &mw[base >> (bpp == 8 ? 2 : 3)];
+                    if (bpp == 8) {
+                        const uint8_t* src = d + bx;
+                        for (uint32_t w = 0; w < 64; ++w) {
+                            const uint16_t* rc = &g.rc[w * 4];
+                            uint32_t v = 0;
+                            for (uint32_t j = 0; j < 4; ++j) v |= uint32_t(src[(rc[j] >> 8) * row_bytes + (rc[j] & 255)]) << (j * 8);
+                            out[w] = v;
+                        }
+                    } else {
+                        const uint8_t* src = d + bx / 2;
+                        for (uint32_t w = 0; w < 64; ++w) {
+                            const uint16_t* rc = &g.rc[w * 8];
+                            uint32_t v = 0;
+                            for (uint32_t j = 0; j < 8; ++j) {
+                                const uint32_t c = rc[j] & 255;
+                                v |= ((uint32_t(src[(rc[j] >> 8) * row_bytes + c / 2]) >> ((c & 1) * 4)) & 15u) << (j * 4);
+                            }
+                            out[w] = v;
+                        }
+                    }
+                }
+                i += row_bytes * t.h;
+                xfer_y_ += t.h;
+                if (xfer_y_ == rrh) xfer_active_ = false;
+                continue;
+            }
+        }
         const uint32_t room = rrw - xfer_x_;
         uint32_t n = static_cast<uint32_t>(std::min<size_t>(room, bpp == 4 ? left * 2 : left / (bpp / 8)));
         if (bpp == 4) n &= ~1u;  // whole bytes only

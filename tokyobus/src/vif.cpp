@@ -195,8 +195,65 @@ void Vif::unpack(uint32_t cmd, const uint32_t* d) {
     if (unit_ == 1 && flg) addr += tops;
     const uint8_t* in = reinterpret_cast<const uint8_t*>(d);
     const uint32_t vb = vector_bytes(vn, vl);
-    uint32_t read = 0;  // input vectors taken
+    // One input vector at p to its four words.
+    const auto decode = [&](const uint8_t* p, uint32_t (&v)[4]) {
+        auto elem = [&](unsigned k) -> uint32_t {
+            switch (vl) {
+                case 0: {
+                    uint32_t x;
+                    std::memcpy(&x, p + k * 4, 4);
+                    return x;
+                }
+                case 1: {
+                    uint16_t x;
+                    std::memcpy(&x, p + k * 2, 2);
+                    return usn ? x : static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(x)));
+                }
+                default: {
+                    const uint8_t x = p[k];
+                    return usn ? x : static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(x)));
+                }
+            }
+        };
+        if (vl == 3) {  // V4-5: 5:5:5:1
+            uint16_t x;
+            std::memcpy(&x, p, 2);
+            v[0] = (x & 0x1Fu) << 3;
+            v[1] = ((x >> 5) & 0x1Fu) << 3;
+            v[2] = ((x >> 10) & 0x1Fu) << 3;
+            v[3] = ((x >> 15) & 1u) << 7;
+        } else if (vn == 0) {  // S: the one value in every field
+            v[0] = v[1] = v[2] = v[3] = elem(0);
+        } else if (vn == 1) {  // V2: x, y; z and w as x and y (undefined on the console)
+            v[0] = elem(0);
+            v[1] = elem(1);
+            v[2] = v[0];
+            v[3] = v[1];
+        } else if (vn == 2) {  // V3: w undefined on the console: the next element's bits are not read here, 0
+            v[0] = elem(0);
+            v[1] = elem(1);
+            v[2] = elem(2);
+            v[3] = 0;
+        } else {
+            for (unsigned k = 0; k < 4; ++k) v[k] = elem(k);
+        }
+    };
 
+    // The common case: no mask, no row/column mode, every vector written (cycle WL <= CL): straight copies, no
+    // division per vector (data memory's size is a power of two).
+    if (!masked && mode == 0 && wl != 0 && wl <= cl && (qwords & (qwords - 1u)) == 0) {
+        uint32_t at = addr, k = 0;  // the current block of WL vectors starts at `at`; k: the vector within it
+        for (uint32_t i = 0; i < total; ++i) {
+            uint32_t v[4] = {0, 0, 0, 0};
+            decode(in + static_cast<size_t>(i) * vb, v);
+            std::memcpy(data + static_cast<size_t>((at + k) & (qwords - 1u)) * 16u, v, 16);
+            if (++k == wl) k = 0, at += cl;
+        }
+        num = 0;
+        return;
+    }
+
+    uint32_t read = 0;  // input vectors taken
     for (uint32_t i = 0; i < total; ++i) {
         uint32_t qa, cyc;
         bool fill = false;
@@ -210,48 +267,8 @@ void Vif::unpack(uint32_t cmd, const uint32_t* d) {
         }
         uint32_t v[4] = {0, 0, 0, 0};
         if (!fill) {
-            const uint8_t* p = in + static_cast<size_t>(read) * vb;
+            decode(in + static_cast<size_t>(read) * vb, v);
             ++read;
-            auto elem = [&](unsigned k) -> uint32_t {
-                switch (vl) {
-                    case 0: {
-                        uint32_t x;
-                        std::memcpy(&x, p + k * 4, 4);
-                        return x;
-                    }
-                    case 1: {
-                        uint16_t x;
-                        std::memcpy(&x, p + k * 2, 2);
-                        return usn ? x : static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(x)));
-                    }
-                    default: {
-                        const uint8_t x = p[k];
-                        return usn ? x : static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(x)));
-                    }
-                }
-            };
-            if (vl == 3) {  // V4-5: 5:5:5:1
-                uint16_t x;
-                std::memcpy(&x, p, 2);
-                v[0] = (x & 0x1Fu) << 3;
-                v[1] = ((x >> 5) & 0x1Fu) << 3;
-                v[2] = ((x >> 10) & 0x1Fu) << 3;
-                v[3] = ((x >> 15) & 1u) << 7;
-            } else if (vn == 0) {  // S: the one value in every field
-                v[0] = v[1] = v[2] = v[3] = elem(0);
-            } else if (vn == 1) {  // V2: x, y; z and w as x and y (undefined on the console)
-                v[0] = elem(0);
-                v[1] = elem(1);
-                v[2] = v[0];
-                v[3] = v[1];
-            } else if (vn == 2) {  // V3: w undefined on the console: the next element's bits are not read here, 0
-                v[0] = elem(0);
-                v[1] = elem(1);
-                v[2] = elem(2);
-                v[3] = 0;
-            } else {
-                for (unsigned k = 0; k < 4; ++k) v[k] = elem(k);
-            }
         }
         uint8_t* dst = data + static_cast<size_t>(qa % qwords) * 16u;
         const uint32_t mrow = std::min(cyc, 3u);

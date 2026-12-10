@@ -2,10 +2,14 @@
 #include "dmac.hpp"
 
 #include <atomic>
+#include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <vector>
 
+#include "host_profile.hpp"
 #include "intc.hpp"
 #include "machine.hpp"
 #include "qilin/rt/report.hpp"
@@ -33,6 +37,17 @@ std::atomic<uint64_t> g_starts[kChannels];
 // D_CTRL as the kernel leaves it for the game: DMAE set (tbg1 starts VIF1 chains without ever writing D_CTRL).
 uint32_t g_ctrl = 1, g_pcr = 0, g_sqwc = 0, g_rbsr = 0, g_rbor = 0, g_stadr = 0, g_enable = 0x1201;
 std::vector<U128> g_gif;  // the GIF channel's quadwords of the transfer under way
+
+// VIF1's chains on a thread of their own (dmac.hpp, "VIF1 alongside the EE").
+struct Worker {
+    std::mutex m;
+    std::condition_variable cv;
+    bool job = false;                 // a chain to run
+    std::atomic<bool> busy{false};    // a chain posted and not yet finished
+    std::thread::id id;
+};
+Worker* g_worker = nullptr;  // null: VIF1's chains run on the thread that starts them (TOKYOBUS_VIF1_SYNC=1)
+std::once_flag g_worker_once;
 
 uint8_t* qword(uint32_t address) {
     Machine& m = machine();
@@ -255,7 +270,69 @@ void run(unsigned ch) {
     }
 }
 
+void worker_main(Worker* w) {
+    profile_host_thread("VIF1");
+    for (;;) {
+        {
+            std::unique_lock lk(w->m);
+            w->cv.wait(lk, [w] { return w->job; });
+            w->job = false;
+        }
+        // Without g_mutex: the EE waits for the chain before it touches anything the chain does (sync()), and
+        // the other channels (SPR, SIF) go on meanwhile, as on the console.
+        run(kVif1);
+        {
+            const std::lock_guard lk(w->m);
+            w->busy.store(false, std::memory_order_release);
+        }
+        w->cv.notify_all();
+    }
+}
+
+Worker* worker() {
+    std::call_once(g_worker_once, [] {
+        const char* v = std::getenv("TOKYOBUS_VIF1_SYNC");
+        if (v && *v && *v != '0') {
+            qilin::rt::log("DMAC: VIF1's chains run on the thread that starts them (TOKYOBUS_VIF1_SYNC)");
+            return;
+        }
+        auto* w = new Worker;  // (lives as long as the process; its thread is detached)
+        std::thread t(worker_main, w);
+        w->id = t.get_id();
+        t.detach();
+        g_worker = w;
+    });
+    return g_worker;
+}
+
+// What a VIF1 chain running alongside may touch here: VIF1's and GIF's channels (a GIF transfer waiting for PATH3
+// starts from the chain), and D_CTRL / D_ENABLEW written (they restart waiting channels). Reading D_STAT, D_PCR
+// or the other channels doesn't wait: the chain's D_STAT bit comes when it ends, as on the console.
+bool vif1_touches(uint32_t a, bool write) {
+    if ((a >= 0x10009000u && a < 0x10009100u) || (a >= 0x1000A000u && a < 0x1000A100u)) return true;
+    return write && (a == 0x1000E000u || a == 0x1000F590u);
+}
+
+// A VIF1 chain started: on the worker if there is one (the caller holds g_mutex: the worker starts once it's let go).
+void start_vif1() {
+    Worker* w = worker();
+    if (!w) return run(kVif1);
+    {
+        const std::lock_guard lk(w->m);
+        w->busy.store(true, std::memory_order_release);
+        w->job = true;
+    }
+    w->cv.notify_all();
+}
+
 }  // namespace
+
+void sync() {
+    Worker* w = g_worker;
+    if (!w || !w->busy.load(std::memory_order_acquire) || std::this_thread::get_id() == w->id) return;
+    std::unique_lock lk(w->m);
+    w->cv.wait(lk, [w] { return !w->busy.load(std::memory_order_acquire); });
+}
 
 const char* channel_name(unsigned ch) {
     static const char* const kNames[kChannels] = {"VIF0", "VIF1", "GIF", "IPU_FROM", "IPU_TO", "SIF0", "SIF1", "SIF2", "SPR_FROM", "SPR_TO"};
@@ -274,6 +351,7 @@ bool handles(uint32_t a) {
 }
 
 uint32_t read(uint32_t a) {
+    if (vif1_touches(a, false)) sync();
     const std::lock_guard lk(g_mutex);
     switch (a) {
         case 0x1000E000: return g_ctrl;
@@ -305,6 +383,7 @@ uint32_t read(uint32_t a) {
 }
 
 void write(uint32_t a, uint32_t v) {
+    if (vif1_touches(a, true)) sync();
     const std::lock_guard lk(g_mutex);
     switch (a) {
         case 0x1000E000:
@@ -347,7 +426,8 @@ void write(uint32_t a, uint32_t v) {
                     st.started = true;
                     const uint32_t id = (v >> 28) & 7u;
                     st.end = r.qwc > 0 && (id == 0 || id == 7);
-                    run(ch);
+                    if (ch == kVif1 && (r.chcr & 1u)) start_vif1();  // (to memory, the GS's readback: here)
+                    else run(ch);
                 }
                 return;
             }
@@ -380,6 +460,7 @@ void path3_unmasked() {
 uint64_t starts(unsigned ch) { return ch < kChannels ? g_starts[ch].load(std::memory_order_relaxed) : 0; }
 
 bool cpcond0() {
+    sync();
     const std::lock_guard lk(g_mutex);
     for (unsigned ch = 0; ch < kChannels; ++ch)
         if ((g_pcr >> ch) & 1u && (g_regs[ch].chcr & kStr)) return false;
@@ -387,6 +468,7 @@ bool cpcond0() {
 }
 
 void reset() {
+    sync();
     const std::lock_guard lk(g_mutex);
     for (auto& r : g_regs) r = Regs{};
     for (auto& s : g_state) s = State{};

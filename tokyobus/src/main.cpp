@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -259,6 +260,109 @@ void trace_gif(int path, std::span<const U128> q) {
                    w ? w[3] : 0);
 }
 
+// The GS on its own thread (TOKYOBUS_GS_SYNC=1: not): GIF packets (PATH1's XGKICKs, PATH2's DIRECT, PATH3) are
+// copied into a queue the GS thread takes in order, so the VU program that sends them goes on meanwhile, as the
+// console's GS draws while VU1 computes. What the guest reads or sets of the GS besides (its registers, SetGsCrt, a
+// readback) first waits until the packets queued before it are done (gs_wait()), then holds g_gs_mutex: the GS sees
+// the same calls in the same order as without the thread. The vertical blank and the window's calls only lock, as
+// before (they came between packets at any time already).
+class GsThread {
+public:
+    explicit GsThread(Gs& gs) : gs_(gs) {
+        std::thread t([this] { main(); });
+        id_ = t.get_id();
+        t.detach();  // as the game's threads: it runs until the process ends
+    }
+
+    void post(int path, std::span<const U128> q) {
+        std::unique_lock lk(m_);
+        std::vector<U128> v;
+        if (!free_.empty()) {
+            v = std::move(free_.back());
+            free_.pop_back();
+        }
+        v.assign(q.begin(), q.end());
+        items_.push_back({path, std::move(v)});
+        ++posted_;
+        if (idle_) {
+            lk.unlock();
+            work_.notify_one();
+        }
+    }
+
+    // Until every packet posted before is done (on the GS thread itself: nothing to wait for).
+    void wait() {
+        if (std::this_thread::get_id() == id_) return;
+        std::unique_lock lk(m_);
+        const uint64_t want = posted_;
+        if (done_ >= want) return;
+        ++waiters_;
+        done_cv_.wait(lk, [&] { return done_ >= want; });
+        --waiters_;
+    }
+
+private:
+    struct Item {
+        int path;
+        std::vector<U128> q;
+    };
+
+    void main() {
+        profile_host_thread("GS");
+        std::vector<Item> batch;
+        for (;;) {
+            {
+                std::unique_lock lk(m_);
+                for (auto& it : batch) free_.push_back(std::move(it.q));
+                batch.clear();
+                if (items_.empty()) {
+                    idle_ = true;
+                    work_.wait(lk, [&] { return !items_.empty(); });
+                    idle_ = false;
+                }
+                batch.swap(items_);
+            }
+            for (size_t k = 0; k < batch.size(); ++k) {
+                {
+                    const std::lock_guard g(g_gs_mutex);
+                    if (g_trace_gif) trace_gif(batch[k].path, batch[k].q);
+                    gs_.gif_path(batch[k].path, batch[k].q);
+                }
+                std::unique_lock lk(m_);
+                ++done_;
+                if (waiters_) {
+                    lk.unlock();
+                    done_cv_.notify_all();
+                }
+            }
+        }
+    }
+
+    Gs& gs_;
+    std::thread::id id_;
+    std::mutex m_;
+    std::condition_variable work_, done_cv_;
+    std::vector<Item> items_;
+    std::vector<std::vector<U128>> free_;
+    uint64_t posted_ = 0, done_ = 0;
+    unsigned waiters_ = 0;
+    bool idle_ = false;
+};
+
+GsThread* g_gs_thread = nullptr;  // null: TOKYOBUS_GS_SYNC=1 (or not made yet)
+
+void gs_wait() {
+    if (g_gs_thread) g_gs_thread->wait();
+}
+
+// A GIF transfer: queued for the GS thread, or done here.
+void gs_post(Gs& gs, int path, std::span<const U128> q) {
+    if (g_gs_thread) return g_gs_thread->post(path, q);
+    const std::lock_guard lk(g_gs_mutex);
+    if (g_trace_gif) trace_gif(path, q);
+    gs.gif_path(path, q);
+}
+
 // The HUD's place on a widened picture (RendererOptions::hud, gs.hpp) from the settings'.
 void set_hud(RendererOptions& o, const RenderSettings& r) {
     o.hud = r.hud == HudMode::edges ? 1u : r.hud == HudMode::stretched ? 2u : 0u;
@@ -399,7 +503,9 @@ int run(int argc, char** argv) {
         const uint64_t n = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
         if (uint64_t key = 0; shot_due(n, key)) save_shot(f.rgba, f.width, f.height, key);
     };
+    if (!env_on("TOKYOBUS_GS_SYNC")) g_gs_thread = new GsThread(gs);  // never freed: it runs until the end
     p.gs_write = [&gs](uint32_t a, uint64_t v) {
+        gs_wait();
         const std::lock_guard lk(g_gs_mutex);
         if (const uint32_t r = a & 0x1FF0; r == 0x70 || r == 0x90) {  // DISPFB1/2: a flip when it changes
             uint64_t& was = g_dispfb[r == 0x90];
@@ -414,21 +520,20 @@ int run(int argc, char** argv) {
         gs.write_privileged(a, v);
     };
     p.gs_read = [&gs](uint32_t a) {
+        gs_wait();
         const std::lock_guard lk(g_gs_mutex);
         return gs.read_privileged(a);
     };
-    p.gif = [&gs](int path, std::span<const U128> q) {
-        const std::lock_guard lk(g_gs_mutex);
-        if (g_trace_gif) trace_gif(path, q);
-        gs.gif_path(path, q);
-    };
+    p.gif = [&gs](int path, std::span<const U128> q) { gs_post(gs, path, q); };
     p.gs_readback = [&gs](std::span<U128> out) {
+        gs_wait();
         const std::lock_guard lk(g_gs_mutex);
         return gs.read_transfer(out);
     };
     p.set_crt = [&gs](int interlaced, int mode, int field) {
         // SetGsCrt: SMODE1/SMODE2 as the kernel sets them for the mode (NTSC 2, PAL 3): the GS takes the mode from
         // SMODE2's INT/FFMD here; the display's size comes from DISPLAY1/2 the game writes.
+        gs_wait();
         const std::lock_guard lk(g_gs_mutex);
         gs.write_privileged(0x12000020, (interlaced ? 1u : 0u) | (field ? 2u : 0u));  // SMODE2
         if (mode != 2 && mode != 3) qilin::rt::log("SetGsCrt: mode %d (not NTSC or PAL)", mode);
@@ -445,11 +550,14 @@ int run(int argc, char** argv) {
 
     // Part E: the VUs.
     VuUnits vus(std::span<const qilin::rt::vu::ProgramEntry>(kVuPrograms, kVuProgramCount));
-    vus.gif = [&gs](std::span<const U128> q) {
-        const std::lock_guard lk(g_gs_mutex);
-        if (g_trace_gif) trace_gif(1, q);
-        gs.gif_path(1, q);
-    };
+    // TOKYOBUS_VU_REPLAY=<file> (a development aid, docs/vu.md): TOKYOBUS_VU_RECORD's runs again with this build's
+    // translations, compared bit for bit; then the program ends (0: all the same).
+    if (const char* replay = std::getenv("TOKYOBUS_VU_REPLAY")) {
+        const int bad = vus.replay(replay);
+        if (bad < 0) qilin::rt::fatal("TOKYOBUS_VU_REPLAY: can't read %s", replay);
+        return bad ? 1 : 0;
+    }
+    vus.gif = [&gs](std::span<const U128> q) { gs_post(gs, 1, q); };
     for (unsigned u = 0; u < 2; ++u) {
         p.vu_data[u] = vus.data(u);
         p.vu_code[u] = vus.code(u);

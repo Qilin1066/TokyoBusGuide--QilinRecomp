@@ -364,7 +364,9 @@ Where it started (the first windowed runs, the same scenes): menus 13 flips a se
 | presentation on the main thread (was the clock's, racing the menu's ImGui) | no more crashes in the overlay; the clock thread never waits for the screen |
 | texture cache by content (CLUT hash, page hashes, reuse of the same bytes) | driving: 63,000 texture decodes per 10 s to 0-470 (15,000-21,000 found unchanged) |
 | `host_to_local` a block's width at a time (`gs::inner_table`) | `Gs::host_to_local` + `LocalMemory::write` + `addr8` 35% of the guest's thread to 0 in the driving profile |
+| T8/T4 `host_to_local` a whole row of blocks at a time when the transfer covers it (each word gathered and written once; tbg2) | the uploads (about 3.3 MB a frame on tbg2's street) 17.6% of the VIF1 thread to 6% |
 | texture decode of T8/T4/CT32 a block's width at a time; per-page hash cache; a hash index of the cache | the texture lookups and decodes about 10% of the guest's thread |
+| the GS on its own thread (main.cpp `GsThread`: the GIF's packets queued in order; the guest's GS register accesses wait for those before them; `TOKYOBUS_GS_SYNC=1` turns it off) | tbg2's street with VIF1's thread: about 15 -> 24-26 game frames a second, with the VU changes of docs/vu.md |
 | result | driving 26 -> 30 flips a second (the game's cap), steady; the guest's thread spends ~38% of its time in the game's own waits |
 
 Pipeline cache and readbacks (GTX 1080 Ti, 2026-12-10; the same scripted 100 s from boot to driving, 1x, the NVIDIA

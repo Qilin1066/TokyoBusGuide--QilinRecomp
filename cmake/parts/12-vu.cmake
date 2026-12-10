@@ -17,6 +17,13 @@ target_link_libraries(qilin_vu_test PRIVATE qilin_recomp qilin_report qilin_warn
 qilin_tool(qilin_vu_test)
 add_test(NAME qilin_vu_test COMMAND qilin_vu_test)
 
+# The fast float path (vu_fast.hpp) against the exact model, bit for bit (random and edge operands, every dest mask).
+add_executable(qilin_vu_fast_test recomp/tests/vu_fast_test.cpp)
+target_include_directories(qilin_vu_fast_test PRIVATE runtime/include)
+target_link_libraries(qilin_vu_fast_test PRIVATE qilin_report qilin_warnings)
+qilin_tool(qilin_vu_fast_test)
+add_test(NAME qilin_vu_fast_test COMMAND qilin_vu_fast_test)
+
 # Random programs: the generator runs the lifter at build time, the test compiles its output.
 set(QILIN_VU_DIFFTEST_PROGRAMS 200 CACHE STRING "Random programs in the VU difftest")
 add_executable(qilin_vu_difftest_gen recomp/tests/vu_difftest/gen.cpp)

@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <span>
 #include <vector>
@@ -54,6 +55,13 @@ public:
     // XGKICK: the GIF packet(s) at a quadword of VU1 data memory, by PATH1 (the machine sends them to the GS).
     std::function<void(std::span<const qilin::rt::ee::U128> qwords)> gif;
 
+    // Development aids (docs/vu.md, "Checking a change against the game"): TOKYOBUS_VU_RECORD=<file>,<every>,<max>
+    // writes every n-th VU1 run (the state, data and micro memory before; the state, data memory and the XGKICKs
+    // after) to a file, at most <max> runs; replay() runs a recorded file's programs again from their recorded
+    // states with this build's translations and compares everything, bit for bit. Returns the mismatches (-1: the
+    // file can't be read).
+    int replay(const char* path);
+
     uint64_t runs(unsigned unit) const { return runs_[unit & 1]; }
     uint64_t matches(unsigned unit) const { return matches_[unit & 1]; }  // full content comparisons made
 
@@ -73,6 +81,16 @@ private:
         uint64_t generation = 0;
     } current_[2];
     uint64_t runs_[2] = {}, matches_[2] = {};
+    // TOKYOBUS_VU_RECORD's.
+    struct Kick {
+        uint32_t qword;
+        uint64_t hash;  // of data memory from the kicked quadword to its end
+    };
+    std::FILE* record_ = nullptr;
+    uint64_t record_every_ = 0, record_max_ = 0, recorded_ = 0;
+    std::vector<Kick> kicks_;
+    bool kicks_on_ = false, replaying_ = false;
+    void record(unsigned unit, uint32_t pc, const ProgramEntry& p);
 };
 
 }  // namespace tokyobus

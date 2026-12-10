@@ -407,6 +407,19 @@ int cmd_vu(const cli::Args& a) {
     }
     VuLiftOptions opt;
     opt.all_entries = a.has("all-entries");
+    // The flags a program leaves can only be read by the game's programs (nothing else reads VU1's MAC or status:
+    // VU0 micro mode is unused, docs/vu.md): if none of them reads one, it is dead at every program's end.
+    opt.mac_live_at_exit = opt.status_live_at_exit = false;
+    for (const FoundVu& f : found)
+        for (uint32_t k = 0; k < f.program.size(); ++k) {
+            switch (vu::decode(f.program.words[2 * k], f.program.words[2 * k + 1]).lower.op) {
+            case vu::LOp::Fmand: case vu::LOp::Fmeq: case vu::LOp::Fmor: opt.mac_live_at_exit = true; break;
+            case vu::LOp::Fsand: case vu::LOp::Fseq: case vu::LOp::Fsor: case vu::LOp::Fsset: opt.status_live_at_exit = true; break;
+            default: break;
+            }
+        }
+    std::println("flags read after a program's end: MAC {}, status {}", opt.mac_live_at_exit ? "yes" : "no",
+                 opt.status_live_at_exit ? "yes" : "no");
     std::println("{}: {} VU program(s)", g.info ? g.info->key : "game", found.size());
     std::string table = "// Written by `qilin vu` from the game: do not edit, do not commit.\n#include <cstddef>\n#include \"qilin/rt/vu.hpp\"\n\n";
     std::string entries_code = "namespace {\n";
@@ -421,6 +434,7 @@ int cmd_vu(const cli::Args& a) {
                      f.program.load, f.program.size(), f.program.size() * 8, f.form, f.address, f.where, f.note);
         std::println("      entries {}, delayed flag reads {}, Q/P read before landing {}, branches on a just-written VI {}, undefined {}",
                      l.stats.entries, l.stats.delayed_flag_reads, l.stats.early_q_reads, l.stats.old_vi_branches, l.stats.invalid);
+        std::println("      FMAC ops {}, of which without flags (nothing reads them) {}", l.stats.flag_ops, l.stats.flagless_ops);
         if (a.has("disasm"))
             for (uint32_t k = 0; k < f.program.size(); ++k) {
                 const uint32_t pc = f.program.load + k;

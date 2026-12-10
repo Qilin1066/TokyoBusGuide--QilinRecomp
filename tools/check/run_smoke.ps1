@@ -21,7 +21,10 @@
 #              Mode's departure, the course and the bus, to the first stop (the passengers boarding), then Circle on
 #              to the doors closed and the bus at the stop's kerb, out on the street.
 # With a window (the GPU renderer: about 60 pictures a second) unless -Headless (the software renderer: slow, a few a
-# second). ASCII and Windows PowerShell 5.1.
+# second). Silent unless -Audible: the sound goes to SDL's dummy output (SDL_AUDIO_DRIVER=dummy), which still pulls the
+# mixer at the sound card's rate, so -CaptureAudio's WAV is the same. -Environment 'NAME=value;NAME=value' passes
+# development switches to the game (TOKYOBUS_FPS=5, TOKYOBUS_PROFILE=..., TOKYOBUS_VU_RECORD=...: docs/machine.md)
+# after the calling shell's TOKYOBUS_ ones are removed. ASCII and Windows PowerShell 5.1.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $Runtime,
@@ -31,7 +34,9 @@ param(
     [ValidateRange(1, 7200)] [int] $TimeoutSeconds = 1500,
     [string] $DataFolder = '',
     [switch] $Headless,
-    [switch] $CaptureAudio
+    [switch] $CaptureAudio,
+    [switch] $Audible,
+    [string[]] $Environment = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -97,6 +102,12 @@ foreach ($name in @($info.EnvironmentVariables.Keys)) {
     if ($name -like 'TOKYOBUS_*' -or $name -eq 'QILIN_SAVE_DIR') { $info.EnvironmentVariables.Remove($name) }
 }
 if ($Headless) { $info.EnvironmentVariables['TOKYOBUS_HEADLESS'] = '1' }
+if (-not $Audible) { $info.EnvironmentVariables['SDL_AUDIO_DRIVER'] = 'dummy' }
+foreach ($pair in @($Environment | ForEach-Object { $_ -split ';' } | Where-Object { $_ })) {
+    $eq = $pair.IndexOf('=')
+    if ($eq -lt 1) { throw "-Environment wants NAME=value: $pair" }
+    $info.EnvironmentVariables[$pair.Substring(0, $eq)] = $pair.Substring($eq + 1)
+}
 $info.EnvironmentVariables['TOKYOBUS_SAVE_DIR'] = $profilePath
 $info.EnvironmentVariables['TOKYOBUS_SHOTS'] = Join-Path $framesPath 'frame'
 $info.EnvironmentVariables['TOKYOBUS_SHOT_AT'] = $frames -join ','

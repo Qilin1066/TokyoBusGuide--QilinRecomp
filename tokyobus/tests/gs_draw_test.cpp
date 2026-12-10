@@ -233,12 +233,18 @@ int main() {
         uint32_t rng = 12345;
         auto next = [&rng] { rng = rng * 1664525u + 1013904223u; return rng >> 8; };
         const uint32_t formats[] = {PSMCT32, PSMCT24, PSMCT16, PSMCT16S, PSMT8, PSMT4, PSMT8H, PSMT4HL, PSMZ32};
-        for (int round = 0; round < 60; ++round) {
+        for (int round = 0; round < 120; ++round) {
             Gs g;
             gs::LocalMemory& ref = *new gs::LocalMemory(g.local_memory());
             const uint32_t psm = formats[round % 9], bpp = gs::psm_bits(psm);
             const uint32_t bp = (next() % 64) * 32, bw = 2 + next() % 4 * 2;
-            const uint32_t w = 1 + next() % 90, h = 1 + next() % 20, dx = next() % 40, dy = next() % 40;
+            uint32_t w = 1 + next() % 90, h = 1 + next() % 20, dx = next() % 40, dy = next() % 40;
+            if (round >= 60) {  // whole blocks (the block-row path), sometimes starting a row of blocks late
+                w = 32 * (1 + next() % 4);
+                h = 16 * (1 + next() % 3) + (round % 3 == 0 ? next() % 16 : 0);
+                dx = 32 * (next() % 3);
+                dy = 16 * (next() % 3) + (round % 4 == 0 ? next() % 16 : 0);
+            }
             const size_t pixels = size_t(w) * h, bytes = (pixels * bpp + 7) / 8, qwords = (bytes + 15) / 16;
             std::vector<uint8_t> data(qwords * 16);
             for (auto& b8 : data) b8 = static_cast<uint8_t>(next());
@@ -256,7 +262,7 @@ int main() {
             // IMAGE packets of random lengths (whole qwords: the GIF's unit), so rows and pixels split across them.
             size_t at = 0;
             while (at < qwords) {
-                const size_t n = std::min<size_t>(qwords - at, 1 + next() % 7);
+                const size_t n = std::min<size_t>(qwords - at, round >= 60 && round % 2 ? 1 + next() % 300 : 1 + next() % 7);
                 std::vector<U128> q;
                 U128 tag{};
                 tag.d[0] = n | uint64_t(1) << 15 | uint64_t(2) << 58;

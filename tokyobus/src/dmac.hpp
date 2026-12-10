@@ -9,6 +9,16 @@
 // completion sets the channel's D_STAT bit at once. A VIF that stalls on an interrupt stops its channel until the
 // game ends the stall; a GIF transfer started while PATH3 is masked (VIF1 MSKPATH3) waits for the unmask.
 //
+// VIF1 alongside the EE: a VIF1 chain from memory (VIF1's unpacks, MPGs, the VU1 programs it starts and their
+// XGKICKs, its DIRECT packets) runs on a thread of its own, as the hardware's DMAC, VIF1 and VU1 run beside the EE,
+// instead of on the EE's thread before CHCR's write returns. Nothing the EE can see changes before it looks: every
+// access of the EE's to what that work touches waits for the chain's end first (sync(): VIF1's and GIF's channel
+// registers, D_CTRL and D_ENABLEW written; the VIFs', GIF's and GS's registers, the FIFOs, VU memory in bus.cpp), so
+// the GS sees the same packets in the same order. The scratchpad's and SIF's channels go on meanwhile (the chain
+// doesn't hold the DMAC's lock). Only when the work happens changes (the game's frame logic runs while VIF1 draws),
+// and when the chain's D_STAT bit and interrupt come: reading D_STAT doesn't wait, as on the console.
+// TOKYOBUS_VIF1_SYNC=1 runs the chains on the starting thread as before.
+//
 // Runtime code: no std::format.
 #pragma once
 
@@ -18,6 +28,9 @@ namespace tokyobus::dmac {
 
 enum Channel : unsigned { kVif0, kVif1, kGif, kIpuFrom, kIpuTo, kSif0, kSif1, kSif2, kSprFrom, kSprTo, kChannels };
 const char* channel_name(unsigned ch);
+
+// Waits until a VIF1 chain running alongside is done (at once on the chain's own thread, or with none running).
+void sync();
 
 bool handles(uint32_t address);  // a DMAC register (physical address)
 uint32_t read(uint32_t address);

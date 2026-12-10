@@ -131,6 +131,13 @@ uint32_t gif_read(uint32_t p) {
     }
 }
 
+// The GIF's, VIFs' registers and FIFOs, VU memory and the GS's registers: what a VIF1 chain running alongside
+// changes (dmac.hpp, "VIF1 alongside the EE"); the DMAC's registers wait in dmac.cpp.
+bool vif1_side(uint32_t p) {
+    return (p >= 0x10003000u && p < 0x10008000u) || (p >= 0x11000000u && p < 0x11010000u) ||
+           (p >= 0x12000000u && p < 0x12002000u);
+}
+
 uint32_t reg_read(Cpu& c, uint32_t p, unsigned size) {
     if (timer::handles(p)) return timer::read(p);
     if (dmac::handles(p)) return dmac::read(p);
@@ -177,6 +184,7 @@ void reg_write(Cpu& c, uint32_t p, uint32_t v, unsigned size) {
 void bus_read(Cpu& c, uint32_t a, void* data, unsigned size) {
     kernel::delivery_point(c);
     const uint32_t p = physical(a);
+    if (vif1_side(p)) dmac::sync();
     const uint32_t seg = a >> 28;
     if (seg == 0x7) unknown(c, "a read (past the scratchpad)", a, size, 0);
     if (p >= 0x10000000u && p < 0x10010000u) {
@@ -215,6 +223,7 @@ void bus_read(Cpu& c, uint32_t a, void* data, unsigned size) {
 void bus_write(Cpu& c, uint32_t a, const void* data, unsigned size) {
     kernel::delivery_point(c);
     const uint32_t p = physical(a);
+    if (vif1_side(p)) dmac::sync();
     const uint32_t seg = a >> 28;
     uint64_t v64 = 0;
     std::memcpy(&v64, data, size > 8 ? 8 : size);

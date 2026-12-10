@@ -11,9 +11,37 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
+- tbg2 runs its street view at 24-26 game frames a second instead of 7.3 (the boarding view 21-23 instead of 8.3,
+  the menus 53-58 instead of 28-57; docs/machine.md):
+  - `qilin vu` computes the MAC and status flags only where a flag instruction (or the program's end, if any program
+    reads them) can see them (tbg2: nowhere; tbg1: three FMAND).
+  - The VU ops add, sub, mul, madd and msub take a 4-wide path (SSE2; portable C++ elsewhere) bit-identical to the
+    exact float model, falling back to it outside its domain (`vu_fast.hpp`); madd keeps its product in a register;
+    `put`/`bc`/`splat` move whole registers.
+  - VIF1 chains run on their own thread alongside the EE, which waits only when it touches what the chain does
+    (`TOKYOBUS_VIF1_SYNC=1`: as before); the GS takes the GIF's packets on its own thread, in order
+    (`TOKYOBUS_GS_SYNC=1`: as before).
+  - T8/T4 texture uploads covering whole rows of blocks write each memory word once.
+  - The generated VU programs are compiled without stack-protector checks.
+- tbg2's street and boarding views run at the game's own 30 frames a second (from 24-26 and 21-23; docs/machine.md):
+  the translated VU programs keep their registers (VF, VI, ACC, Q, P, I, R, the flags, the cycle count) in locals of
+  the program's function, loaded at its start and written back at its end, at XGKICK, at a patched branch's look-up
+  and at a stop, so the compiler keeps them in host registers; the VU ops take and return registers by value, ftoi,
+  itof, clip, max/mini and the flags are done on whole SSE2 registers, and the exact float model is out of line. The
+  VIF's UNPACK copies vectors straight to data memory when no mask or row mode applies. Bit-identical: the difftest,
+  and replays of recorded tbg1/tbg2 VU1 runs.
+- `tools/check/run_smoke.ps1 -Environment 'NAME=value;...'`: development switches (TOKYOBUS_FPS, TOKYOBUS_PROFILE,
+  TOKYOBUS_VU_RECORD) passed to the game.
 - The VU float core's add, sub, mul and pack (`vu_float.hpp`) are forced inline in the translated VU programs (not in the lifted EE code: MSVC failed on the EE tests' program with that), and the VU's upper ops compute only the components their mask writes: tbg2's street view 13% faster (still about 7 game frames a second; docs/machine.md).
 - `TOKYOBUS_FPS` also logs the VIF1 chains started (tbg2's frames: it never changes DISPFB).
 - `tools/check/run_smoke.ps1`: modes `Tbg2Title` and `Tbg2Drive`.
+
+### Added
+
+- `qilin_vu_fast_test`: the VU fast path against the exact model over edge values and millions of random pairs.
+  `qilin_vu_difftest` also runs programs whose flags are dead at the end. `gs_draw_test` covers block-aligned uploads.
+- `TOKYOBUS_VU_RECORD` / `TOKYOBUS_VU_REPLAY` (development aids): record VU1 runs from a game session, replay them with
+  another build's translations and compare bit for bit.
 
 ## [0.1.0] - unreleased
 

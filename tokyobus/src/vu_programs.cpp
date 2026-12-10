@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include "qilin/rt/report.hpp"
 
@@ -24,6 +25,151 @@ VuUnits::VuUnits(std::span<const ProgramEntry> programs) : programs_(programs) {
         v.user = this;
         v.micro = code_[u].data();
     }
+    if (const char* spec = std::getenv("TOKYOBUS_VU_RECORD")) {
+        std::string path = spec;
+        unsigned long long every = 100, most = 1000;
+        if (const size_t comma = path.find(','); comma != std::string::npos) {
+            if (std::sscanf(path.c_str() + comma + 1, "%llu,%llu", &every, &most) < 1 || every == 0)
+                qilin::rt::fatal("TOKYOBUS_VU_RECORD=<file>,<every>,<max>: \"%s\"", spec);
+            path.resize(comma);
+        }
+        record_ = std::fopen(path.c_str(), "wb");
+        if (!record_) qilin::rt::fatal("TOKYOBUS_VU_RECORD: can't write %s", path.c_str());
+        record_every_ = every, record_max_ = most;
+        qilin::rt::log("VU: recording every %llu-th VU1 run (at most %llu) to %s", every, most, path.c_str());
+    }
+}
+
+namespace {
+
+// A Vu's registers as recorded (TOKYOBUS_VU_RECORD).
+struct VuRegs {
+    qilin::rt::ee::Vf vf[32];
+    uint16_t vi[16];
+    qilin::rt::ee::Vf acc;
+    uint32_t q, p, i, r, status, mac, clip, tpc, top, itop;
+    uint64_t cycles;
+};
+
+VuRegs regs_of(const Vu& v) {
+    VuRegs g{};
+    std::memcpy(g.vf, v.vf, sizeof g.vf);
+    std::memcpy(g.vi, v.vi, sizeof g.vi);
+    g.acc = v.acc;
+    g.q = v.q, g.p = v.p, g.i = v.i, g.r = v.r, g.status = v.status, g.mac = v.mac, g.clip = v.clip, g.tpc = v.tpc;
+    g.top = v.top, g.itop = v.itop, g.cycles = v.cycles;
+    return g;
+}
+
+void set_regs(Vu& v, const VuRegs& g) {
+    std::memcpy(v.vf, g.vf, sizeof g.vf);
+    std::memcpy(v.vi, g.vi, sizeof g.vi);
+    v.acc = g.acc;
+    v.q = g.q, v.p = g.p, v.i = g.i, v.r = g.r, v.status = g.status, v.mac = g.mac, v.clip = g.clip, v.tpc = g.tpc;
+    v.top = g.top, v.itop = g.itop, v.cycles = g.cycles;
+}
+
+uint64_t fnv(const uint8_t* p, size_t n) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t k = 0; k < n; ++k) h = (h ^ p[k]) * 0x100000001b3ull;
+    return h;
+}
+
+constexpr uint32_t kRecordMagic = 0x52555651;  // "QVUR"
+
+}  // namespace
+
+// One record: unit, pc, program hash, the registers, data and micro memory before; the registers and data memory
+// after; the kicks.
+void VuUnits::record(unsigned unit, uint32_t pc, const ProgramEntry& p) {
+    Vu& v = vu_[unit];
+    const VuRegs before = regs_of(v);
+    std::vector<uint8_t> mem(data_[unit]);
+    kicks_.clear();
+    kicks_on_ = true;
+    p.fn(v, pc);
+    kicks_on_ = false;
+    const VuRegs after = regs_of(v);
+    const uint32_t head[2] = {kRecordMagic, unit}, kicks = static_cast<uint32_t>(kicks_.size());
+    std::fwrite(head, sizeof head, 1, record_);
+    std::fwrite(&pc, 4, 1, record_);
+    std::fwrite(&p.hash, 8, 1, record_);
+    std::fwrite(&before, sizeof before, 1, record_);
+    std::fwrite(mem.data(), 1, mem.size(), record_);
+    std::fwrite(code_[unit].data(), 4, code_[unit].size(), record_);
+    std::fwrite(&after, sizeof after, 1, record_);
+    std::fwrite(data_[unit].data(), 1, data_[unit].size(), record_);
+    std::fwrite(&kicks, 4, 1, record_);
+    for (const Kick& k : kicks_) std::fwrite(&k.qword, 4, 1, record_), std::fwrite(&k.hash, 8, 1, record_);
+    if (++recorded_ == record_max_) {
+        std::fclose(record_);
+        record_ = nullptr;
+        qilin::rt::log("VU: recorded %llu runs", static_cast<unsigned long long>(recorded_));
+    }
+}
+
+int VuUnits::replay(const char* path) {
+    std::FILE* f = std::fopen(path, "rb");
+    if (!f) return -1;
+    replaying_ = true;
+    int bad = 0;
+    uint64_t runs = 0, kicks = 0;
+    std::vector<uint8_t> want_mem;
+    for (;;) {
+        uint32_t head[2] = {}, pc = 0;
+        uint64_t hash = 0;
+        if (std::fread(head, sizeof head, 1, f) != 1) break;
+        VuRegs before, after, got;
+        const unsigned unit = head[1] & 1;
+        want_mem.resize(data_[unit].size());
+        bool ok = head[0] == kRecordMagic && std::fread(&pc, 4, 1, f) == 1 && std::fread(&hash, 8, 1, f) == 1 &&
+                  std::fread(&before, sizeof before, 1, f) == 1 &&
+                  std::fread(data_[unit].data(), 1, data_[unit].size(), f) == data_[unit].size() &&
+                  std::fread(code_[unit].data(), 4, code_[unit].size(), f) == code_[unit].size() &&
+                  std::fread(&after, sizeof after, 1, f) == 1 &&
+                  std::fread(want_mem.data(), 1, want_mem.size(), f) == want_mem.size();
+        uint32_t n = 0;
+        ok = ok && std::fread(&n, 4, 1, f) == 1;
+        std::vector<Kick> want(n);
+        for (Kick& k : want) ok = ok && std::fread(&k.qword, 4, 1, f) == 1 && std::fread(&k.hash, 8, 1, f) == 1;
+        if (!ok) {
+            qilin::rt::log("VU replay: %s is cut short or not a recording (after %llu runs)", path, static_cast<unsigned long long>(runs));
+            ++bad;
+            break;
+        }
+        const ProgramEntry* p = nullptr;
+        for (const ProgramEntry& e : programs_)
+            if (e.fn && e.hash == hash && e.unit == unit) p = &e;
+        if (!p) {
+            qilin::rt::log("VU replay: run %llu: no translation %016llx", static_cast<unsigned long long>(runs), static_cast<unsigned long long>(hash));
+            ++bad;
+            continue;
+        }
+        Vu& v = vu_[unit];
+        set_regs(v, before);
+        ++generation_[unit];
+        kicks_.clear();
+        kicks_on_ = true;
+        p->fn(v, pc);
+        kicks_on_ = false;
+        got = regs_of(v);
+        ++runs;
+        kicks += n;
+        const char* what = nullptr;
+        if (std::memcmp(&got, &after, sizeof got) != 0) what = "registers";
+        else if (data_[unit] != want_mem) what = "data memory";
+        else if (kicks_.size() != want.size()) what = "the number of XGKICKs";
+        else
+            for (size_t k = 0; k < want.size(); ++k)
+                if (kicks_[k].qword != want[k].qword || kicks_[k].hash != want[k].hash) what = "an XGKICK's packet";
+        if (what && ++bad <= 20)
+            qilin::rt::log("VU replay: run %llu (program %016llx at 0x%04x): %s differ", static_cast<unsigned long long>(runs),
+                           static_cast<unsigned long long>(hash), pc, what);
+    }
+    std::fclose(f);
+    qilin::rt::log("VU replay: %llu runs, %llu XGKICKs, %d mismatch(es)", static_cast<unsigned long long>(runs),
+                   static_cast<unsigned long long>(kicks), bad);
+    return bad;
 }
 
 // Micro memory holds program `p`: its words, but for the branches the game patches (any `B`, the upper word as
@@ -113,6 +259,7 @@ void VuUnits::run(unsigned unit, uint32_t pc) {
     const ProgramEntry* p = lookup(unit, pc);
     if (!p) unknown(unit, pc);
     ++runs_[unit];
+    if (record_ && unit == 1 && runs_[unit] % record_every_ == 0) return record(unit, pc, *p);
     p->fn(v, pc);
 }
 
@@ -132,6 +279,10 @@ void VuUnits::run_hash(unsigned unit, uint64_t hash, uint32_t pc) {
 void VuUnits::xgkick(Vu& v, uint32_t qword) {
     auto* self = static_cast<VuUnits*>(v.user);
     if (v.unit != 1) qilin::rt::fatal("XGKICK on VU0");
+    if (self->kicks_on_) {
+        self->kicks_.push_back({qword, fnv(v.mem + size_t(qword) * 16, size_t(v.mem_qwords - qword) * 16)});
+        if (self->replaying_) return;
+    }
     if (!self->gif) qilin::rt::fatal("VU1 XGKICK at 0x%03x: no GIF path (the machine sets VuUnits::gif)", qword);
     const auto* q = reinterpret_cast<const qilin::rt::ee::U128*>(v.mem);
     self->gif(std::span(q + qword, v.mem_qwords - qword));

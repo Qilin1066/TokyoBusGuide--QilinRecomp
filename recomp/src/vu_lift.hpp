@@ -7,7 +7,9 @@
 // return with tpc set) or the next entry. Within a block the lifter schedules issue cycles statically (FMAC
 // latency 4 with stalls on VF fields, the divider's and EFU's latencies) and from that schedule decides what a
 // flag read sees (MAC/status/clip from instructions whose results are not out yet are not visible), when Q and P
-// change, and what a conditional branch reads from a VI the previous instruction writes.
+// change, and what a conditional branch reads from a VI the previous instruction writes. The registers the program
+// names live in the function's locals, loaded at its top and written back to the Vu wherever it leaves or hands `vu`
+// to a call (XGKICK, a patched branch's look-up, a stop): docs/vu.md, "Registers in locals".
 #pragma once
 
 #include <cstdint>
@@ -39,6 +41,12 @@ struct VuLiftOptions {
     // before that write. Off: both games' programs branch on a VI loaded or computed just before (ilw then jr,
     // fcor then ibne), which only works with the new value (docs/vu.md, "The integer branch rule").
     bool branch_reads_old_vi = false;
+    // Whether the MAC / status flags a program leaves behind can be read after it ends (by a later run of a program
+    // that reads them; nothing else reads VU1's flags). On, the safe default: every value is as the hardware's.
+    // `qilin vu` turns each off when no program of the game reads that flag. Either way an FMAC op computes its flags
+    // only where an instruction can read them before they are overwritten (docs/vu.md, "Flags only where read").
+    bool mac_live_at_exit = true;
+    bool status_live_at_exit = true;
 };
 
 struct VuLiftStats {
@@ -47,6 +55,8 @@ struct VuLiftStats {
     uint32_t early_q_reads = 0;        // Q/P reads before a pending result lands (they see the old Q/P)
     uint32_t old_vi_branches = 0;      // branches that read a VI the previous instruction wrote
     uint32_t invalid = 0;              // undefined instructions (translated to a runtime stop)
+    uint32_t flag_ops = 0;             // upper ops that set MAC/status
+    uint32_t flagless_ops = 0;         // ... of which translated without their flags (nothing can read them)
 };
 
 struct VuLifted {

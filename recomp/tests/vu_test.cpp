@@ -131,14 +131,22 @@ void lifter() {
     const VuLifted l = vu_lift(p, quirk);
     expect(vu_lift(p).stats.old_vi_branches == 0, "by default a branch reads the VI just written");
     expect(l.entries == std::vector<uint32_t>({0, 1, 4}), "entries: start, the loop, after the branch");
-    expect(l.code.find("vi1_1 = vu.vi[1];") != std::string::npos, "the branch reads vi1 from before the iaddi");
+    expect(l.code.find("vi1_1 = vi1;") != std::string::npos, "the branch reads vi1 from before the iaddi");
     expect(l.code.find("vu.tpc = 0x6;") != std::string::npos, "the end sets tpc after the delay slot");
+    // Registers in locals: vi1 loaded at the top and written back on the way out; vi0 is the constant 0.
+    expect(l.code.find("uint16_t vi1 = vu.vi[1];") != std::string::npos, "vi1 in a local");
+    expect(l.code.find("L_exit:") != std::string::npos && l.code.find("vu.vi[1] = vi1;") != std::string::npos,
+           "vi1 written back at the end");
+    expect(l.code.find("vu.vi[0]") == std::string::npos && l.code.find("vu.vf[") == std::string::npos,
+           "only the registers the program names are locals");
     expect(l.stats.old_vi_branches == 1, "one quirk branch");
     // A flag read right after a flag write sees the flags from before it.
     VuProgram q;
     q.words = {kNopL, up(0xf, 2, 1, 3, 0x28), 0x34000000u | 2u << 16 | 3u << 11, kNopU, kNopL, 0x400002ff, kNopL, kNopU};
     const VuLifted m = vu_lift(q);
-    expect(m.stats.delayed_flag_reads == 1 && m.code.find("f0_mac = vu.mac;") != std::string::npos, "delayed MAC read");
+    expect(m.stats.delayed_flag_reads == 1 && m.code.find("f0_mac = mac_;") != std::string::npos, "delayed MAC read");
+    expect(m.code.find("vu.mac = mac_;") != std::string::npos && m.code.find("vu.status = status_;") != std::string::npos,
+           "the flags written back");
 }
 
 }  // namespace

@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 
 #include "qilin/rt/vu.hpp"
 
@@ -101,24 +102,42 @@ public:
         VuLifted out;
         out.name = vu_fn_name(p_.unit, hash_);
         find_leaders();
+        flag_liveness();
         out.entries.assign(leaders_.begin(), leaders_.end());
         for (const auto& [site, targets] : p_.patched_branches) out.patched.push_back(site);
         stats_.instructions = n_;
         stats_.entries = static_cast<uint32_t>(leaders_.size());
-        std::string& c = code_;
+        // The blocks first: what they use and write decides the locals and the write-back.
+        for (uint32_t a : leaders_) block(a);
+        const std::string wb = write_back();
+        std::string c;
         c += std::format("// VU{} program, load 0x{:04x}, {} instructions, {} entries.\n", p_.unit, p_.load, n_,
                          leaders_.size());
         c += std::format("void {}(qilin::rt::vu::Vu& vu, uint32_t start) {{\n", out.name);
         c += "    using namespace qilin::rt::vu;\n";
+        c += locals();
         const bool jumps = !p_.patched_branches.empty() ||
                            std::any_of(insns_.begin(), insns_.end(),
                                        [](const Insn& in) { return in.lower.op == LOp::Jr || in.lower.op == LOp::Jalr; });
         c += jumps ? "dispatch:\n    switch (start) {\n" : "    switch (start) {\n";
         for (uint32_t a : leaders_) c += std::format("    case 0x{}: goto L_{};\n", hex4(a), hex4(a));
-        c += std::format("    default: unknown_entry(vu, 0x{:016x}ull, start);\n    }}\n", hash_);
-        for (uint32_t a : leaders_) block(a);
+        c += "    default: goto L_unknown;\n    }\n";
+        // The blocks, with the write-back wherever the registers must be in `vu` (kWriteBack: before XGKICK and a
+        // patched branch's look-up).
+        for (size_t at = 0;;) {
+            const size_t k = code_.find(kWriteBack, at);
+            c.append(code_, at, k == std::string::npos ? std::string::npos : k - at);
+            if (k == std::string::npos) break;
+            c += wb;
+            at = k + std::string_view(kWriteBack).size();
+        }
+        // The ways out: the end (E bit), a start or jump with no entry, an instruction that can't run. The registers
+        // go back to `vu` first, so whatever runs next (the next MSCAL, MSCNT, a stop's report) sees them.
+        if (exit_used_) c += "L_exit:\n    " + wb + "\n    return;\n";
+        c += std::format("L_unknown:\n    {}\n    unknown_entry(vu, 0x{:016x}ull, start);\n", wb, hash_);
+        if (bad_used_) c += std::format("L_bad:\n    {}\n    bad_instruction(vu, 0x{:016x}ull, bad_at_, bad_why_);\n", wb, hash_);
         c += "}\n";
-        out.code = std::move(code_);
+        out.code = std::move(c);
         stats_.blocks = static_cast<uint32_t>(leaders_.size());
         out.stats = stats_;
         return out;
@@ -134,6 +153,76 @@ private:
     std::set<uint32_t> leaders_;  // absolute
     std::string code_;
     VuLiftStats stats_;
+    // Flag liveness (docs/vu.md, "Flags only where read"), by instruction (index from load).
+    static constexpr uint8_t kLiveMac = 1, kLiveStatus = 2;
+    std::vector<uint8_t> extra_use_;   // flag reads moved earlier by the schedule (a read of an older value)
+    std::vector<bool> need_flags_;     // the upper op's MAC/status results can be read
+    bool collecting_ = false;          // planning blocks only to collect extra_use_
+
+    // Registers in locals (docs/vu.md, "Registers in locals"): every register the code names is a local of the
+    // function, loaded from `vu` at the top and stored back (those ever written) wherever the function leaves or calls
+    // out with `vu`. Recorded as the code is written.
+    enum Sp : unsigned { kAcc, kQ, kP, kI, kR, kStatus, kMac, kClip, kSpCount };
+    static constexpr const char* kSpName[kSpCount] = {"acc", "q_", "p_", "i_", "r_", "status_", "mac_", "clip_"};
+    static constexpr const char* kSpField[kSpCount] = {"acc", "q", "p", "i", "r", "status", "mac", "clip"};
+    static constexpr std::string_view kWriteBack = "\x01WB\x01";  // where the write-back goes (run() fills it in)
+    std::array<bool, 32> vf_used_{}, vf_def_{};
+    std::array<bool, 16> vi_used_{}, vi_def_{};
+    std::array<bool, kSpCount> sp_used_{}, sp_def_{};
+    bool mem_used_ = false, mask_used_ = false, exit_used_ = false, bad_used_ = false;
+
+    std::string sp(Sp s) {
+        sp_used_[s] = true;
+        return kSpName[s];
+    }
+    std::string sp_def(Sp s) {
+        sp_def_[s] = true;
+        return sp(s);
+    }
+    std::string mem() {
+        mem_used_ = mask_used_ = true;
+        return "mem_, mmask_";
+    }
+
+    // The locals' declarations, loaded from `vu`. Registers the code never writes are const.
+    std::string locals() const {
+        std::string c;
+        if (mem_used_) c += "    uint8_t* const mem_ = vu.mem;\n";
+        if (mask_used_) c += "    const uint32_t mmask_ = vu.mem_qwords - 1u;\n";
+        for (unsigned r = 0; r < 32; ++r)
+            if (vf_used_[r]) c += std::format("    {}op::V vf{} = op::load(vu.vf[{}]);\n", vf_def_[r] ? "" : "const ", r, r);
+        for (unsigned r = 1; r < 16; ++r)
+            if (vi_used_[r]) c += std::format("    {}uint16_t vi{} = vu.vi[{}];\n", vi_def_[r] ? "" : "const ", r, r);
+        for (unsigned s = 0; s < kSpCount; ++s) {
+            if (!sp_used_[s]) continue;
+            if (s == kAcc) c += std::format("    {}op::V acc = op::load(vu.acc);\n", sp_def_[s] ? "" : "const ");
+            else c += std::format("    uint32_t {} = vu.{};\n", kSpName[s], kSpField[s]);
+        }
+        c += "    uint64_t cycles_ = vu.cycles;\n";
+        if (bad_used_) c += "    uint32_t bad_at_ = 0;\n    const char* bad_why_ = \"\";\n";
+        return c;
+    }
+
+    // The registers the code writes, stored back to `vu` (one line).
+    std::string write_back() const {
+        std::string c;
+        for (unsigned r = 1; r < 32; ++r)
+            if (vf_def_[r]) c += std::format("op::store(vu.vf[{}], vf{}); ", r, r);
+        for (unsigned r = 1; r < 16; ++r)
+            if (vi_def_[r]) c += std::format("vu.vi[{}] = vi{}; ", r, r);
+        for (unsigned s = 0; s < kSpCount; ++s) {
+            if (!sp_def_[s]) continue;
+            if (s == kAcc) c += "op::store(vu.acc, acc); ";
+            else c += std::format("vu.{} = {}; ", kSpField[s], kSpName[s]);
+        }
+        return c + "vu.cycles = cycles_;";
+    }
+
+    // A stop: the registers back to `vu`, then bad_instruction.
+    std::string bad_stop(uint32_t a, const char* why) {
+        bad_used_ = true;
+        return std::format("{{ bad_at_ = 0x{}; bad_why_ = \"{}\"; goto L_bad; }}", hex4(a), why);
+    }
 
     bool inside(uint32_t a) const { return a >= p_.load && a < p_.load + n_; }
     const Insn& at(uint32_t a) const { return insns_[a - p_.load]; }
@@ -163,9 +252,74 @@ private:
         }
     }
 
+    // Which FMAC ops' MAC/status results can be read. Backward liveness over instructions: a flag read (FMxxx reads
+    // MAC; FSxxx and FSSET read the status) uses it, an FMAC op overwrites MAC (never the status: its sticky bits
+    // accumulate), and at the program's end both are live as the options say. The successors of an instruction are
+    // the next one and, for a branch's delay slot, the branch's targets (JR/JALR and patched branches: every entry),
+    // for an end's delay slot the end: a union over the contexts an instruction runs in, so conservative.
+    // A read the schedule makes see an older value (a write still in flight) is a use where that value is saved.
+    void flag_liveness() {
+        need_flags_.assign(n_, true);
+        extra_use_.assign(n_, 0);
+        // The schedule's earlier reads: plan every block (without emitting) to collect them.
+        const VuLiftStats saved = stats_;
+        collecting_ = true;
+        for (uint32_t a : leaders_) {
+            Plan pl;
+            plan_block(a, pl);
+        }
+        collecting_ = false;
+        stats_ = saved;
+        const uint8_t at_exit = (o_.mac_live_at_exit ? kLiveMac : 0) | (o_.status_live_at_exit ? kLiveStatus : 0);
+        std::vector<uint8_t> use(n_, 0), live_in(n_, 0);
+        std::vector<std::vector<uint32_t>> succ(n_);  // indices from load; n_ stands for the program's end
+        for (uint32_t k = 0; k < n_; ++k) {
+            const Insn& in = insns_[k];
+            switch (in.lower.op) {
+            case LOp::Fmand: case LOp::Fmeq: case LOp::Fmor: use[k] |= kLiveMac; break;
+            case LOp::Fsand: case LOp::Fseq: case LOp::Fsor: case LOp::Fsset: use[k] |= kLiveStatus; break;
+            default: break;
+            }
+            use[k] |= extra_use_[k];
+            if (k + 1 < n_) succ[k].push_back(k + 1);
+            if (k == 0) continue;
+            const Insn& prev = insns_[k - 1];
+            const uint32_t b = p_.load + k - 1;  // the branch or end whose delay slot this is
+            if (prev.upper.e) succ[k].push_back(n_);
+            if (!prev.lower.is_branch()) continue;
+            const LOp op = prev.lower.op;
+            const auto to = [&](uint32_t t) {
+                t &= mask_;
+                if (inside(t)) succ[k].push_back(t - p_.load);  // (outside: unknown_entry stops the game)
+            };
+            if (op == LOp::Jr || op == LOp::Jalr || p_.patched_branches.contains(b)) {
+                for (uint32_t t : leaders_) to(t);
+            } else {
+                to(branch_target(prev.lower, b));
+            }
+        }
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (uint32_t k = n_; k-- > 0;) {
+                uint8_t out = 0;
+                for (uint32_t t : succ[k]) out |= t == n_ ? at_exit : live_in[t];
+                const Insn& in = insns_[k];
+                const uint8_t def = in.upper.sets_mac() ? kLiveMac : 0;
+                const uint8_t li = static_cast<uint8_t>(use[k] | (out & ~def));
+                need_flags_[k] = !in.upper.sets_mac() || out != 0;
+                if (li != live_in[k]) live_in[k] = li, changed = true;
+            }
+        }
+        for (uint32_t k = 0; k < n_; ++k) {
+            if (!insns_[k].upper.sets_mac()) continue;
+            ++stats_.flag_ops;
+            if (!need_flags_[k]) ++stats_.flagless_ops;
+        }
+    }
+
     std::string target_jump(uint32_t t) const {
         if (inside(t) && leaders_.count(t)) return std::format("goto L_{};", hex4(t));
-        return std::format("unknown_entry(vu, 0x{:016x}ull, 0x{});", hash_, hex4(t));
+        return std::format("{{ start = 0x{}; goto L_unknown; }}", hex4(t));
     }
 
     // ---------------------------------------------------------------- one block
@@ -257,11 +411,11 @@ private:
             pl.cycle[j] = t;
             // Q and P land before the first instruction issued at or after their completion.
             if (q.live && t >= q.done) {
-                pl.before[j].push_back(std::format("op::commit_q(vu, {});", pl.q_var[q.j]));
+                pl.before[j].push_back(commit_q(pl.q_var[q.j]));
                 q.live = false;
             }
             if (pp.live && t >= pp.done) {
-                pl.before[j].push_back(std::format("vu.p = {};", pl.p_var[pp.j]));
+                pl.before[j].push_back(std::format("{} = {};", sp_def(kP), pl.p_var[pp.j]));
                 pp.live = false;
             }
             if (q.live && in.upper.form == UForm::Q && in.upper.op != UOp::Invalid) ++stats_.early_q_reads;
@@ -276,14 +430,16 @@ private:
                 }
                 std::vector<FlagWrite> all = writes;
                 if (k == FlagKind::Clip ? in.upper.sets_clip() : in.upper.sets_mac()) all.push_back({j, t, k});
-                std::string src = std::format("vu.{}", flag_field(k));
+                std::string src = sp(flag_reg(k));
                 for (const FlagWrite& w : all) {
                     const bool kind_ok = k == FlagKind::Clip ? w.kind == FlagKind::Clip : w.kind != FlagKind::Clip;
                     if (!kind_ok || w.cycle + kFmacLatency <= t) continue;
+                    if (collecting_ && k != FlagKind::Clip)
+                        extra_use_[pl.path[w.j] - p_.load] |= k == FlagKind::Mac ? kLiveMac : kLiveStatus;
                     const std::string var = std::format("f{}_{}", w.j, flag_field(k));
                     if (std::find(pl.decls.begin(), pl.decls.end(), "uint32_t " + var + " = 0;") == pl.decls.end()) {
                         pl.decls.push_back("uint32_t " + var + " = 0;");
-                        pl.before[w.j].push_back(std::format("{} = vu.{};", var, flag_field(k)));
+                        pl.before[w.j].push_back(std::format("{} = {};", var, sp(flag_reg(k))));
                     }
                     src = var;
                     ++stats_.delayed_flag_reads;
@@ -301,7 +457,7 @@ private:
                         const std::string var = std::format("vi{}_{}", j, r);
                         if (!pl.vi_src.count({j, r})) {
                             pl.decls.push_back("uint16_t " + var + " = 0;");
-                            pl.before[j - 1].push_back(std::format("{} = vu.vi[{}];", var, r));
+                            pl.before[j - 1].push_back(std::format("{} = {};", var, vi(r)));
                             pl.vi_src[{j, r}] = var;
                             ++stats_.old_vi_branches;
                         }
@@ -334,67 +490,102 @@ private:
             }
             // waitq / waitp: what is pending lands now (before the next instruction).
             if (lop == LOp::Waitq && q.live) {
-                pl.before[j].push_back(std::format("op::commit_q(vu, {});", pl.q_var[q.j]));
+                pl.before[j].push_back(commit_q(pl.q_var[q.j]));
                 q.live = false;
             }
             if (lop == LOp::Waitp && pp.live) {
-                pl.before[j].push_back(std::format("vu.p = {};", pl.p_var[pp.j]));
+                pl.before[j].push_back(std::format("{} = {};", sp_def(kP), pl.p_var[pp.j]));
                 pp.live = false;
             }
         }
         // At the block's end everything pending lands (docs/vu.md: the pipeline is drained between blocks).
         std::string tail;
-        if (q.live) tail += std::format("op::commit_q(vu, {}); ", pl.q_var[q.j]);
-        if (pp.live) tail += std::format("vu.p = {}; ", pl.p_var[pp.j]);
+        if (q.live) tail += commit_q(pl.q_var[q.j]) + " ";
+        if (pp.live) tail += std::format("{} = {}; ", sp_def(kP), pl.p_var[pp.j]);
         pl.before[pl.path.size()].push_back(tail);
     }
 
-    std::string vf(unsigned r) const { return std::format("vu.vf[{}]", r); }
-    std::string vi(unsigned r) const { return std::format("vu.vi[{}]", r); }
-    std::string set_vi(unsigned r, const std::string& v) const {
-        if (r == 0) return std::format("(void)({});", v);
-        return std::format("vu.vi[{}] = static_cast<uint16_t>({});", r, v);
+    // The registers' locals (docs/vu.md, "Registers in locals"). vi0 is the constant 0; vf0 is read from `vu` like the
+    // others but never written (the hardware drops writes to either).
+    std::string vf(unsigned r) {
+        vf_used_[r] = true;
+        return std::format("vf{}", r);
     }
-    std::string fld(unsigned r, unsigned f) const { return std::format("vu.vf[{}].u[{}]", r, f); }
+    std::string vf_def(unsigned r) {
+        vf_def_[r] = true;
+        return vf(r);
+    }
+    std::string vi(unsigned r) {
+        if (r == 0) return "uint16_t(0)";
+        vi_used_[r] = true;
+        return std::format("vi{}", r);
+    }
+    std::string vi_def(unsigned r) {
+        vi_def_[r] = true;
+        return vi(r);
+    }
+    std::string set_vi(unsigned r, const std::string& v) {
+        if (r == 0) return std::format("(void)({});", v);
+        return std::format("{} = static_cast<uint16_t>({});", vi_def(r), v);
+    }
+    std::string fld(unsigned r, unsigned f) { return std::format("op::lane<{}>({})", f, vf(r)); }
+    // A VF register's fields in D written with `v`.
+    std::string put_vf(unsigned r, uint8_t dest, const std::string& v) {
+        const std::string d = vf_def(r);
+        return std::format("{} = op::put<{}>({}, {});", d, dmask(dest), d, v);
+    }
+    Sp flag_reg(FlagKind k) const { return k == FlagKind::Mac ? kMac : k == FlagKind::Status ? kStatus : kClip; }
+    std::string commit_q(const std::string& var) {
+        const std::string q = sp_def(kQ), st = sp_def(kStatus);
+        return std::format("op::commit_q({}, {}, {});", q, st, var);
+    }
 
-    std::string upper_code(const Upper& u, const std::string& dst) const {
-        const std::string D = dmask(u.dest);
-        std::string b;
-        switch (u.form) {
-        case UForm::Vec: b = vf(u.ft); break;
-        case UForm::Bc: b = std::format("op::bc({}, {})", vf(u.ft), u.bc); break;
-        case UForm::I: b = "op::splat(vu.i)"; break;
-        case UForm::Q: b = "op::splat(vu.q)"; break;
-        }
+    // The upper op's result as an expression (its fields outside the dest mask undefined: written through put<D>).
+    // `flags`: the op's MAC/status results can be read (else op::<name><D, false> leaves them alone).
+    std::string upper_expr(const Upper& u, bool flags) {
+        const std::string D = flags ? dmask(u.dest) : dmask(u.dest) + ", false";
+        const std::string F = flags ? "" : "<false>";
+        const auto fl = [&] {
+            const std::string m = flags ? sp_def(kMac) : sp(kMac), st = flags ? sp_def(kStatus) : sp(kStatus);
+            return m + ", " + st;
+        };
+        const auto b = [&]() -> std::string {
+            switch (u.form) {
+            case UForm::Vec: return vf(u.ft);
+            case UForm::Bc: return std::format("op::bc<{}>({})", u.bc, vf(u.ft));
+            case UForm::I: return std::format("op::splat({})", sp(kI));
+            case UForm::Q: return std::format("op::splat({})", sp(kQ));
+            }
+            return "";
+        };
         const std::string s = vf(u.fs);
         switch (u.op) {
-        case UOp::Add: case UOp::Adda: return std::format("op::add<{}>(vu, {}, {}, {});", D, dst, s, b);
-        case UOp::Sub: case UOp::Suba: return std::format("op::sub<{}>(vu, {}, {}, {});", D, dst, s, b);
-        case UOp::Mul: case UOp::Mula: return std::format("op::mul<{}>(vu, {}, {}, {});", D, dst, s, b);
-        case UOp::Madd: case UOp::Madda: return std::format("op::madd<{}>(vu, {}, vu.acc, {}, {});", D, dst, s, b);
-        case UOp::Msub: case UOp::Msuba: return std::format("op::msub<{}>(vu, {}, vu.acc, {}, {});", D, dst, s, b);
-        case UOp::Max: return std::format("op::max<{}>({}, {}, {});", D, dst, s, b);
-        case UOp::Mini: return std::format("op::mini<{}>({}, {}, {});", D, dst, s, b);
-        case UOp::Opmula: return std::format("op::opmula(vu, {}, {});", s, vf(u.ft));
-        case UOp::Opmsub: return std::format("op::opmsub(vu, {}, {}, {});", dst, s, vf(u.ft));
-        case UOp::Abs: return std::format("op::abs<{}>({}, {});", D, dst, s);
-        case UOp::Clip: return std::format("op::clip(vu, {}, {});", s, fld(u.ft, 3));
-        case UOp::Itof0: return std::format("op::itof<{}, 0>({}, {});", D, dst, s);
-        case UOp::Itof4: return std::format("op::itof<{}, 4>({}, {});", D, dst, s);
-        case UOp::Itof12: return std::format("op::itof<{}, 12>({}, {});", D, dst, s);
-        case UOp::Itof15: return std::format("op::itof<{}, 15>({}, {});", D, dst, s);
-        case UOp::Ftoi0: return std::format("op::ftoi<{}, 0>({}, {});", D, dst, s);
-        case UOp::Ftoi4: return std::format("op::ftoi<{}, 4>({}, {});", D, dst, s);
-        case UOp::Ftoi12: return std::format("op::ftoi<{}, 12>({}, {});", D, dst, s);
-        case UOp::Ftoi15: return std::format("op::ftoi<{}, 15>({}, {});", D, dst, s);
-        case UOp::Nop: case UOp::Invalid: break;
+        case UOp::Add: case UOp::Adda: return std::format("op::add<{}>({}, {}, {})", D, fl(), s, b());
+        case UOp::Sub: case UOp::Suba: return std::format("op::sub<{}>({}, {}, {})", D, fl(), s, b());
+        case UOp::Mul: case UOp::Mula: return std::format("op::mul<{}>({}, {}, {})", D, fl(), s, b());
+        case UOp::Madd: case UOp::Madda: return std::format("op::madd<{}>({}, {}, {}, {})", D, fl(), sp(kAcc), s, b());
+        case UOp::Msub: case UOp::Msuba: return std::format("op::msub<{}>({}, {}, {}, {})", D, fl(), sp(kAcc), s, b());
+        case UOp::Max: return std::format("op::max({}, {})", s, b());
+        case UOp::Mini: return std::format("op::mini({}, {})", s, b());
+        case UOp::Opmula: return std::format("op::opmula{}({}, {}, {})", F, fl(), s, vf(u.ft));
+        case UOp::Opmsub: return std::format("op::opmsub{}({}, {}, {}, {})", F, fl(), sp(kAcc), s, vf(u.ft));
+        case UOp::Abs: return std::format("op::abs({})", s);
+        case UOp::Itof0: return std::format("op::itof<0>({})", s);
+        case UOp::Itof4: return std::format("op::itof<4>({})", s);
+        case UOp::Itof12: return std::format("op::itof<12>({})", s);
+        case UOp::Itof15: return std::format("op::itof<15>({})", s);
+        case UOp::Ftoi0: return std::format("op::ftoi<0>({})", s);
+        case UOp::Ftoi4: return std::format("op::ftoi<4>({})", s);
+        case UOp::Ftoi12: return std::format("op::ftoi<12>({})", s);
+        case UOp::Ftoi15: return std::format("op::ftoi<15>({})", s);
+        case UOp::Clip: case UOp::Nop: case UOp::Invalid: break;
         }
         return "";
     }
 
     // The lower op's statement(s); branches set tk/jt (declared by the block).
     std::string lower_code(const Plan& pl, size_t j, uint32_t a, const Lower& l) {
-        const std::string D = dmask(l.dest);
+        const uint8_t D = l.dest;
         const auto addr = [&](unsigned base, int32_t imm) {
             return imm ? std::format("static_cast<uint32_t>({} + ({}))", vi(base), imm)
                        : std::format("uint32_t({})", vi(base));
@@ -405,41 +596,46 @@ private:
             return vi(r);
         };
         const auto sbvi = [&](unsigned r) { return std::format("static_cast<int16_t>({})", bvi(r)); };
-        const auto put = [&](unsigned r, const std::string& v) {
-            if (r == 0) return std::string();
-            return std::format("op::put<{}>({}, {});", D, vf(r), v);
-        };
+        const auto lq = [&](const std::string& at) { return std::format("op::lq({}, {})", mem(), at); };
         const auto src = [&](const std::map<size_t, std::string>& m) { return m.at(j); };
         switch (l.op) {
-        case LOp::Invalid: return std::format("bad_instruction(vu, 0x{:016x}ull, 0x{}, \"undefined lower instruction\");", hash_, hex4(a));
+        case LOp::Invalid: return bad_stop(a, "undefined lower instruction");
         case LOp::Nop: case LOp::Loi: case LOp::Waitq: case LOp::Waitp: return "";
-        case LOp::Move: return put(l.ft, vf(l.fs));
-        case LOp::Mr32: return l.ft ? std::format("op::mr32<{}>({}, {});", D, vf(l.ft), vf(l.fs)) : "";
-        case LOp::Lq: return l.ft ? std::format("op::lq<{}>(vu, {}, {});", D, vf(l.ft), addr(l.fs, l.imm)) : "";
-        case LOp::Sq: return std::format("op::sq<{}>(vu, {}, {});", D, vf(l.fs), addr(l.ft, l.imm));
+        case LOp::Move: return l.ft ? put_vf(l.ft, D, vf(l.fs)) : "";
+        case LOp::Mr32: return l.ft ? put_vf(l.ft, D, std::format("op::mr32({})", vf(l.fs))) : "";
+        case LOp::Lq: return l.ft ? put_vf(l.ft, D, lq(addr(l.fs, l.imm))) : "";
+        case LOp::Sq: return std::format("op::sq<{}>({}, {}, {});", dmask(D), mem(), vf(l.fs), addr(l.ft, l.imm));
         case LOp::Lqi:
-            return (l.ft ? std::format("op::lq<{}>(vu, {}, {}); ", D, vf(l.ft), addr(l.fs, 0)) : std::string()) +
-                   (l.fs ? std::format("++{};", vi(l.fs)) : std::string());
+            return (l.ft ? put_vf(l.ft, D, lq(addr(l.fs, 0))) + " " : std::string()) +
+                   (l.fs ? std::format("++{};", vi_def(l.fs)) : std::string());
         case LOp::Sqi:
-            return std::format("op::sq<{}>(vu, {}, {}); ", D, vf(l.fs), addr(l.ft, 0)) +
-                   (l.ft ? std::format("++{};", vi(l.ft)) : std::string());
+            return std::format("op::sq<{}>({}, {}, {}); ", dmask(D), mem(), vf(l.fs), addr(l.ft, 0)) +
+                   (l.ft ? std::format("++{};", vi_def(l.ft)) : std::string());
         case LOp::Lqd:
-            return (l.fs ? std::format("--{}; ", vi(l.fs)) : std::string()) +
-                   (l.ft ? std::format("op::lq<{}>(vu, {}, {});", D, vf(l.ft), l.fs ? addr(l.fs, 0) : addr(0, -1)) : std::string());
+            return (l.fs ? std::format("--{}; ", vi_def(l.fs)) : std::string()) +
+                   (l.ft ? put_vf(l.ft, D, lq(l.fs ? addr(l.fs, 0) : addr(0, -1))) : std::string());
         case LOp::Sqd:
-            return (l.ft ? std::format("--{}; ", vi(l.ft)) : std::string()) +
-                   std::format("op::sq<{}>(vu, {}, {});", D, vf(l.fs), l.ft ? addr(l.ft, 0) : addr(0, -1));
-        case LOp::Mfir: return put(l.ft, std::format("op::splat(static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>({}))))", vi(l.fs)));
+            return (l.ft ? std::format("--{}; ", vi_def(l.ft)) : std::string()) +
+                   std::format("op::sq<{}>({}, {}, {});", dmask(D), mem(), vf(l.fs), l.ft ? addr(l.ft, 0) : addr(0, -1));
+        case LOp::Mfir:
+            return l.ft ? put_vf(l.ft, D, std::format("op::splat(static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>({}))))", vi(l.fs)))
+                        : "";
         case LOp::Mtir: return set_vi(l.ft, fld(l.fs, l.fsf));
-        case LOp::Mfp: return put(l.ft, "op::splat(vu.p)");
-        case LOp::Rnext: return "op::rnext(vu); " + put(l.ft, "op::splat(vu.r)");
-        case LOp::Rget: return put(l.ft, "op::splat(vu.r)");
-        case LOp::Rinit: return std::format("vu.r = 0x3f800000u | ({} & 0x7fffffu);", fld(l.fs, l.fsf));
-        case LOp::Rxor: return std::format("vu.r = 0x3f800000u | ((vu.r ^ {}) & 0x7fffffu);", fld(l.fs, l.fsf));
-        case LOp::Ilw: return set_vi(l.ft, std::format("op::ilw<{}>(vu, {})", D, addr(l.fs, l.imm)));
-        case LOp::Ilwr: return set_vi(l.ft, std::format("op::ilw<{}>(vu, {})", D, addr(l.fs, 0)));
-        case LOp::Isw: return std::format("op::isw<{}>(vu, {}, {});", D, addr(l.fs, l.imm), vi(l.ft));
-        case LOp::Iswr: return std::format("op::isw<{}>(vu, {}, {});", D, addr(l.fs, 0), vi(l.ft));
+        case LOp::Mfp: return l.ft ? put_vf(l.ft, D, std::format("op::splat({})", sp(kP))) : "";
+        case LOp::Rnext: {
+            const std::string r = sp_def(kR);
+            return std::format("{} = op::rnext({});", r, r) + (l.ft ? " " + put_vf(l.ft, D, std::format("op::splat({})", r)) : "");
+        }
+        case LOp::Rget: return l.ft ? put_vf(l.ft, D, std::format("op::splat({})", sp(kR))) : "";
+        case LOp::Rinit: return std::format("{} = 0x3f800000u | ({} & 0x7fffffu);", sp_def(kR), fld(l.fs, l.fsf));
+        case LOp::Rxor: {
+            const std::string r = sp_def(kR);
+            return std::format("{} = 0x3f800000u | (({} ^ {}) & 0x7fffffu);", r, r, fld(l.fs, l.fsf));
+        }
+        case LOp::Ilw: return set_vi(l.ft, std::format("op::ilw<{}>({}, {})", dmask(D), mem(), addr(l.fs, l.imm)));
+        case LOp::Ilwr: return set_vi(l.ft, std::format("op::ilw<{}>({}, {})", dmask(D), mem(), addr(l.fs, 0)));
+        case LOp::Isw: return std::format("op::isw<{}>({}, {}, {});", dmask(D), mem(), addr(l.fs, l.imm), vi(l.ft));
+        case LOp::Iswr: return std::format("op::isw<{}>({}, {}, {});", dmask(D), mem(), addr(l.fs, 0), vi(l.ft));
         case LOp::Iadd: return set_vi(l.fd, std::format("{} + {}", vi(l.fs), vi(l.ft)));
         case LOp::Isub: return set_vi(l.fd, std::format("{} - {}", vi(l.fs), vi(l.ft)));
         case LOp::Iand: return set_vi(l.fd, std::format("{} & {}", vi(l.fs), vi(l.ft)));
@@ -450,13 +646,13 @@ private:
         case LOp::Div: return std::format("{} = fp::div({}, {});", pl.q_var.at(j), fld(l.fs, l.fsf), fld(l.ft, l.ftf));
         case LOp::Sqrt: return std::format("{} = fp::sqrt({});", pl.q_var.at(j), fld(l.ft, l.ftf));
         case LOp::Rsqrt: return std::format("{} = fp::rsqrt({}, {});", pl.q_var.at(j), fld(l.fs, l.fsf), fld(l.ft, l.ftf));
-        case LOp::Esadd: return std::format("{} = op::efu::esadd({});", pl.p_var.at(j), vf(l.fs));
-        case LOp::Ersadd: return std::format("{} = op::efu::ersadd({});", pl.p_var.at(j), vf(l.fs));
-        case LOp::Eleng: return std::format("{} = op::efu::eleng({});", pl.p_var.at(j), vf(l.fs));
-        case LOp::Erleng: return std::format("{} = op::efu::erleng({});", pl.p_var.at(j), vf(l.fs));
-        case LOp::Eatanxy: return std::format("{} = op::efu::eatanxy({});", pl.p_var.at(j), vf(l.fs));
-        case LOp::Eatanxz: return std::format("{} = op::efu::eatanxz({});", pl.p_var.at(j), vf(l.fs));
-        case LOp::Esum: return std::format("{} = op::efu::esum({});", pl.p_var.at(j), vf(l.fs));
+        case LOp::Esadd: return std::format("{} = op::efu::esadd(op::to_vf({}));", pl.p_var.at(j), vf(l.fs));
+        case LOp::Ersadd: return std::format("{} = op::efu::ersadd(op::to_vf({}));", pl.p_var.at(j), vf(l.fs));
+        case LOp::Eleng: return std::format("{} = op::efu::eleng(op::to_vf({}));", pl.p_var.at(j), vf(l.fs));
+        case LOp::Erleng: return std::format("{} = op::efu::erleng(op::to_vf({}));", pl.p_var.at(j), vf(l.fs));
+        case LOp::Eatanxy: return std::format("{} = op::efu::eatanxy(op::to_vf({}));", pl.p_var.at(j), vf(l.fs));
+        case LOp::Eatanxz: return std::format("{} = op::efu::eatanxz(op::to_vf({}));", pl.p_var.at(j), vf(l.fs));
+        case LOp::Esum: return std::format("{} = op::efu::esum(op::to_vf({}));", pl.p_var.at(j), vf(l.fs));
         case LOp::Esqrt: return std::format("{} = op::efu::esqrt({});", pl.p_var.at(j), fld(l.fs, l.fsf));
         case LOp::Ersqrt: return std::format("{} = op::efu::ersqrt({});", pl.p_var.at(j), fld(l.fs, l.fsf));
         case LOp::Ercpr: return std::format("{} = op::efu::ercpr({});", pl.p_var.at(j), fld(l.fs, l.fsf));
@@ -464,12 +660,15 @@ private:
         case LOp::Eatan: return std::format("{} = op::efu::eatan({});", pl.p_var.at(j), fld(l.fs, l.fsf));
         case LOp::Eexp: return std::format("{} = op::efu::eexp({});", pl.p_var.at(j), fld(l.fs, l.fsf));
         case LOp::Fceq: return set_vi(1, std::format("({} & 0xffffffu) == 0x{:x}u", src(pl.clip_src), l.imm));
-        case LOp::Fcset: return std::format("vu.clip = 0x{:x}u;", l.imm);
+        case LOp::Fcset: return std::format("{} = 0x{:x}u;", sp_def(kClip), l.imm);
         case LOp::Fcand: return set_vi(1, std::format("({} & 0x{:x}u) != 0", src(pl.clip_src), l.imm));
         case LOp::Fcor: return set_vi(1, std::format("(({} | 0x{:x}u) & 0xffffffu) == 0xffffffu", src(pl.clip_src), l.imm));
         case LOp::Fcget: return set_vi(l.ft, std::format("{} & 0xfffu", src(pl.clip_src)));
         case LOp::Fseq: return set_vi(l.ft, std::format("({} & 0xfffu) == 0x{:x}u", src(pl.status_src), l.imm));
-        case LOp::Fsset: return std::format("vu.status = (vu.status & 0x3fu) | 0x{:x}u;", l.imm & 0xfc0);
+        case LOp::Fsset: {
+            const std::string st = sp_def(kStatus);
+            return std::format("{} = ({} & 0x3fu) | 0x{:x}u;", st, st, l.imm & 0xfc0);
+        }
         case LOp::Fsand: return set_vi(l.ft, std::format("{} & 0x{:x}u", src(pl.status_src), l.imm));
         case LOp::Fsor: return set_vi(l.ft, std::format("({} | 0x{:x}u) & 0xfffu", src(pl.status_src), l.imm));
         case LOp::Fmeq: return set_vi(l.ft, std::format("({} & 0xffffu) == {}", src(pl.mac_src), vi(l.fs)));
@@ -477,7 +676,11 @@ private:
         case LOp::Fmor: return set_vi(l.ft, std::format("{} | {}", src(pl.mac_src), vi(l.fs)));
         case LOp::Xtop: return set_vi(l.ft, "vu.top & 0x3ffu");
         case LOp::Xitop: return set_vi(l.ft, "vu.itop & 0x3ffu");
-        case LOp::Xgkick: return std::format("vu.xgkick(vu, {} & (vu.mem_qwords - 1));", vi(l.fs));
+        case LOp::Xgkick:
+            // The GIF's hook gets `vu`: the registers go back first (it reads data memory only, but nothing it is
+            // given is stale). The cycle count is the block's start's, as before the locals.
+            mask_used_ = true;
+            return std::format("{} vu.xgkick(vu, {} & mmask_);", kWriteBack, vi(l.fs));
         case LOp::B: return "tk = true;";
         case LOp::Bal: return "tk = true; " + set_vi(l.ft, std::format("0x{:x}", a + 2));
         case LOp::Jr: return std::format("jt = {};", bvi(l.fs));
@@ -496,6 +699,8 @@ private:
         return "";
     }
 
+    // One instruction: the upper op's result computed from the old registers, the lower op, then the upper's write
+    // (it wins where both write).
     std::string insn_code(const Plan& pl, size_t j) {
         const uint32_t a = pl.path[j];
         const Insn& in = at(a);
@@ -503,26 +708,33 @@ private:
         std::string s;
         if (u.op == UOp::Invalid) {
             ++stats_.invalid;
-            return std::format("bad_instruction(vu, 0x{:016x}ull, 0x{}, \"undefined upper instruction\");", hash_, hex4(a));
+            return bad_stop(a, "undefined upper instruction");
         }
         if (in.lower.op == LOp::Invalid) ++stats_.invalid;
         const std::string lower = lower_code(pl, j, a, in.lower);
+        const std::string then = lower.empty() ? "" : " " + lower;
+        const bool fl = need_flags_[a - p_.load];
         const int dst = u.vf_dest();
-        const bool writes_vf_fd = (u.op != UOp::Nop && !u.writes_acc() && u.op != UOp::Clip);
         if (u.op == UOp::Nop) {
             s = lower;
-        } else if (u.writes_acc() || u.op == UOp::Clip) {
-            s = upper_code(u, "vu.acc") + (lower.empty() ? "" : " " + lower);
-        } else if (writes_vf_fd && dst <= 0) {
+        } else if (u.op == UOp::Clip) {
+            const std::string c = sp_def(kClip);
+            s = std::format("{} = op::clip({}, {}, {});", c, c, vf(u.fs), fld(u.ft, 3)) + then;
+        } else if (u.writes_acc()) {
+            // (opmula writes x, y and z whatever its dest field says)
+            const uint8_t d = u.op == UOp::Opmula ? 0xe : u.dest;
+            const std::string acc = sp_def(kAcc);
+            s = std::format("{} = op::put<{}>({}, {});", acc, dmask(d), acc, upper_expr(u, fl)) + then;
+        } else if (dst <= 0) {
             // The result goes nowhere (vf0 or no fields); the flags still change.
-            s = "{ Vf u0{}; " + upper_code(u, "u0") + " }" + (lower.empty() ? "" : " " + lower);
+            s = fl ? "(void)" + upper_expr(u, fl) + ";" + then : lower;
         } else if (lower.empty() || in.lower.op == LOp::Loi) {
-            s = upper_code(u, vf(static_cast<unsigned>(dst)));
+            s = put_vf(static_cast<unsigned>(dst), u.dest, upper_expr(u, fl));
         } else {
-            s = std::format("{{ Vf u = {}; {} {} op::put<{}>({}, u); }}", vf(static_cast<unsigned>(dst)), upper_code(u, "u"),
-                            lower, dmask(u.dest), vf(static_cast<unsigned>(dst)));
+            const std::string e = upper_expr(u, fl);
+            s = std::format("{{ const op::V u = {};{} {} }}", e, then, put_vf(static_cast<unsigned>(dst), u.dest, "u"));
         }
-        if (in.lower.op == LOp::Loi) s += std::format(" vu.i = 0x{:08x}u;", static_cast<uint32_t>(in.lower.imm));
+        if (in.lower.op == LOp::Loi) s += std::format(" {} = 0x{:08x}u;", sp_def(kI), static_cast<uint32_t>(in.lower.imm));
         return s;
     }
 
@@ -545,17 +757,16 @@ private:
             for (const std::string& line : it->second)
                 if (!line.empty()) c += "    " + line + "\n";
         const uint32_t spent = pl.path.empty() ? 0 : pl.cycle.back() + 1;
-        c += std::format("    vu.cycles += {};\n", spent);
+        c += std::format("    cycles_ += {};\n", spent);
         const uint32_t last = pl.path.empty() ? start : pl.path.back();
         switch (pl.end) {
         case End::Fall: c += "    " + target_jump(last + 1) + "\n"; break;
-        case End::OffEnd:
-            c += std::format("    bad_instruction(vu, 0x{:016x}ull, 0x{}, \"ran past the program's end\");\n", hash_, hex4(last + 1));
+        case End::OffEnd: c += "    " + bad_stop(last + 1, "ran past the program's end") + "\n"; break;
+        case End::Bad: c += "    " + bad_stop(pl.path.front(), pl.bad.c_str()) + "\n"; break;
+        case End::Stop:
+            exit_used_ = true;
+            c += std::format("    vu.tpc = 0x{:x};\n    goto L_exit;\n", last + 1);
             break;
-        case End::Bad:
-            c += std::format("    bad_instruction(vu, 0x{:016x}ull, 0x{}, \"{}\");\n", hash_, hex4(pl.path.front()), pl.bad);
-            break;
-        case End::Stop: c += std::format("    vu.tpc = 0x{:x};\n    return;\n", last + 1); break;
         case End::Branch: {
             const uint32_t b = pl.path[pl.path.size() - 2];
             const Lower& l = at(b).lower;
@@ -564,16 +775,15 @@ private:
             } else {
                 const uint32_t t = branch_target(l, b) & mask_;
                 if (p_.patched_branches.contains(b)) {
-                    // The game rewrites this B: go where micro memory's says (an entry, or unknown_entry stops).
-                    c += std::format("    start = patched_branch_target(vu, 0x{:016x}ull, 0x{}, 0x{:x});\n    goto dispatch;\n",
-                                     hash_, hex4(b), mask_);
+                    // The game rewrites this B: go where micro memory's says (an entry, or unknown_entry stops). The
+                    // look-up gets `vu` (and may stop the game): the registers go back first.
+                    c += std::format("    {}\n    start = patched_branch_target(vu, 0x{:016x}ull, 0x{}, 0x{:x});\n    goto dispatch;\n",
+                                     kWriteBack, hash_, hex4(b), mask_);
                 } else if (l.op == LOp::B || l.op == LOp::Bal) {
                     c += "    " + target_jump(t) + "\n";
                 } else {
                     c += "    if (tk) " + target_jump(t) + "\n";
-                    c += "    " + (inside(last + 1) ? target_jump(last + 1)
-                                                   : std::format("bad_instruction(vu, 0x{:016x}ull, 0x{}, \"ran past the program's end\");", hash_, hex4(last + 1))) +
-                         "\n";
+                    c += "    " + (inside(last + 1) ? target_jump(last + 1) : bad_stop(last + 1, "ran past the program's end")) + "\n";
                 }
             }
             break;

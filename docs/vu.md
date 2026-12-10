@@ -67,15 +67,38 @@ instruction index (MSCAL's immediate).
   address with no entry stops the game (`unknown_entry`, with the hash); `qilin vu --all-entries` makes every
   instruction an entry if a game ever needs it (neither does so far: unknown starts are fatal, so it would show).
 - **Blocks**: from each entry, straight-line C++ up to: a branch (its delay slot inlined, then the jump), an end (E
-  bit: the next instruction, then `vu.tpc = next; return;`), or the next entry (an explicit `goto`). A delay slot
+  bit: the next instruction, then `vu.tpc = next;` and the way out), or the next entry (an explicit `goto`). A delay slot
   that is also an entry is emitted twice (inline and as its own block). Running past the program, a branch in a
   delay slot, an E bit on or in a branch's slot are emitted as `bad_instruction` stops (none occur in the games).
-- **One instruction**: the upper op computes into a copy of its destination, the lower op runs (reading the old
-  registers), then the upper's fields are stored (the upper wins when both write the same register); `loi` sets I
-  after the upper op (an upper op in the same instruction reads the old I). Writes to vf0/vi0 are dropped (the
-  upper op still sets flags). Every op is an inline helper from `vu_ops.hpp` with the dest mask as a template
-  argument.
-- **Cycle count**: each block adds its scheduled cycles to `vu.cycles` (for the machine's timing).
+- **One instruction**: the upper op's result is computed from the old registers (`const op::V u = ...`), the lower
+  op runs (reading the old registers), then the upper's fields are stored (`vfN = op::put<D>(vfN, u)`: the upper wins
+  when both write the same register); `loi` sets I after the upper op (an upper op in the same instruction reads the
+  old I). Writes to vf0/vi0 are dropped (the upper op still sets flags). Every op is an inline helper from
+  `vu_ops.hpp` that takes registers by value and returns its result, the dest mask a template argument.
+- **Registers in locals**: every register the program names (VF, VI, ACC, Q, P, I, R, MAC, status, clip, and the
+  cycle count, data memory's base and size) is a local of the program's function, loaded from `vu` at its top, so
+  the compiler keeps them in host registers across the whole program, loops and JR/JALR included (the dispatch
+  switch is inside the function). They go back to `vu` (only those the program ever writes) wherever the function
+  leaves or hands `vu` to a call: the end (E bit, `L_exit`), a start or jump with no entry (`L_unknown`), a stop
+  (`L_bad`), XGKICK (the GIF's hook gets `vu`: it reads data memory only, but nothing it is given is stale) and a
+  patched branch's look-up. Nothing else can see them while a program runs (the VIF waits for it; VU0's registers
+  are COP2's), so the timing semantics below are unchanged: Q/P land, flags are snapshot and branches read VI at the
+  same points, in locals instead of `vu`. vi0 is the constant 0; vf0 is read from `vu` and never written. Data
+  memory goes through its own base pointer (a store there could otherwise alias any register held in `vu`, which is
+  what kept the compiler from keeping registers in registers before). tbg2's street program took 52% of the VIF1
+  thread (63% with its out-of-line helpers) before; with this and the VIF's unpack fast path the street runs at the
+  game's own 30 frames a second (docs/machine.md). Replays of 4,000 recorded tbg2 runs and 2,000 tbg1 runs
+  (TOKYOBUS_VU_RECORD from the build before) give the same registers, data memory and XGKICKs bit for bit.
+- **Cycle count**: each block adds its scheduled cycles to the cycle count (`vu.cycles`, for the machine's timing).
+- **Flags only where read** (`flag_liveness`): a backward dataflow over the instructions finds, for each FMAC op,
+  whether its MAC or status result can be read before the next FMAC op overwrites it. Reads are FMAND/FMEQ/FMOR
+  (MAC), FSAND/FSEQ/FSOR/FSSET (status), and the delayed snapshots the schedule takes for them (gathered by
+  planning every block once). The status is never killed (its sticky bits accumulate), MAC by every FMAC op. Every
+  instruction leads to the next; a branch's delay slot also to its targets (every entry for JR/JALR and patched
+  branches); an E bit's slot to the program's end, where the flags count as read unless `qilin vu` finds no
+  FM*/FS* instruction in any of the game's programs (`VuLiftOptions::mac_live_at_exit`/`status_live_at_exit`).
+  Ops whose flags are dead are emitted as `op::add<D, false>` etc. tbg2: no program reads a flag, so none of its
+  FMAC ops (106-125 per program) computes them; tbg1 reads MAC (three FMAND) and keeps them where they reach.
 
 ### Timing semantics modelled (and why)
 
@@ -134,6 +157,25 @@ Flags: MAC is four nibbles (Z, S, U, O; x the high bit of each), only for the de
 Z/S/U/O are the ORs, its sticky bits OR in; I/D come from the divider, with their sticky bits; CLIP shifts six bits
 (+x -x +y -y +z -z against |w|) into its 24 bits.
 
+**Registers by value** (`op::V`): an SSE2 register on x86-64, the four words elsewhere (ARM64: the compiler keeps
+them in registers just the same). Under SSE2 `put` (a masked blend), `bc`, `lane`, `mr32`, `abs`, `max`/`mini` (the
+sign-magnitude order as a signed compare: `x ^ ((x >> 31) & 0x7fffffff)`), `ftoiN` (zeros and denormals to 0,
+exponent + N >= 158 saturated by the sign, the rest scaled by 2^N and truncated by the host, both exact there),
+`itofN` (integers below 2^24 in magnitude convert exactly; others take the model) and `clip` work on whole
+registers; the portable versions do the same one component at a time. The exact model of add/sub/mul/madd/msub is
+out of line (`op::exact`): it runs for about 3% of tbg2's ops, and inline it made the program's function big.
+
+**Fast path** (`vu_fast.hpp`, `vuf::fast`): add, sub, mul, madd and msub first try four lanes at once on the
+host's own floats and fall back to the exact model above when any lane is outside the domain where the two agree
+bit for bit. Each lane in doubles: a product of two 24-bit mantissas is exact in a double, then truncated to 24 bits
+by masking (round toward zero); for add/sub the smaller exponent's operand first has the bits below the larger
+one's ulp cleared (the hardware's alignment), then the sum is exact in a double and truncated the same way. A lane
+is accepted only if no input has exponent 255 and the result is 0 or 2^-126 <= |r| < 2^128 (no overflow, underflow
+or denormal), so O and U are clear and Z/S come from the bits. SSE2 on x86-64; elsewhere (ARM64) the same steps
+one lane at a time in portable C++. madd keeps the product in a register between the two steps. `put`, `bc` and
+`splat` move whole 16-byte registers under SSE2 (a vector load right after four word stores can't be forwarded).
+`QILIN_VU_NO_SIMD` turns SSE2 off, `QILIN_VU_EXACT_ONLY` the fast path. tbg2's ops take it about 97% of the time.
+
 **Part D**: `vu_ops.hpp` uses `vu_float.hpp` (`vuf::add/sub/mul/div/sqrt/rsqrt/to_int/from_int/bit_key/pack`,
 `Res{v, flags}` with O/U/D/I). Nothing else is needed from D. The difftest's reference implements the same model
 separately, on doubles.
@@ -190,6 +232,20 @@ micro memory never matches the program as found, and the branch goes wherever th
   separately (arithmetic on doubles, dynamic cycle counting and pipeline state; it shares the decoder only):
   registers, ACC, Q/P/I/R, all flags, data memory, `tpc`, the cycle count and the XGKICK sequence must agree bit for
   bit.
+- `qilin_vu_fast_test`: the fast path against the exact model, bit for bit: all pairs of edge values (zeros,
+  denormals, exponent 1/254/255, max, ulp neighbours) and 8 million random pairs (close exponents, alignment
+  shifts around 23-24 bits, cancellation, products near 2^128 and 2^-126), through the scalar and SSE2 versions
+  and through `op::add/sub/mul/madd/msub` with several masks, MAC and status included (and left alone without
+  flags); `op::max/mini/abs/ftoi/itof/clip` against the model's scalar functions on the same operands; at least 90%
+  of ordinary operands must take the fast path. Mutations of the truncation mask, the alignment threshold and the range checks
+  were each caught.
+- `qilin_vu_difftest` also runs half its programs with the flags dead at the end, so the liveness above is checked
+  against the interpreter (which always computes them).
+- `TOKYOBUS_VU_RECORD=<file>,<every>,<max>` / `TOKYOBUS_VU_REPLAY=<file>` (development aids, `vu_programs.cpp`):
+  record every n-th VU1 run of a game session (registers, data and micro memory before and after, the XGKICKs as
+  hashes), then run the records again with another build's translations and compare bit for bit (exit 0: all the
+  same). For checking a change to the arithmetic against real game data, which the game's own pictures can't do
+  (they depend on host timing).
 - `qilin_vu_programs_test`: upload, matching by content, MSCAL, MSCNT, re-upload without a new match, a different
   program at the same address, XGKICK reaching the GIF hook; a patched branch holding another `B` still matches
   (and its target is read from micro memory), any other change or a non-`B` there does not.

@@ -251,6 +251,7 @@ void dma_write(uint32_t a, uint32_t v) {
     Cpu c{};
     machine().init_cpu(c, nullptr);
     c.bus->write(c, a, &v, 4);
+    dmac::sync();  // a VIF1 chain runs on its own thread: done before the checks look at the VIF and VU directly
 }
 
 // The SDK's kernel-mode stub (tbg2 0x111610): Status.ERL raised, a store, `mtc0 ra, $30; eret` back to its caller.

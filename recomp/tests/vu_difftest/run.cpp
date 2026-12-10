@@ -48,7 +48,8 @@ void randomize(Vu& v, std::mt19937& r, std::vector<uint8_t>& mem) {
     v.cycles = 0;
 }
 
-bool same(const Vu& a, const Vu& b, const std::vector<uint8_t>& ma, const std::vector<uint8_t>& mb, char* why, size_t n) {
+bool same(const Vu& a, const Vu& b, const std::vector<uint8_t>& ma, const std::vector<uint8_t>& mb, bool flags, char* why,
+          size_t n) {
     for (unsigned k = 0; k < 32; ++k)
         for (unsigned c = 0; c < 4; ++c)
             if (a.vf[k].u[c] != b.vf[k].u[c]) return std::snprintf(why, n, "vf%u[%u] %08x vs %08x", k, c, a.vf[k].u[c], b.vf[k].u[c]), false;
@@ -58,7 +59,10 @@ bool same(const Vu& a, const Vu& b, const std::vector<uint8_t>& ma, const std::v
         if (a.acc.u[c] != b.acc.u[c]) return std::snprintf(why, n, "acc[%u] %08x vs %08x", c, a.acc.u[c], b.acc.u[c]), false;
 #define CHECK(f) \
     if (a.f != b.f) return std::snprintf(why, n, #f " %llx vs %llx", (unsigned long long)a.f, (unsigned long long)b.f), false;
-    CHECK(q) CHECK(p) CHECK(i) CHECK(r) CHECK(status) CHECK(mac) CHECK(clip) CHECK(tpc) CHECK(cycles)
+    CHECK(q) CHECK(p) CHECK(i) CHECK(r) CHECK(clip) CHECK(tpc) CHECK(cycles)
+    if (flags) {
+        CHECK(status) CHECK(mac)
+    }
 #undef CHECK
     for (size_t k = 0; k < ma.size(); ++k)
         if (ma[k] != mb[k]) return std::snprintf(why, n, "memory at 0x%zx", k), false;
@@ -93,7 +97,7 @@ int main(int argc, char** argv) {
             }
             char diff[160];
             ++runs;
-            if (!same(a, b, ma, mb, diff, sizeof diff) || kicks_a != g_kicks) {
+            if (!same(a, b, ma, mb, k.flags_at_exit, diff, sizeof diff) || kicks_a != g_kicks) {
                 if (kicks_a != g_kicks) std::snprintf(diff, sizeof diff, "xgkick sequence");
                 std::printf("case %zu state %d: %s\n", c, s, diff);
                 if (++failures > 20) return 1;

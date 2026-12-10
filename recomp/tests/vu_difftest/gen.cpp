@@ -152,11 +152,15 @@ int main(int argc, char** argv) {
         p.unit = 1;
         p.load = rnd(4) == 0 ? 0x100 + rnd(0x100) : 0;
         p.words = program(40 + rnd(25), p.load);
-        const VuLifted l = vu_lift(p);
+        // Every other program as `qilin vu` translates a game none of whose programs reads MAC or status: those are
+        // then dead at the end (and not compared), so the translation drops every flag no instruction can read.
+        VuLiftOptions o;
+        o.mac_live_at_exit = o.status_live_at_exit = c % 2 == 0;
+        const VuLifted l = vu_lift(p, o);
         code += std::format("static const uint32_t kW{}[] = {{", c);
         for (size_t k = 0; k < p.words.size(); ++k) code += std::format("{}0x{:08x}u,", k % 8 ? "" : "\n    ", p.words[k]);
         code += "\n};\n" + l.code + "\n";
-        table += std::format("    {{kW{}, {}, 0x{:x}, {}}},\n", c, p.size(), p.load, l.name);
+        table += std::format("    {{kW{}, {}, 0x{:x}, {}, {}}},\n", c, p.size(), p.load, l.name, c % 2 == 0);
     }
     code += "const VuCase kVuCases[] = {\n" + table + "};\n";
     code += std::format("const std::size_t kVuCaseCount = {};\n", count);

@@ -10,6 +10,7 @@ struct VuCase {
     const uint32_t* words;
     uint32_t size, load;
     qilin::rt::vu::ProgramFn fn;
+    bool flags_at_exit;  // translated with the MAC/status flags live at its end (else they are not compared)
 };
 
 extern const VuCase kVuCases[];

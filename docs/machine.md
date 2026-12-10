@@ -226,17 +226,45 @@ stop in runs of up to 8400 pictures. Measured (TOKYOBUS_FPS, window, GPU rendere
   and the GS shows it), so the flip counter stays at 1; its frames are counted by its VIF1 chains instead (one a
   frame, logged as "VIF1 chains started").
 - The game asks for 60 (menus) or 30 (driving) frames a second: its main loop (EE `0x1c38f0`) resets timer 1
-  (HBLANK), runs the frame, and waits for `table[n] - 30` lines (`0x12faf0`, n at `0x1e54740` = 1 or 2). Menus run
-  at 40-60 game frames a second; the boarding view at about 20; on the street about 6.7 (34 VIF1 chains in 5 s).
-- Why: the game's own CPU work is about 2 ms a frame (timer 1 read 33 lines after the reset); VU1 is the cost. On
-  the street VU1 runs 4.3 million cycles a frame (146 million in 5 s; one VU1 program, `vu1_25a0bef16c1964a2`,
-  about 60% of the guest thread's time with the GIF/GS next): the real VU1 at 150 MHz does that in 29 ms, inside
-  the game's 33 ms. The translated VU code runs about 3x slower than the hardware with the bit-exact integer
-  float model (vu_float.hpp), and it runs on the game's thread when the DMA starts. Forcing the float core
-  inline in the VU programs and skipping the components an op's mask leaves alone gave 13% (29 -> 33 chains in 5 s); a
-  branch-free add was bit-identical over 400 million operand pairs but no faster under MSVC and was dropped.
-  Reaching 30 frames a second on the street needs VU1 about 3x faster (a SIMD float core, or flags only computed
-  where read): not done.
+  (HBLANK), runs the frame, and waits for `table[n] - 30` lines (`0x12faf0`, n at `0x1e54740` = 1 or 2), then
+  waits for the GS paths (`0x103000` polls VIF1's and GIF's CHCR), for the vertical blank, and starts the next
+  frame's VIF1 chain (`0x1302f0`). On the console that chain draws while the next frame's logic runs.
+- Game frames a second (VIF1 chains per 5 s / 5, Tbg2Drive to picture 7800, window, GPU renderer):
+
+  | | menus | boarding view | street |
+  |---|---|---|---|
+  | before | 28-57 | 8.3 | 7.3 |
+  | flags only where read | | 8.3 | 7.6 |
+  | + the SIMD fast path | 30-55 | 10-10.6 | 9-9.4 |
+  | + VIF1 on its own thread | 46-58 | 15-16 | 14-15.8 |
+  | + GS on its own thread, block-row texture uploads, fused madd, whole-register moves | 53-58 | 21-23 | 24-26 |
+  | + VU registers in locals, VIF unpack fast path | 51-60 | 29-30 | 29.8-30 (the game's own rate) |
+
+- Why it was slow: the game's own CPU work is about 2 ms a frame; VU1 runs 4.3 million cycles a frame on the street
+  (one program, `vu1_25a0bef16c1964a2`), with the GIF/GS next. The translated VU code with the bit-exact integer
+  float model ran about 3x slower than the hardware, all of it on the game's thread after CHCR's write, so a frame
+  took the game's 31 ms wait plus the drawing.
+- What changed (docs/vu.md, docs/gs.md): the VU programs compute MAC/status only where they can be read (tbg2:
+  nowhere), and add/sub/mul/madd/msub take a 4-wide path bit-identical to the exact model (about 97% of ops). VIF1
+  chains run on a worker thread ("VIF1 alongside the EE", dmac.hpp): the EE waits for the chain only when it touches
+  what the chain does (VIF1's/GIF's channel registers, D_CTRL/D_ENABLEW written, the VIFs/GIF/GS registers, VU
+  memory); the scratchpad's and SIF's channels go on meanwhile (syncing on every DMAC register cost a wait at
+  SPR_FROM's QWC each frame and no gain). GIF packets go through a queue to a GS thread (main.cpp `GsThread`):
+  the guest's GS register accesses, SetGsCrt and readbacks first wait for the packets queued before them, so the
+  GS sees the same calls in the same order. T8/T4 uploads covering whole rows of blocks write each word once
+  (gs.cpp; uploads are about 3.3 MB a frame on the street).
+- Measured on the street with a timeline before the GS thread: a VIF1 chain took about 50 ms (kick to end) and the
+  EE waited about 18 ms of it at `0x103000`. The VIF1 thread was then about 48% VU program, 25-33% GIF/GS
+  (texture uploads 18% before the block path), 6-9% unpack.
+- Profiled on the street before the last row (TOKYOBUS_PROFILE=5400-5950): the VIF1 thread was 89% busy, 63% of it
+  the street program (`vu1_25a0bef16c1964a2` 52%, its out-of-line `to_int`, `clip`, `div` the rest) and 17% UNPACK;
+  the GS thread waited 41-49% of its time and the game's thread spins in its own frame wait, so VIF1 set the pace.
+  The translated VU programs now keep every register in locals (docs/vu.md, "Registers in locals") and do ftoi, clip,
+  max/mini and the flag nibbles on whole SSE2 registers; UNPACK without mask or row mode and with CL >= WL copies
+  each vector straight to data memory (no division or per-field switch per vector). The VIF1 chain now fits the
+  game's 30-frame budget.
+- `TOKYOBUS_VIF1_SYNC=1` and `TOKYOBUS_GS_SYNC=1` run the chains and the GS on the starting thread as before.
+- Pictures checked from the game's own captures (menu, boarding view, street with traffic and HUD): unchanged.
 - Sound: the title is silent until Start; then music and SEs in the menus (RMS 2,200-2,500 in the WAV) and the
   boarding view's (400-1,300). On the street the WAV is silent: the game starts SEs on port 3 (likely the engine) at op 8
   volume 0 and sends no volume change in the 25 s it stood at the stop with no accelerator. Whether the real game
