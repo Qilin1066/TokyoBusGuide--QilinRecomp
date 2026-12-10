@@ -1032,7 +1032,7 @@ struct GsVk::Impl {
                         const uint32_t xx = x & 2047, in = xx & (tab.w - 1), span = std::min(w - x, tab.w - in);
                         const uint32_t base = address(xx, yy) - tab.at[row][in];
                         for (uint32_t j = 0; j < span; ++j) {
-                            const uint32_t v = texel(base + t.at[row][in + j]);
+                            const uint32_t v = texel(base + tab.at[row][in + j]);
                             std::memcpy(dst + (size_t(y) * w + x + j) * 4, &v, 4);
                         }
                         x += span;
