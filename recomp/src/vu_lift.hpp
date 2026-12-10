@@ -1,0 +1,64 @@
+// The VU microprogram translator: one program (its bytes and load address) to one C++ function
+// `void vu<unit>_<hash>(qilin::rt::vu::Vu&, uint32_t start)` against runtime/include/qilin/rt/vu_ops.hpp.
+//
+// Shape (docs/vu.md, "Translation"): a switch at the top over every entry (the program's start, the instruction
+// after each end, each branch target, each instruction after a branch), then one labelled block per entry,
+// straight-line code to the block's branch (its delay slot inlined), its end (E bit: the next instruction, then
+// return with tpc set) or the next entry. Within a block the lifter schedules issue cycles statically (FMAC
+// latency 4 with stalls on VF fields, the divider's and EFU's latencies) and from that schedule decides what a
+// flag read sees (MAC/status/clip from instructions whose results are not out yet are not visible), when Q and P
+// change, and what a conditional branch reads from a VI the previous instruction writes.
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "vu.hpp"
+
+namespace qilin {
+
+struct VuProgram {
+    unsigned unit = 1;
+    uint32_t load = 0;             // instruction index in micro memory
+    std::vector<uint32_t> words;   // lower, upper per instruction
+    std::vector<uint32_t> extra_entries;  // starts known otherwise (absolute instruction indices)
+    // Branches the game rewrites at run time (absolute index of a `B` -> every target the game can write there,
+    // read from its table: docs/vu.md, "Branches the game patches"). Translated to go where micro memory's `B`
+    // says, through the dispatch; the targets become entries.
+    std::map<uint32_t, std::vector<uint32_t>> patched_branches;
+
+    uint32_t size() const { return static_cast<uint32_t>(words.size() / 2); }
+    uint64_t hash() const;
+};
+
+struct VuLiftOptions {
+    bool all_entries = false;        // every instruction is an entry (for programs started at arbitrary places)
+    // A conditional branch or jr/jalr reading a VI written by the instruction just before it sees the value from
+    // before that write. Off: both games' programs branch on a VI loaded or computed just before (ilw then jr,
+    // fcor then ibne), which only works with the new value (docs/vu.md, "The integer branch rule").
+    bool branch_reads_old_vi = false;
+};
+
+struct VuLiftStats {
+    uint32_t instructions = 0, entries = 0, blocks = 0;
+    uint32_t delayed_flag_reads = 0;   // flag reads that see an older value than the latest write
+    uint32_t early_q_reads = 0;        // Q/P reads before a pending result lands (they see the old Q/P)
+    uint32_t old_vi_branches = 0;      // branches that read a VI the previous instruction wrote
+    uint32_t invalid = 0;              // undefined instructions (translated to a runtime stop)
+};
+
+struct VuLifted {
+    std::string name;   // "vu1_0123456789abcdef"
+    std::string code;   // the definition (needs qilin/rt/vu_ops.hpp)
+    std::vector<uint32_t> entries;
+    std::vector<uint32_t> patched;  // the patched branches' sites (sorted)
+    VuLiftStats stats;
+};
+
+std::string vu_fn_name(unsigned unit, uint64_t hash);
+
+VuLifted vu_lift(const VuProgram& program, const VuLiftOptions& options = {});
+
+}  // namespace qilin

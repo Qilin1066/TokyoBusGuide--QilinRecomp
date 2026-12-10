@@ -1,0 +1,362 @@
+// The Vulkan GS renderer against the software one (the reference): the same scenes drawn both ways, local memory
+// and the displayed picture compared. At 1x, each colour channel may differ by kTolerance (fixed-function blending
+// rounds where the GS truncates) and at most kEdgePixels pixels per scene may differ more (rasterisation edges:
+// lines, and triangle edges where float and fixed point disagree). At 2x the result written back to local memory
+// (one sample per GS pixel) is held to the same bounds.
+//
+// Exit 77 (skipped) where there's no Vulkan 1.3 device; QILIN_REQUIRE_GRAPHICS makes that a failure.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+#include "gs.hpp"
+#include "gs_vk.hpp"
+
+using namespace tokyobus;
+using namespace tokyobus::gs;
+
+namespace {
+
+constexpr int kTolerance = 2;
+constexpr int kEdgePixels = 24;
+int failures = 0;
+#define CHECK(c, ...) do { if (!(c)) { ++failures; std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
+
+bool vulkan_13_device() {
+    if (volkInitialize() != VK_SUCCESS || volkGetInstanceVersion() < VK_API_VERSION_1_3) return false;
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.apiVersion = VK_API_VERSION_1_3;
+    VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    ici.pApplicationInfo = &app;
+    VkInstance inst;
+    if (vkCreateInstance(&ici, nullptr, &inst) != VK_SUCCESS) return false;
+    volkLoadInstance(inst);
+    uint32_t n = 0;
+    vkEnumeratePhysicalDevices(inst, &n, nullptr);
+    std::vector<VkPhysicalDevice> devs(n);
+    vkEnumeratePhysicalDevices(inst, &n, devs.data());
+    bool ok = false;
+    for (VkPhysicalDevice d : devs) {
+        VkPhysicalDeviceProperties p;
+        vkGetPhysicalDeviceProperties(d, &p);
+        ok |= p.apiVersion >= VK_API_VERSION_1_3;
+    }
+    vkDestroyInstance(inst, nullptr);
+    return ok;
+}
+
+uint64_t xyz(int x, int y, uint32_t z) { return uint64_t(x * 16) | uint64_t(y * 16) << 16 | uint64_t(z) << 32; }
+uint64_t rgbaq(uint32_t r, uint32_t g, uint32_t b, uint32_t a, float q = 1.0f) {
+    uint32_t qb;
+    std::memcpy(&qb, &q, 4);
+    return r | g << 8 | b << 16 | uint64_t(a) << 24 | uint64_t(qb) << 32;
+}
+uint64_t st(float s, float t) {
+    uint32_t a, b;
+    std::memcpy(&a, &s, 4);
+    std::memcpy(&b, &t, 4);
+    return a | uint64_t(b) << 32;
+}
+
+void frame(Gs& gs, uint32_t fbp, uint32_t psm, uint32_t fbmsk = 0) {
+    gs.write_register(0x4C, uint64_t(fbp) | uint64_t(4) << 16 | uint64_t(psm) << 24 | uint64_t(fbmsk) << 32);
+}
+
+void setup(Gs& gs) {
+    frame(gs, 0, PSMCT32);
+    gs.write_register(0x4E, uint64_t(100) | uint64_t(0) << 24);  // ZBUF_1: ZBP 100, Z32
+    gs.write_register(0x40, uint64_t(255) << 16 | uint64_t(255) << 48);
+    gs.write_register(0x18, 0);
+    gs.write_register(0x47, 0);
+    gs.write_register(0x1A, 1);
+    gs.write_register(0x46, 1);  // COLCLAMP
+}
+
+void sprite(Gs& gs, int x0, int y0, int x1, int y1, uint32_t z, uint64_t color, uint64_t prim = 6) {
+    gs.write_register(0x00, prim);
+    gs.write_register(0x01, color);
+    gs.write_register(0x05, xyz(x0, y0, z));
+    gs.write_register(0x05, xyz(x1, y1, z));
+}
+
+void upload_ct32(Gs& gs, uint32_t tbp, int w, int h, uint32_t seed) {
+    gs.write_register(0x50, uint64_t(tbp) << 32 | uint64_t((w + 63) / 64) << 48 | uint64_t(PSMCT32) << 56);
+    gs.write_register(0x51, 0);
+    gs.write_register(0x52, uint64_t(w) | uint64_t(h) << 32);
+    gs.write_register(0x53, 0);
+    std::vector<U128> q;
+    U128 tag{};
+    size_t n = size_t(w) * h / 4;
+    tag.d[0] = n | uint64_t(1) << 15 | uint64_t(2) << 58;
+    q.push_back(tag);
+    for (size_t i = 0; i < n; ++i) {
+        U128 d{};
+        for (int k = 0; k < 4; ++k) {
+            uint32_t p = uint32_t(i * 4 + k) * 2654435761u + seed;
+            d.w[k] = (p & 0x00FFFFFF) | ((p >> 24) & 0x7F) << 24;
+        }
+        q.push_back(d);
+    }
+    gs.gif_path(3, q);
+}
+
+// The scenes: gs_draw_test's, then the paths the GPU renderer splits on (fixed and shader blending, 16-bit
+// targets, FBMSK, DATE, fog, bilinear, perspective STQ, render to texture, a local->host readback of drawn pixels).
+void scenes(Gs& gs, std::vector<uint8_t>& readback) {
+    setup(gs);
+    sprite(gs, 10, 10, 20, 15, 0, rgbaq(255, 0, 0, 0x80));
+    gs.write_register(0x47, uint64_t(1) << 16 | uint64_t(2) << 17);  // ZTE, GEQUAL
+    sprite(gs, 30, 30, 40, 40, 1000, rgbaq(0, 255, 0, 0x80));
+    sprite(gs, 30, 30, 40, 40, 500, rgbaq(0, 0, 255, 0x80));
+    gs.write_register(0x47, 0);
+    // Blending, C = As: the shader path.
+    gs.write_register(0x42, uint64_t(0) | 1 << 2 | 0 << 4 | 1 << 6);
+    sprite(gs, 10, 10, 12, 12, 0, rgbaq(0, 0, 255, 0x40), 6 | 1 << 6);
+    // Overlapping blended sprites in one batch.
+    for (int i = 0; i < 4; ++i) sprite(gs, 60 + i * 3, 150, 80 + i * 3, 170, 0, rgbaq(200, 40 * i, 90, 0x30), 6 | 1 << 6);
+    // C = FIX: fixed-function blending (Cs-Cd)*FIX+Cd, and additive Cs*FIX+Cd, and Cd-Cs (reverse subtract).
+    gs.write_register(0x42, uint64_t(0) | 1 << 2 | 2 << 4 | 1 << 6 | uint64_t(0x40) << 32);
+    sprite(gs, 30, 30, 36, 36, 0, rgbaq(200, 100, 50, 0x80), 6 | 1 << 6);
+    gs.write_register(0x42, uint64_t(0) | 2 << 2 | 2 << 4 | 1 << 6 | uint64_t(0x80) << 32);
+    sprite(gs, 34, 34, 39, 39, 0, rgbaq(30, 30, 30, 0x80), 6 | 1 << 6);
+    gs.write_register(0x42, uint64_t(1) | 0 << 2 | 2 << 4 | 2 << 6 | uint64_t(0x80) << 32);
+    sprite(gs, 12, 10, 18, 14, 0, rgbaq(40, 0, 0, 0x80), 6 | 1 << 6);
+    // Alpha test: KEEP, FB_ONLY, ZB_ONLY (with Z), RGB_ONLY.
+    gs.write_register(0x47, 1 | 6 << 1 | 0x50 << 4 | 0 << 12);
+    sprite(gs, 50, 50, 52, 52, 0, rgbaq(9, 9, 9, 0x20));
+    gs.write_register(0x47, 1 | 6 << 1 | 0x50 << 4 | 1 << 12);
+    sprite(gs, 50, 50, 52, 52, 0, rgbaq(9, 9, 9, 0x20));
+    gs.write_register(0x47, 1 | 6 << 1 | 0x50 << 4 | 2 << 12 | 1 << 16 | 1 << 17);
+    sprite(gs, 54, 50, 58, 54, 777, rgbaq(9, 9, 9, 0x20));
+    gs.write_register(0x47, 1 | 5 << 1 | 0x50 << 4 | 3 << 12);
+    sprite(gs, 60, 50, 64, 54, 0, rgbaq(19, 29, 39, 0x20));
+    gs.write_register(0x47, 0);
+    // Triangles: flat, Gouraud.
+    gs.write_register(0x00, 3);
+    gs.write_register(0x01, rgbaq(1, 2, 3, 4));
+    gs.write_register(0x05, xyz(100, 100, 0));
+    gs.write_register(0x05, xyz(140, 100, 0));
+    gs.write_register(0x05, xyz(100, 140, 0));
+    gs.write_register(0x00, 3 | 1 << 3);
+    gs.write_register(0x01, rgbaq(0, 0, 0, 0));
+    gs.write_register(0x05, xyz(150, 150, 0));
+    gs.write_register(0x01, rgbaq(200, 0, 0, 0));
+    gs.write_register(0x05, xyz(250, 150, 0));
+    gs.write_register(0x01, rgbaq(0, 0, 100, 0));
+    gs.write_register(0x05, xyz(150, 250, 0));
+    // A textured sprite (CT32 through IMAGE, decal), and the cache seeing an upload over it.
+    upload_ct32(gs, 0x2000, 4, 4, 0);
+    gs.write_register(0x06, uint64_t(0x2000) | uint64_t(1) << 14 | uint64_t(PSMCT32) << 20 | uint64_t(2) << 26 |
+                                uint64_t(2) << 30 | uint64_t(1) << 34 | uint64_t(1) << 35);
+    gs.write_register(0x14, 0);
+    gs.write_register(0x00, 6 | 1 << 4 | 1 << 8);
+    gs.write_register(0x03, 0);
+    gs.write_register(0x05, xyz(60, 60, 0));
+    gs.write_register(0x03, 64 | uint64_t(64) << 16);
+    gs.write_register(0x05, xyz(64, 64, 0));
+    upload_ct32(gs, 0x2000, 4, 4, 77);
+    gs.write_register(0x00, 6 | 1 << 4 | 1 << 8);
+    gs.write_register(0x03, 0);
+    gs.write_register(0x05, xyz(66, 60, 0));
+    gs.write_register(0x03, 64 | uint64_t(64) << 16);
+    gs.write_register(0x05, xyz(70, 64, 0));
+    // T8 with a CSM1 CT32 CLUT.
+    {
+        LocalMemory& m = gs.local_memory();
+        ++m.stamp;
+        m.write(PSMCT32, 0x2100, 1, 1, 1, 0x80112233);
+        m.write(PSMT8, 0x2200, 2, 0, 0, 9);
+        gs.write_register(0x06, uint64_t(0x2200) | uint64_t(2) << 14 | uint64_t(PSMT8) << 20 | uint64_t(1) << 34 |
+                                    uint64_t(1) << 35 | uint64_t(0x2100) << 37 | uint64_t(PSMCT32) << 51 |
+                                    uint64_t(1) << 61);
+        gs.write_register(0x00, 6 | 1 << 4 | 1 << 8);
+        gs.write_register(0x03, 0);
+        gs.write_register(0x05, xyz(70, 70, 0));
+        gs.write_register(0x03, 16 | uint64_t(16) << 16);
+        gs.write_register(0x05, xyz(71, 71, 0));
+    }
+    // A 64x64 texture, modulated, bilinear, on a perspective triangle (STQ), with fog.
+    upload_ct32(gs, 0x2400, 64, 64, 5);
+    gs.write_register(0x06, uint64_t(0x2400) | uint64_t(1) << 14 | uint64_t(PSMCT32) << 20 | uint64_t(6) << 26 |
+                                uint64_t(6) << 30 | uint64_t(1) << 34 | uint64_t(0) << 35);
+    gs.write_register(0x14, uint64_t(1) << 5 | uint64_t(1) << 6);  // MMAG, MMIN linear
+    gs.write_register(0x08, 0);                                      // CLAMP: repeat
+    gs.write_register(0x3D, 0x204060);                               // FOGCOL
+    gs.write_register(0x00, 3 | 1 << 3 | 1 << 4 | 1 << 5);
+    gs.write_register(0x02, st(0.0f, 0.0f));
+    gs.write_register(0x01, rgbaq(128, 128, 128, 0x80, 1.0f));
+    gs.write_register(0x04, xyz(160, 10, 0) | uint64_t(255) << 56);
+    gs.write_register(0x02, st(1.0f, 0.0f));
+    gs.write_register(0x01, rgbaq(128, 128, 128, 0x80, 0.5f));
+    gs.write_register(0x04, xyz(250, 10, 0) | uint64_t(100) << 56);
+    gs.write_register(0x02, st(0.0f, 0.5f));
+    gs.write_register(0x01, rgbaq(128, 128, 128, 0x80, 0.5f));
+    gs.write_register(0x04, xyz(160, 100, 0) | uint64_t(10) << 56);
+    // FBMSK partial: low nibbles kept.
+    frame(gs, 0, PSMCT32, 0x0F0F0F0F);
+    sprite(gs, 80, 10, 90, 20, 0, rgbaq(0xFF, 0xFF, 0xFF, 0xFF));
+    frame(gs, 0, PSMCT32, 0xFF000000);  // alpha kept: a write mask
+    sprite(gs, 90, 10, 95, 20, 0, rgbaq(0x11, 0x22, 0x33, 0x44));
+    frame(gs, 0, PSMCT32);
+    // DATE: only where the destination alpha's top bit is set (the red sprite at 10-19 has 0x80).
+    gs.write_register(0x47, uint64_t(1) << 14 | uint64_t(1) << 15);
+    sprite(gs, 8, 8, 24, 18, 0, rgbaq(7, 77, 177, 0x10));
+    gs.write_register(0x47, 0);
+    // A 16-bit frame (FBP 0x40), with blending and dither, and a Z16 buffer.
+    {
+        frame(gs, 0x40, PSMCT16);
+        gs.write_register(0x4E, uint64_t(0x60) | uint64_t(2) << 24);
+        gs.write_register(0x45, 1);
+        gs.write_register(0x44, 0x0123456701234567ull & 0x7777777777777777ull);
+        sprite(gs, 0, 0, 64, 64, 0, rgbaq(100, 150, 200, 0x80));
+        gs.write_register(0x42, uint64_t(0) | 1 << 2 | 0 << 4 | 1 << 6);
+        sprite(gs, 10, 10, 40, 40, 0, rgbaq(250, 20, 20, 0x60), 6 | 1 << 6);
+        gs.write_register(0x45, 0);
+        frame(gs, 0, PSMCT32);
+        gs.write_register(0x4E, uint64_t(100) | uint64_t(0) << 24);
+    }
+    // Render to texture: a picture drawn into FBP 0x50, then sampled (CT32, nearest) into the frame.
+    {
+        frame(gs, 0x50, PSMCT32);
+        gs.write_register(0x42, uint64_t(0) | 1 << 2 | 0 << 4 | 1 << 6);
+        sprite(gs, 0, 0, 32, 32, 0, rgbaq(10, 200, 30, 0x80));
+        sprite(gs, 8, 8, 24, 24, 0, rgbaq(250, 250, 0, 0x80));
+        frame(gs, 0, PSMCT32);
+        gs.write_register(0x06, uint64_t(0x50 * 32) | uint64_t(4) << 14 | uint64_t(PSMCT32) << 20 | uint64_t(5) << 26 |
+                                    uint64_t(5) << 30 | uint64_t(1) << 34 | uint64_t(1) << 35);
+        gs.write_register(0x14, 0);
+        gs.write_register(0x00, 6 | 1 << 4 | 1 << 8);
+        gs.write_register(0x03, 0);
+        gs.write_register(0x05, xyz(200, 200, 0));
+        gs.write_register(0x03, 32 * 16 | uint64_t(32 * 16) << 16);
+        gs.write_register(0x05, xyz(232, 232, 0));
+    }
+    // Lines and points.
+    gs.write_register(0x00, 1);
+    gs.write_register(0x01, rgbaq(255, 255, 0, 0x80));
+    gs.write_register(0x05, xyz(100, 200, 0));
+    gs.write_register(0x05, xyz(140, 220, 0));
+    gs.write_register(0x00, 0);
+    gs.write_register(0x05, xyz(5, 250, 0));
+    // Local->host of drawn pixels: written back from the GPU first.
+    gs.write_register(0x50, uint64_t(0) | uint64_t(4) << 16 | uint64_t(PSMCT32) << 24);
+    gs.write_register(0x51, uint64_t(8) | uint64_t(8) << 16);
+    gs.write_register(0x52, 16 | uint64_t(8) << 32);
+    gs.write_register(0x53, 1);
+    std::vector<U128> rb(gs.readback_pending());
+    gs.read_transfer(rb);
+    readback.assign(reinterpret_cast<uint8_t*>(rb.data()), reinterpret_cast<uint8_t*>(rb.data()) + rb.size() * 16);
+}
+
+void display(Gs& gs) {
+    gs.write_privileged(0x12000000, 1 | 1 << 5 | 0xFF << 8);
+    gs.write_privileged(0x12000070, uint64_t(4) << 9);
+    gs.write_privileged(0x12000080, uint64_t(255) << 32 | uint64_t(255) << 44);
+}
+
+// Pixels of a region differing (more than the tolerance on any channel). `bits16`: 5-bit channels.
+int differing(const LocalMemory& a, const LocalMemory& b, uint32_t psm, uint32_t bp, uint32_t w, uint32_t h,
+              const char* what) {
+    int bad = 0;
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            uint32_t p = a.read(psm, bp, 4, x, y), q = b.read(psm, bp, 4, x, y);
+            bool off = false;
+            if (psm == PSMCT16) {
+                for (int s = 0; s < 15; s += 5) off |= std::abs(int((p >> s) & 31) - int((q >> s) & 31)) > 1;
+                off |= (p >> 15) != (q >> 15);
+            } else if (psm == PSMZ32 || psm == PSMZ16) {
+                off = p != q;
+            } else {
+                for (int s = 0; s < 32; s += 8) off |= std::abs(int((p >> s) & 255) - int((q >> s) & 255)) > kTolerance;
+            }
+            if (off && ++bad <= 4) std::printf("  %s (%u,%u): software %08x, Vulkan %08x\n", what, x, y, p, q);
+        }
+    return bad;
+}
+
+int run(qilin::host::Gpu& gpu, unsigned resolution) {
+    auto soft = std::make_unique<Gs>();
+    auto hard = std::make_unique<Gs>();
+    soft->options.backend = RendererBackend::software;
+    hard->options.resolution = resolution;
+    GsVk vk(gpu, hard->local_memory());
+    hard->renderer = &vk;
+    std::vector<uint8_t> rb_soft, rb_hard;
+    scenes(*soft, rb_soft);
+    scenes(*hard, rb_hard);
+    CHECK(rb_soft.size() == rb_hard.size() && !rb_soft.empty(), "readback sizes %zu / %zu", rb_soft.size(), rb_hard.size());
+    int rb_bad = 0;
+    for (size_t i = 0; i < std::min(rb_soft.size(), rb_hard.size()); ++i)
+        rb_bad += std::abs(int(rb_soft[i]) - int(rb_hard[i])) > kTolerance;
+    CHECK(rb_bad == 0, "%ux: local->host readback differs in %d bytes", resolution, rb_bad);
+
+    // The display: software composition against the GPU's.
+    std::vector<uint8_t> pic_soft;
+    soft->on_present = [&](const Gs::Frame& f) { pic_soft.assign(f.rgba, f.rgba + size_t(f.width) * f.height * 4); };
+    int presented = 0;
+    vk.on_present = [&](const GsVk::Picture&) { ++presented; };
+    display(*soft);
+    display(*hard);
+    soft->vsync();
+    hard->vsync();
+    uint32_t pw = 0, ph = 0;
+    std::vector<uint8_t> pic = vk.read_picture(pw, ph);
+    CHECK(presented == 1 && pw == 256 * resolution && ph == 256 * resolution, "%ux: picture %ux%u", resolution, pw, ph);
+    if (pw == 256 * resolution && pic_soft.size() == 256 * 256 * 4) {
+        int bad = 0;
+        for (uint32_t y = 0; y < 256; ++y)
+            for (uint32_t x = 0; x < 256; ++x) {
+                const uint8_t* a = &pic_soft[(y * 256 + x) * 4];
+                const uint8_t* b = &pic[(size_t(y) * resolution * pw + x * resolution) * 4];
+                bool off = false;
+                for (int c = 0; c < 3; ++c) off |= std::abs(int(a[c]) - int(b[c])) > kTolerance;
+                bad += off;
+            }
+        CHECK(bad <= kEdgePixels, "%ux: the displayed picture differs in %d pixels", resolution, bad);
+    }
+
+    vk.write_back_all();
+    const LocalMemory &a = soft->local_memory(), &b = hard->local_memory();
+    struct Region { uint32_t psm, bp, w, h; const char* what; } regions[] = {
+        {PSMCT32, 0, 256, 256, "frame CT32"},
+        {PSMZ32, 100 * 32, 64, 64, "Z32"},
+        {PSMCT16, 0x40 * 32, 64, 64, "frame CT16"},
+        {PSMCT32, 0x50 * 32, 32, 32, "render target"},
+    };
+    for (const Region& r : regions) {
+        int bad = differing(a, b, r.psm, r.bp, r.w, r.h, r.what);
+        int drawn = 0;  // so that a comparison of two empty regions can't pass
+        for (uint32_t y = 0; y < r.h; ++y)
+            for (uint32_t x = 0; x < r.w; ++x) drawn += a.read(r.psm, r.bp, 4, x, y) != 0;
+        std::printf("  %ux %s: %d pixels drawn, %d differ\n", resolution, r.what, drawn, bad);
+        CHECK(bad <= kEdgePixels && drawn > 0, "%ux: %s differs in %d pixels", resolution, r.what, bad);
+    }
+    std::printf("gs_vk_test %ux: batches %llu, draws %llu (shader blending %llu), copies %llu, target uploads %llu, "
+                "write-backs %llu, textures %llu, pipelines %llu\n", resolution,
+                (unsigned long long)vk.stats.batches, (unsigned long long)vk.stats.draws,
+                (unsigned long long)vk.stats.accurate_draws, (unsigned long long)vk.stats.copies,
+                (unsigned long long)vk.stats.target_uploads, (unsigned long long)vk.stats.writebacks,
+                (unsigned long long)vk.stats.tex_uploads, (unsigned long long)vk.stats.pipelines);
+    hard->renderer = nullptr;
+    return 0;
+}
+
+}  // namespace
+
+int main() {
+    if (!vulkan_13_device()) {
+        std::puts("gs_vk_test: no Vulkan 1.3 device here: skipped");
+        return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77;
+    }
+    qilin::host::Gpu gpu = qilin::host::Gpu::create({}, false);
+    std::printf("gs_vk_test: %s\n", gpu.name.c_str());
+    run(gpu, 1);
+    run(gpu, 2);
+    gpu.destroy();
+    if (failures) { std::printf("gs_vk_test: %d failures\n", failures); return 1; }
+    std::printf("gs_vk_test: ok\n");
+    return 0;
+}

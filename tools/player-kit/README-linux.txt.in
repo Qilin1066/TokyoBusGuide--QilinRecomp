@@ -1,0 +1,127 @@
+@TITLE@ QilinRecomp for Linux (64-bit)
+=============================================
+
+@FULL_TITLE@ (@STUDIO@), recompiled to run natively: the game's own
+program translated into C++ and compiled for your computer, drawn with
+Vulkan. One download plays both games. The project is being brought up: the games
+don't run yet (the project's README on GitHub has how far it is).
+
+No game data is included, and no PS2 BIOS. You need your own disc of
+either game: @RELEASE@. Another version of a disc is taken unchecked: if one
+stops, please report it.
+
+
+Your disc
+---------
+You need a disc image (.iso) of your own disc, made with any disc-copying
+program on a computer with a DVD drive (on Windows, for example ImgBurn's
+"Create image file from disc"; on Linux, dd from the drive). The launcher
+reads the disc's SYSTEM.CNF to tell the two games apart and checks the
+program on it (@BOOT@) against the versions above, and says if the image
+isn't one of them. Nothing else is needed: no BIOS, no emulator, no keys.
+Each game remembers its own disc; "Choose your disc" switches between
+them.
+
+
+Playing
+-------
+1. Unpack the download anywhere you can write to (your home folder is
+   fine): double-click it in your file manager, or in a terminal
+   "tar xzf @PACKAGE@-*.tar.gz". Building the game needs about 2 GB free.
+2. Open the @PACKAGE@ folder and double-click "Play @TITLE@" (if your file
+   manager asks, choose Execute or Run). From a terminal: ./"Play @TITLE@"
+3. Click "Choose your disc" and pick your disc image (.iso), or drag it
+   onto the window. (Where the desktop has no folder chooser, type or paste
+   the folder's path.)
+4. Wait for the first build: a few minutes on a desktop PC. The game's
+   code is recompiled from your disc and compiled with the compiler in
+   this download (zig's Clang), as many files at once as your computer's
+   memory allows (each takes up to about @COMPILE_MEMORY_MB@ MB). Your disc and its
+   files never leave your computer.
+5. Click Play. The window hides while the game runs. "Add to the
+   applications menu" puts @TITLE@ in your desktop's menu.
+
+After that, Play @TITLE@ remembers your disc (even in a new download
+folder), and Play starts the game straight away. After an update it builds
+the game again first, recompiling only what changed. Leave the disc image
+where it is: the game reads its files from it while you play.
+
+The game's output is in work/run.log and work/run-errors.log, and the
+build's in work/build.log. Send them when reporting a problem.
+
+Needs: a 64-bit Linux on x86-64 (the linux-x86_64 download; a processor
+with SSSE3) with glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 or
+later), 4 GB of memory or more, and a graphics driver with Vulkan 1.3:
+Mesa's Vulkan drivers (on Debian and Ubuntu, the mesa-vulkan-drivers
+package) or NVIDIA's. Sound goes through PipeWire, PulseAudio or ALSA,
+whichever the system has. Before building, Play @TITLE@ checks for Vulkan
+and says what to install if it's missing. Updates use curl (or wget) and
+tar, which nearly every Linux has.
+
+@ARM_NOTE@
+
+
+Controls
+--------
+A controller works as the DualShock 2 (its pressure-sensitive buttons
+fully pressed). On the keyboard:
+
+  Keys            Button          Keys              Button
+  arrows          d-pad           Q, W              L1, R1
+  Z               cross           1, 2              L2, R2
+  X               circle          Return            Start
+  A               square          Backspace         Select
+  S               triangle        C, V              L3, R3
+  I J K L         left stick      keypad 8 4 2 6    right stick
+
+F1 or Esc (a controller: Back and Start together): the settings menu (the
+game pauses), with the controls (set by pressing them), the picture and
+the console's time zone. Alt+Enter or F11: full screen. F3: frame
+times.
+
+Settings (tokyobus.ini) and the memory card are kept, for each game, in
+~/.local/share/qilin/tokyobus1 or tokyobus2 (under
+$XDG_DATA_HOME if set), with the disc you chose and the build's cache of compiled files (build-cache).
+
+
+What's in here
+--------------
+Play @TITLE@      chooses your disc, builds the game (once) and starts it
+kit/qilin           the recompiler: turns your disc's program (@BOOT@)
+                    into C++, and its VU microprograms too
+kit/lib, include    the prebuilt rest of the game: its runtime, the renderer,
+                    sound, the window and controls (SDL3), the menu
+                    (Dear ImGui, with FreeType)
+kit/toolchain/zig   zig, whose Clang compiles the game (with its own C++
+                    library), so nothing needs installing
+kit/files.txt       every file this release holds (see below)
+work/               made when building: the game (tokyobus_tbg1 or
+                    tokyobus_tbg2), built from your disc, the recompiled code, the build's files and the
+                    logs
+LICENSES/           the licences of everything included
+
+Portions of this software are copyright (C) 2024 The FreeType Project
+(https://freetype.org). All rights reserved.
+
+Source, changes and issues: https://github.com/@REPO@
+
+
+Updates and recovery
+--------------------
+"Check for updates" in Play @TITLE@ asks GitHub for a newer release (it
+sends nothing about you or your computer). If there is one, it downloads
+it, unpacks it beside this folder and swaps in the new kit and launcher,
+then starts again and builds the game for the new version. If anything
+fails on the way, the old version is left as it was. You can also unpack a
+new download anywhere, even over this folder: it finds your disc and the
+cache by itself, and at its first start it removes files the new kit no
+longer has (anything in kit/ or LICENSES/ that kit/files.txt doesn't name).
+Your saves and settings are never in this folder, so nothing of yours is
+touched.
+
+The game is compiled for this computer's processor; moved to another, it
+is built again. Compiled files come from the cache when nothing they're
+made from has changed. A failed build leaves the working game as it was;
+the one before a new build is kept as work/<the game>.previous until the
+new one has run and closed normally. "Build again from scratch" compiles
+everything anew.

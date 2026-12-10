@@ -1,0 +1,109 @@
+#include "sound_system.hpp"
+
+#include <algorithm>
+
+#include "qilin/rt/report.hpp"
+
+namespace tokyobus::sound {
+
+std::string rd_string(std::span<const uint8_t> b, size_t off) {
+    std::string s;
+    for (size_t i = off; i < b.size() && b[i]; ++i) s.push_back(static_cast<char>(b[i]));
+    return s;
+}
+
+std::string disc_path(const std::string& guest) {
+    std::string p = guest;
+    if (const size_t colon = p.find(':'); colon != std::string::npos) p = p.substr(colon + 1);
+    if (const size_t semi = p.rfind(';'); semi != std::string::npos) p.resize(semi);
+    std::replace(p.begin(), p.end(), '/', '\\');
+    if (p.empty() || p[0] != '\\') p.insert(p.begin(), '\\');
+    return p;
+}
+
+SoundSystem::SoundSystem(SoundDisc& disc) : disc_(disc), worker_([this] { worker_main(); }) {}
+
+SoundSystem::~SoundSystem() {
+    {
+        std::lock_guard g(jobs_mutex_);
+        stopping_ = true;
+    }
+    jobs_cv_.notify_all();
+    worker_.join();
+}
+
+void SoundSystem::worker_main() {
+    for (;;) {
+        std::function<void()> job;
+        {
+            std::unique_lock g(jobs_mutex_);
+            jobs_cv_.wait(g, [this] { return stopping_ || !jobs_.empty(); });
+            if (stopping_) return;
+            job = std::move(jobs_.front());
+            jobs_.pop_front();
+        }
+        job();
+    }
+}
+
+void SoundSystem::post(std::function<void()> job) {
+    {
+        std::lock_guard g(jobs_mutex_);
+        jobs_.push_back(std::move(job));
+    }
+    jobs_cv_.notify_one();
+}
+
+void SoundSystem::add_timer(uint32_t period, std::function<void()> fn) { timers_.push_back({period, period, std::move(fn)}); }
+
+void SoundSystem::add_feeder(std::function<void(size_t)> fn) { feeders_.push_back(std::move(fn)); }
+
+void SoundSystem::render(int16_t* lr, size_t frames) {
+    std::lock_guard g(mutex_);
+    for (auto& f : feeders_) f(frames);
+    size_t done = 0;
+    while (done < frames) {
+        // Up to the next timer's time, then the timers that are due.
+        size_t chunk = frames - done;
+        for (const Timer& t : timers_) chunk = std::min<size_t>(chunk, t.left);
+        if (chunk) {
+            spu_.render(lr + 2 * done, chunk);
+            done += chunk;
+        }
+        for (Timer& t : timers_) {
+            t.left -= static_cast<uint32_t>(chunk);
+            if (t.left == 0) {
+                t.left = t.period;
+                t.fn();
+            }
+        }
+    }
+}
+
+SoundIop& SoundSystem::iop() {
+    if (!iop_) qilin::rt::fatal("sound: a module needs the IOP side (SoundIop), and none was given");
+    return *iop_;
+}
+
+void SoundSystem::set_effect(unsigned core, unsigned mode, int16_t depth_l, int16_t depth_r, unsigned delay, unsigned feedback) {
+    if ((mode & 0xff) != 0 && !spu_.has_effect_presets()) {
+        uint32_t lba = 0, size = 0;
+        if (!disc_.find("\\MODULES\\LIBSD.IRX", lba, size) || size == 0 || size > (1u << 20))
+            qilin::rt::fatal("sound: reverb mode %u needs libsd's presets, and the disc has no \\MODULES\\LIBSD.IRX", mode & 0xff);
+        std::vector<uint8_t> image(size);
+        if (!disc_.read(lba, 0, image)) qilin::rt::fatal("sound: reading \\MODULES\\LIBSD.IRX failed");
+        Spu2::EffectPresets presets;
+        if (!find_effect_presets(image, presets))
+            qilin::rt::fatal("sound: the disc's LIBSD.IRX has no effect preset table laid out as libsd 2.x's (docs/sound.md)");
+        spu_.set_effect_presets(presets);
+    }
+    spu_.set_effect_attr(core, mode, depth_l, depth_r, delay, feedback);
+}
+
+void SoundSystem::call(uint32_t id, uint32_t fn, std::span<const uint8_t> send, std::span<uint8_t> receive) {
+    for (const SoundRpcServer& s : servers_)
+        if (s.id == id) return s.call(fn, send, receive);
+    qilin::rt::fatal("sound: no RPC server 0x%08x", id);
+}
+
+}  // namespace tokyobus::sound

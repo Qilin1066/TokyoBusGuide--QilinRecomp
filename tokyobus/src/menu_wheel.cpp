@@ -1,0 +1,240 @@
+// The F1 menu's Wheel page (menu_wheel.hpp).
+#include <cfloat>  // before imgui.h (menu.cpp says why)
+
+#include "menu_wheel.hpp"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+namespace tokyobus {
+
+namespace {
+
+// A bar from -1..1 (centred) or 0..1.
+void meter(const char* label, float value, bool centred) {
+    char text[64];
+    std::snprintf(text, sizeof text, centred ? "%+.0f%%" : "%.0f%%", static_cast<double>(value * 100.0f));
+    if (centred) {
+        ImGui::ProgressBar(std::clamp((value + 1.0f) * 0.5f, 0.0f, 1.0f), ImVec2(ImGui::GetFontSize() * 16.0f, 0), text);
+    } else {
+        ImGui::ProgressBar(std::clamp(value, 0.0f, 1.0f), ImVec2(ImGui::GetFontSize() * 16.0f, 0), text);
+    }
+    ImGui::SameLine();
+    ImGui::TextUnformatted(label);
+}
+
+bool percent(const char* label, unsigned& v) {
+    int x = static_cast<int>(v);
+    if (!ImGui::SliderInt(label, &x, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) return false;
+    v = static_cast<unsigned>(x);
+    return true;
+}
+
+// The listening state between frames: which control is waiting for "Find it".
+struct Waiting {
+    int what = -1;  // -1 none, 0 steering, 1 accelerator, 2 brake, 10+i button i
+} waiting;
+
+}  // namespace
+
+bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
+    bool changed = false;
+    ImGui::PushID("wheel");
+    changed |= ImGui::Checkbox("Use a steering wheel", &s.enabled);
+    ImGui::SameLine();
+    ImGui::TextDisabled("(any wheel: direct drive, belt or gear driven; pedals and shifters on any USB plug)");
+    ImGui::BeginDisabled(!s.enabled);
+
+    // ---- The wheel ----
+    ImGui::SeparatorText("Wheel");
+    const WheelBinding steer = input.steering_binding();
+    {
+        const std::string current = s.steering.empty()
+                                        ? (steer.empty() ? std::string("Automatic: no wheel connected")
+                                                         : "Automatic: " + steer.describe())
+                                        : s.steering.describe();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22.0f);
+        if (ImGui::BeginCombo("Wheel device", current.c_str())) {
+            if (ImGui::Selectable("Automatic (the first wheel)", s.steering.empty())) {
+                s.steering = {};
+                changed = true;
+            }
+            for (const auto& d : input.devices()) {
+                const std::string label = d->name + (d->wheel ? " (wheel)" : "");
+                if (ImGui::Selectable(label.c_str(), s.steering.device == d->guid)) {
+                    s.steering = WheelBinding{WheelBinding::Kind::axis, d->guid, d->name, 0, 0};
+                    changed = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (waiting.what == 0) {
+            ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "Turn the wheel...");
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) { input.stop_listening(); waiting.what = -1; }
+        } else if (ImGui::Button("Find it")) {
+            input.listen(WheelInput::Listen::steering);
+            waiting.what = 0;
+        }
+    }
+    ImGui::TextDisabled("%s", input.force_status().c_str());
+    {
+        int source = s.angle_source == "moza" ? 1 : 0;
+        if (ImGui::RadioButton("Its steering axis", &source, 0)) { s.angle_source = "axis"; changed = true; }
+        ImGui::SameLine();
+        if (ImGui::RadioButton("MOZA physical angle (Windows, MOZA_SDK.dll)", &source, 1)) { s.angle_source = "moza"; changed = true; }
+        if (source == 1) {
+            ImGui::TextDisabled("%s", input.moza_status().c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Retry MOZA")) input.retry_moza();
+        }
+    }
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+    changed |= ImGui::SliderFloat("Wheel rotation (lock to lock, as the wheel is set)", &s.rotation, 180.0f, 2520.0f,
+                                  "%.0f degrees", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+    changed |= ImGui::SliderFloat("Steering range (the wheel's turn for the bus's full lock)", &s.steering_range, 90.0f,
+                                  std::max(s.rotation, 90.0f), "%.0f degrees", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+    changed |= ImGui::SliderFloat("Centre dead zone", &s.steering_deadzone, 0.0f, 20.0f, "%.1f degrees",
+                                  ImGuiSliderFlags_AlwaysClamp);
+    changed |= ImGui::Checkbox("Turn the other way", &s.steering_invert);
+    ImGui::SameLine();
+    if (ImGui::Button("This is the centre")) {
+        // The axis reading now is the centre (with the angle source an axis).
+        const float v = input.read(steer);
+        s.steering_centre = std::clamp(v, -0.5f, 0.5f);
+        changed = true;
+    }
+    ImGui::Text("Wheel at %+.0f degrees", static_cast<double>(input.angle()));
+    meter("Steering", input.last().steering, true);
+
+    // ---- Pedals ----
+    ImGui::SeparatorText("Pedals");
+    changed |= ImGui::Checkbox("Both pedals on one axis (combined)", &s.combined_pedals);
+    auto pedal = [&](const char* name, PedalSettings& p, int which, float value) {
+        ImGui::PushID(name);
+        ImGui::Text("%s: %s", name, p.axis.empty() ? (s.combined_pedals ? "(none)" : "(the wheel's own, if it has it)")
+                                                   : p.axis.describe().c_str());
+        ImGui::SameLine();
+        if (waiting.what == which) {
+            const auto [rest, far] = input.pedal_range();
+            if (input.pedal_candidate().empty()) ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "Press it all the way and let go...");
+            else ImGui::Text("%s: %.2f to %.2f", input.pedal_candidate().describe().c_str(), static_cast<double>(rest),
+                             static_cast<double>(far));
+            ImGui::SameLine();
+            if (ImGui::Button("Done") && !input.pedal_candidate().empty()) {
+                p.axis = input.pedal_candidate();
+                p.rest = rest;
+                p.full = far;
+                if (p.rest == p.full) p.full = p.rest >= 0 ? -1.0f : 1.0f;
+                changed = true;
+                input.stop_listening();
+                waiting.what = -1;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) { input.stop_listening(); waiting.what = -1; }
+        } else {
+            if (ImGui::Button("Find and calibrate")) {
+                input.listen(WheelInput::Listen::pedal);
+                waiting.what = which;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Clear")) { p = PedalSettings{}; changed = true; }
+        }
+        if (!s.combined_pedals || which == 1) {
+            changed |= percent("Dead zone, released", p.deadzone_low);
+            changed |= percent("Dead zone, floored", p.deadzone_high);
+        }
+        meter(name, value, false);
+        ImGui::PopID();
+    };
+    pedal(s.combined_pedals ? "Pedals (accelerator's end)" : "Accelerator", s.accelerator, 1, input.last().accelerator);
+    if (!s.combined_pedals) pedal("Brake", s.brake, 2, input.last().brake);
+    else meter("Brake", input.last().brake, false);
+
+    // ---- Buttons ----
+    ImGui::SeparatorText("Buttons (from any device: a shifter's gates, a handbrake, a button box)");
+    changed |= ImGui::Checkbox("The wheel's own buttons and D-pad as a PlayStation wheel's", &s.default_buttons);
+    if (ImGui::BeginTable("wheelbuttons", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        for (unsigned i = 0; i < kWheelButtonCount; ++i) {
+            if (i >= 16 && !tbg2) continue;  // only tbg2 reads the Driving Force's extra two
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(wheel_button_label(i));
+            ImGui::TableNextColumn();
+            const bool down = input.read(s.buttons[i]) >= 0.5f;
+            ImGui::TextColored(down ? ImVec4(0.4f, 1, 0.4f, 1) : ImGui::GetStyleColorVec4(ImGuiCol_Text), "%s",
+                               s.buttons[i].describe().c_str());
+            ImGui::TableNextColumn();
+            if (waiting.what == 10 + static_cast<int>(i)) {
+                ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "Press it...");
+                if (auto h = input.heard()) {
+                    s.buttons[i] = *h;
+                    changed = true;
+                    waiting.what = -1;
+                }
+            } else {
+                if (ImGui::SmallButton("Bind")) {
+                    input.listen(WheelInput::Listen::button);
+                    waiting.what = 10 + static_cast<int>(i);
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Clear")) { s.buttons[i] = {}; changed = true; }
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (waiting.what == 0)
+        if (auto h = input.heard()) {
+            s.steering = *h;
+            changed = true;
+            waiting.what = -1;
+        }
+
+    // ---- Force feedback ----
+    ImGui::SeparatorText("Force feedback");
+    changed |= ImGui::Checkbox("Force feedback", &s.force_feedback);
+    ImGui::BeginDisabled(!s.force_feedback);
+    changed |= percent("Strength", s.force_strength);
+    changed |= percent("Centring spring", s.centring);
+    changed |= percent("Damper (weight)", s.damper);
+    if (tbg2) changed |= ImGui::Checkbox("The game's own effects (its spring and bumps)", &s.game_forces);
+    changed |= ImGui::Checkbox("The motor turns the other way", &s.force_invert);
+    ImGui::EndDisabled();
+
+    // ---- The game ----
+    ImGui::SeparatorText("How the game reads it");
+    if (tbg2) {
+        int mode = s.tbg2_mode == "pad" ? 1 : 0;
+        if (ImGui::RadioButton("As a Logitech Driving Force (the game's own wheel support)", &mode, 0)) { s.tbg2_mode = "lgdev"; changed = true; }
+        if (ImGui::RadioButton("As the controller (left stick and buttons)", &mode, 1)) { s.tbg2_mode = "pad"; changed = true; }
+    } else {
+        ImGui::TextWrapped("Tokyo Bus Guide has no wheel support of its own: the wheel steers with the controller's "
+                           "left stick and the pedals press two pressure-sensitive buttons.");
+    }
+    if (!tbg2 || s.tbg2_mode == "pad") {
+        static const char* kFaces[] = {"Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2"};
+        int acc = std::min<int>(s.pad.accelerator, 7), brk = std::min<int>(s.pad.brake, 7);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+        if (ImGui::Combo("Accelerator presses", &acc, kFaces, 8)) { s.pad.accelerator = static_cast<Control>(acc); changed = true; }
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+        if (ImGui::Combo("Brake presses", &brk, kFaces, 8)) { s.pad.brake = static_cast<Control>(brk); changed = true; }
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+        changed |= ImGui::SliderFloat("Stick for the wheel's turn", &s.pad.steering_gain, 0.25f, 4.0f, "%.2fx",
+                                      ImGuiSliderFlags_AlwaysClamp);
+    }
+    ImGui::EndDisabled();
+    ImGui::PopID();
+    if (changed) input.configure(s);
+    return changed;
+}
+
+}  // namespace tokyobus

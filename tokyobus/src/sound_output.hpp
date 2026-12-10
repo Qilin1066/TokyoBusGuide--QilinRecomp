@@ -1,0 +1,95 @@
+// The sound's way out: a mixer thread that takes the SPU2's output (SoundSystem::render) 256 frames at a time at
+// 48 kHz, paced by the sound card (host/'s AudioPacer, as Ridge Racer 7's mixer is), and hands it to the card
+// (host/'s AudioOut) with little queued: the card's request plus one block.
+//
+// From the settings ([sound]): the volume, stereo or mono (a downmix here, after the game's own mix), silence while
+// the window is in the background (mute_unfocused), and the playback device. The PS2 makes stereo only, and host/'s
+// AudioOut plays stereo: a 5.1 card gets the stereo as the system spreads it (there is no 5.1 setting; docs/sound.md).
+// The pause (pause.hpp): the thread holds before taking a block, after fading the card's queue out, and starts its
+// schedule again afterwards.
+//
+// The card is an AudioSink, so a test runs the thread on a null device (make_null_sink) without SDL.
+#pragma once
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <thread>
+
+namespace tokyobus {
+struct Settings;
+}
+
+namespace tokyobus::sound {
+
+class AudioSink {
+public:
+    virtual ~AudioSink() = default;
+    // AudioOut::put: `frames` stereo frames; silence first up to `prime_frames` queued.
+    virtual void put(const int16_t* left_right, size_t frames, size_t prime_frames) = 0;
+    // The card's queue (frames), or nullopt with no device playing (the host's clock alone paces then).
+    virtual std::optional<size_t> queued_frames() = 0;
+    virtual size_t pull_frames() const = 0;
+    virtual void fade_out() = 0;
+    virtual void set_volume(unsigned percent, bool muted) = 0;
+    // The mixer thread's own setup (its priority) and its precise sleep.
+    virtual void on_mixer_thread() {}
+    virtual void sleep_until(std::chrono::steady_clock::time_point when) { std::this_thread::sleep_until(when); }
+};
+
+// A card that plays nothing at the nominal rate: it takes `pull` frames every `pull`/48000 s of the host's clock.
+// For tests (and a quiet run): `played` counts what it took, `last` holds the last block put.
+struct NullSinkState {
+    std::atomic<uint64_t> frames_put{0};
+    std::atomic<unsigned> volume{100};
+    std::atomic<bool> muted{false};
+    std::atomic<int16_t> last_left{0}, last_right{0};
+    std::atomic<uint32_t> fades{0};
+};
+std::unique_ptr<AudioSink> make_null_sink(std::shared_ptr<NullSinkState> state, size_t pull = 512);
+
+// The host's sound card (sound_output_host.cpp; only built with QILIN_HOST): the device by name ("" the default).
+std::unique_ptr<AudioSink> make_host_sink(const std::string& device);
+
+struct OutputSettings {
+    unsigned volume = 100;    // 0-100
+    bool stereo = true;
+    bool mute_unfocused = false;
+};
+OutputSettings output_settings(const Settings& s);
+
+class SoundOutput {
+public:
+    static constexpr unsigned kRate = 48000;
+    static constexpr size_t kBlock = 256;
+    using Source = std::function<void(int16_t* left_right, size_t frames)>;
+
+    // Starts the mixer thread.
+    SoundOutput(Source source, std::unique_ptr<AudioSink> sink, OutputSettings settings);
+    ~SoundOutput();  // stops it
+    SoundOutput(const SoundOutput&) = delete;
+    SoundOutput& operator=(const SoundOutput&) = delete;
+
+    // Any thread (the menu's, the window's).
+    void set_settings(const OutputSettings& s);
+    void set_focused(bool focused) { focused_.store(focused, std::memory_order_relaxed); }
+
+    uint64_t blocks() const { return blocks_.load(std::memory_order_relaxed); }
+
+private:
+    void run();
+
+    Source source_;
+    std::unique_ptr<AudioSink> sink_;
+    std::atomic<unsigned> volume_;
+    std::atomic<bool> stereo_, mute_unfocused_, focused_{true}, stop_{false};
+    std::atomic<uint64_t> blocks_{0};
+    std::thread thread_;
+};
+
+}  // namespace tokyobus::sound

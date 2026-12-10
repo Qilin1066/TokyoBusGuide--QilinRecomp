@@ -1,0 +1,56 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Tokyo Bus Guide",
+  "system": "PS2",
+  "type": "recomp",
+  "games": [
+    {
+      "game": "Tokyo Bus Guide: Kyou kara Kimi mo Untenshu (SuperLite 2000 Vol. 5)",
+      "original": {
+        "region": "Japan",
+        "revision": "1.04",
+        "serial": "SLPM-65032",
+        "sha256": "28e9a95f45bc670f176e73215541ed2b8ab12088c32fd12145d285aa588e6cba"
+      }
+    },
+    {
+      "game": "Tokyo Bus Guide 2 (SuperLite 2000 Vol. 41)",
+      "original": {
+        "region": "Japan",
+        "revision": "1.02",
+        "serial": "SLPM-65982",
+        "sha256": "0d4640f3131ad1b778d944bd11bd68bfc9371d195a786363691498f3ef61c834"
+      }
+    }
+  ],
+  "project": "TokyoBusGuide--QilinRecomp",
+  "status": "in-progress",
+  "targets": [
+    "Windows",
+    "Linux",
+    "macOS"
+  ],
+  "maintainers": [
+    {
+      "name": "Qilin1066",
+      "link": "https://github.com/Qilin1066"
+    }
+  ],
+  "links": [
+    {
+      "label": "Downloads",
+      "url": "https://github.com/Qilin1066/TokyoBusGuide--QilinRecomp/releases"
+    }
+  ],
+  "launchers": [
+    {
+      "path": "TokyoBusGuide--QilinRecomp/kit/game.txt",
+      "in": "release",
+      "format": "qilin-game.txt"
+    }
+  ],
+  "tags": [
+    "in-progress"
+  ],
+  "notes": "Bring-up: the recompiler, runtime and renderer are being built. Neither game runs yet. The sha256 values are those of each disc's boot ELF (SLPM_650.32, SLPM_659.82)."
+}

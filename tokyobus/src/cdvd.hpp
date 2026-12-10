@@ -1,0 +1,72 @@
+// The disc drive, as the IOP's cdvdman/cdvdfsv serve it to libcdvd's sceCd* (RPC servers 0x80000592-0x8000059C),
+// and the disc image itself: an ISO 9660 image read 2048-byte sector by sector, with the file lookup sceCdSearchFile,
+// fileio's cdrom0: and the sound part's streaming need (Disc::find, Disc::read).
+//
+// Runtime code: no std::format here.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace tokyobus::iop {
+
+class Iop;
+struct RpcCall;
+
+inline constexpr uint32_t kSectorSize = 2048;
+
+struct DiscFile {
+    uint32_t lsn = 0;
+    uint32_t size = 0;
+    bool directory = false;
+    std::string name;               // as on the disc, without ";1"
+    std::array<uint8_t, 7> iso_date{};  // the directory record's date: years since 1900, month, day, h, m, s, GMT offset
+};
+
+class Disc {
+public:
+    // Opens an ISO 9660 image (false: no file, or no primary volume descriptor).
+    bool open(const std::filesystem::path& path);
+    bool is_open() const { return file_.is_open(); }
+    uint32_t sectors() const { return sectors_; }
+    // `count` sectors from `lsn` into `out` (count * 2048 bytes); fatal past the end of the image.
+    void read(uint32_t lsn, uint32_t count, uint8_t* out);
+    // "\SOUND\BGM\A.INF;1", "cdrom0:\MODULES\X.IRX", "/a/b": case-insensitive, ";1" optional.
+    std::optional<DiscFile> find(std::string_view path);
+    std::vector<DiscFile> list(const DiscFile& directory);
+
+private:
+    std::ifstream file_;
+    uint32_t sectors_ = 0;
+    DiscFile root_;
+    std::map<uint32_t, std::vector<DiscFile>> dirs_;  // by directory LSN
+};
+
+class Cdvd {
+public:
+    explicit Cdvd(Iop& iop);
+    void install();  // cdvdfsv's servers (they are in the IOP's ROM: at boot and after every reboot)
+    Disc& disc();    // opened on first use (fatal without a disc image)
+    bool dvd();      // a DVD (over 700 MiB of sectors) rather than a CD
+    // EE cycles a read of `bytes` takes at the drive's speed (0 with instant_cd).
+    uint64_t read_cycles(uint64_t bytes);
+
+private:
+    void ncmd(RpcCall& c);
+    void scmd(RpcCall& c);
+    void search_file(RpcCall& c);
+
+    Iop& iop_;
+    Disc disc_;
+    bool opened_ = false;
+    uint32_t error_ = 0;
+};
+
+}  // namespace tokyobus::iop

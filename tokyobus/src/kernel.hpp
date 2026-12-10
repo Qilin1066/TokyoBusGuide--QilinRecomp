@@ -1,0 +1,67 @@
+// The EE kernel, natively: its system calls (by number, kernel_syscalls.cpp), threads and semaphores (thread.hpp's
+// scheduler), interrupt handlers (INTC causes and DMAC channels) and alarms, run as guest functions, and the clock
+// thread that makes the vertical blank (59.94 Hz, NTSC), the timers' interrupts and the alarms happen.
+//
+// Runtime code: no std::format.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "machine.hpp"
+#include "thread.hpp"
+
+namespace tokyobus::kernel {
+
+// Guest memory the kernel keeps for itself (below the game's 0x100000): the interrupt handlers' stack, and the
+// arguments SetupThread hands the game.
+inline constexpr uint32_t kIrqStackTop = 0x0007F000;
+inline constexpr uint32_t kIrqStackSize = 0x8000;
+inline constexpr uint32_t kThreadContextBytes = 0x2A0;  // kept at the top of a thread's stack, as the kernel does
+
+// The syscall instruction (Bus::syscall): v1 is the number (negative: the interrupt-context variant).
+void syscall(Cpu& cpu, uint32_t pc);
+// A point where the running thread can be interrupted (a hardware register access): delivers what is pending.
+// One relaxed load when nothing is.
+void delivery_point(Cpu& cpu);
+// di/ei and the Status register's interrupt enable (EIE).
+void set_interrupts_enabled(bool on);
+bool interrupts_enabled();
+
+// The interrupt handlers' Cpu (a handler's kernel calls are the i-variants whatever they were called as).
+bool in_interrupt(const Cpu& cpu);
+
+// Starts the game: the first thread (id 1, priority 0) at the boot image's entry, with argv, on a host thread of its
+// own; the clock thread. Returns at once; wait_exit() waits for the game to end (Exit, or a fatal).
+void boot(const BootImage& image, const std::vector<std::string>& argv);
+int wait_exit();
+void request_exit(int code);  // Exit / LoadExecPS2 of nothing / the window closed
+
+// The clock thread alone (tests: interrupts and alarms without booting a game).
+void start_clock();
+void stop_clock();
+
+// Counts for the report and the tests.
+struct Stats {
+    uint64_t vblanks = 0, interrupts = 0, lent = 0, syscalls = 0, iop_lent = 0;
+};
+Stats stats();
+
+// For tests: the handlers and alarms forgotten.
+void reset_for_tests();
+
+// --- between kernel.cpp and kernel_syscalls.cpp ---------------------------------------------------------------------
+
+void set_boot_args(const std::vector<std::string>& argv);
+uint64_t syscall_count();
+int32_t add_handler(bool dmac, unsigned cause, uint32_t fn, int32_t next, uint32_t arg, uint32_t gp);
+int32_t remove_handler(bool dmac, unsigned cause, int32_t id);
+int32_t enable_handler(bool dmac, unsigned cause, int32_t id, bool on);
+int32_t set_alarm(uint32_t hsyncs, uint32_t fn, uint32_t arg, uint32_t gp);
+int32_t release_alarm(int32_t id);
+void set_vsync_flag(uint32_t flag, uint32_t csr);
+void set_gs_imr(uint64_t imr);
+uint64_t gs_imr();
+
+}  // namespace tokyobus::kernel

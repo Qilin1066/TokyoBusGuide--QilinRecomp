@@ -1,0 +1,201 @@
+# The machine (part I)
+
+Memory, the Bus, the hardware register map, the EE kernel and its threads, DMAC, VIF0/VIF1, INTC, timers, the main
+loop and the game executables. Files: `tokyobus/src/{machine,bus,kernel,kernel_syscalls,thread,thread_host,intc,timer,dmac,vif,main}.*`,
+`tokyobus/tests/machine_*`, `cmake/parts/30-machine.cmake` (`tokyobus_machine`), `cmake/parts/40-game.cmake`
+(`tokyobus_tbg1`, `tokyobus_tbg2`).
+
+## Design
+
+**Memory.** 32 MiB of RDRAM with 64 KiB of guard after it, and the 16 KiB scratchpad, both host allocations (64-byte
+aligned). `ee.hpp`'s fast paths reach them directly; everything else comes to the Bus (`bus.cpp`).
+
+**Ports.** The machine reaches the other parts only through `Ports` (machine.hpp): function objects `main.cpp` sets
+(GS: privileged registers, GIF paths, vblank, SetGsCrt, GS-to-host readback; VU: memories, run, code written, TOP/ITOP;
+IOP: SIF registers, the SIF kernel calls, poll and next-due). `tokyobus_machine` and its tests build and run without
+any other part; an empty port that gets used stops the game naming the part.
+
+**Hardware map** (`bus.cpp`): timers (`timer.cpp`), GIF registers (STAT reports idle and the PATH3 masks), VIF0/VIF1
+registers and FIFOs (`vif.cpp`), GIF FIFO (PATH3), DMAC channels and D_* registers incl. D_ENABLER/W (`dmac.cpp`),
+INTC I_STAT/I_MASK (`intc.cpp`), SIO's KPUTCHAR 0x1000F180 (the EE's own printf, logged as `EE: ...`), SIF registers
+0x1000F200-0x1000F26F (part G), VU memories 0x11000000-0x1100FFFF (part E; VU0's 4 KiB mirrored through its window),
+GS privileged registers 0x12000000-0x12001FFF (part F; narrower stores merged with the register's value). The BIOS area
+and anything else stop the game naming the address, the access size and value, the pc and the lifted function.
+`TOKYOBUS_TRACE_HW=1` logs every access. Byte/halfword register writes are merged into the 32-bit register.
+
+**COP0.** Count (reg 9) is the host clock at 294.912 MHz; Status's EIE/IE follow ei/di; cache and sync are no-ops;
+bc0f/bc0t's CPCOND0 (mfc0 "register 32") is true while every channel D_PCR.CPC names is idle; eret is the SDK's kernel-mode stubs' (Status.ERL or EXL raised, a privileged store, `mtc0 ra, ErrorEPC/EPC; eret`): it
+clears ERL (else EXL) and must lead to the function's own return address, which the lifted `return` after it reaches;
+any other eret target stops the game. Anything else (TLB instructions) stops the game.
+
+**Threads and the scheduler** (`thread.*`, after RR7's kernel_sched/guest_thread). The EE has one core and the kernel
+runs the best-priority ready thread (0 best), the longest ready first among equals, without time slices. Every guest
+thread is a host thread (8 MiB stack); exactly one runs guest code at a time: the scheduler's `current`. Decisions are
+taken where the console takes them: at kernel calls and at interrupt delivery. A preempted thread goes to the front of
+its priority; RotateThreadReadyQueue moves the caller to the back. Semaphores wake in FIFO order. ExitThread and
+TerminateThread end a thread's host thread by an exception (`ThreadExit`) unwinding its lifted call stack; a thread
+started again gets a new host thread (generation counter).
+
+**Interrupts** (`kernel.cpp`). The INTC causes and the DMAC channels' completion (D_STAT CIS & CIM) are delivered by
+running the handlers the game registered (AddIntcHandler/AddDmacHandler, in their order; `next` 0 = first, -1 = last;
+a handler returning non-zero ends the chain), on a Cpu of the kernel's (stack at 0x7F000, the gp of the registering
+code). Delivery points: every kernel call and every hardware register access of the running thread; when no guest
+thread runs (all wait: the console's idle), the clock thread takes the core and delivers. A thread that runs 4 ms
+without a delivery point (a loop polling memory) has its interrupts delivered by the clock thread alongside it: counted
+in the end line ("delivered alongside") and logged, never silent. Handlers' kernel calls never switch threads; the
+switch a handler makes due happens as the delivery ends. di/ei (and Status) hold delivery off.
+
+**Code the game changes** (`machine.cpp` `check_code`, at FlushCache/iFlushCache): the lifter's code areas are
+compared with the ELF's bytes. An entry the lifter lists as patched (`kEePatchedEntries`; tbg1's malloc, free,
+realloc, calloc) that now holds `j target; nop` is redirected through `Bus::redirect` to the function lifted at the
+target (and back if restored); any other change to code stops the game naming the address.
+
+**Clock** (`kernel.cpp`, `timer.cpp`): the vertical blank from the host clock at 59.94 Hz (VBLANK start, the GS's
+vsync (present) and the IOP's frame work (pads) first; VBLANK end 22.5 lines later), the timers' compare/overflow
+interrupts (counters computed from the host clock at BUSCLK, /16, /256 or HBLANK; gating stops the game), alarms
+(SetAlarm in HBLANK lines: 15734.26 Hz), and the IOP's timed work (part G's `poll`/`next_due`) while every thread waits.
+The IOP is polled at every kernel call; IOP work overdue 1 ms while a guest thread runs without a kernel call (sceSifInitRpc
+spins on a word the IOP's SIF0 transfer writes) is done by the clock thread alongside it, counted in the end line ("IOP
+polls alongside"). main.cpp's ports to the IOP all take one lock (`g_iop_mutex`), as the Iop is not thread-safe.
+SetVSyncFlag's words are written at each VBLANK start.
+
+**DMAC** (`dmac.cpp`): a transfer runs when CHCR.STR is written with the DMAC enabled (or when D_CTRL.DMAE / D_ENABLEW
+let a waiting one go), synchronously to its end; completion sets D_STAT's bit at once. Normal and source chain (refe,
+cnt, next, ref, refs, call, ret, end; ASR0/1; TTE sending the tag's upper 64 bits to the VIFs; IRQ with TIE ends the
+transfer), interleave for the scratchpad channels (D_SQWC), SPR_TO chain. GIF transfers are gathered and handed to the
+GS as one PATH3 transfer; a GIF transfer started while VIF1 MSKPATH3 masks PATH3 waits for the unmask. VIF1 to memory
+(DIR 0) reads the GS's host-local transfer. SIF channels go to part G. Not implemented (stop the game): MFIFO, the IPU
+channels, SPR_FROM destination chain, VIF1-to-memory in chain mode.
+
+**VIF** (`vif.cpp`): commands buffered with their data (any split across DMA tags), then executed: NOP, STCYCL, OFFSET,
+BASE, ITOP, STMOD, MSKPATH3, MARK, FLUSHE/FLUSH/FLUSHA (nothing is ever in flight), MSCAL/MSCALF/MSCNT (TOP/ITOP and
+VIF1's double buffer, then part E runs the program to its end), STMASK, STROW, STCOL, MPG (micro memory written, part E
+told), DIRECT/DIRECTHL (PATH2), UNPACK in every format (S/V2/V3/V4 of 32/16/8 bits, V4-5) with sign/zero extension,
+masking, the offset and difference modes, skip and fill writing, FLG (+TOPS), addresses wrapping in VU memory. The
+interrupt bit raises the VIF's INTC cause and stalls the VIF (and its DMA channel) until FBRST.STC. Stated readings
+(undefined on the console): V2's z,w are x,y; V3's w is 0; a filled vector's fields with no data get the row register.
+
+**IPU**: not used by either game (no IPU register or IPU DMA channel reference in either ELF, no MPEG/PSS file on
+either disc listing, no MPEG library strings). Left out: an IPU register access or IPU DMA stops the game.
+
+## Kernel calls
+
+Found by scanning both ELFs for `addiu v1, zero, N; syscall` (libkernel's stubs: 142 in tbg1, 169 in tbg2) and the
+`jal`s to each stub (numbers in hex; negative: the interrupt-context variant):
+
+- tbg1: 0x02, 0x04, 0x10-0x19, -0x1A..-0x1F, 0x20, 0x22, 0x24, 0x29, 0x2B, 0x2F, 0x30, 0x32, 0x33, -0x34, 0x37, -0x38,
+  0x3E, 0x40, 0x41, 0x42, -0x43, 0x44, 0x45, 0x64, -0x68, 0x6B, 0x71, 0x73, 0x75, 0x76-0x7A, -0x77, -0x78, 0x7C, and
+  crt0's inline 0x3C, 0x3D.
+- tbg2: 0x02, 0x04, 0x06, 0x07, 0x0D, 0x0E, 0x10-0x17, -0x1A..-0x1D, 0x20, 0x22, 0x24, 0x29, 0x2B, 0x2F, 0x30, 0x32,
+  0x33, -0x34, 0x37, -0x38, 0x3E, 0x40-0x42, -0x43, 0x44, 0x45, 0x4A, 0x4B, 0x64, 0x6B, 0x71, 0x73, 0x76, 0x77, -0x77,
+  0x78, -0x78, 0x79, 0x7A, 0x7B, 0x7C, 0x7F, 0x80, 0x82; libkernel's patch code: 0x56, 0x5A, 0x5B, 0x74, 0x83; crt0's
+  0x3C, 0x3D.
+
+All of these are implemented in `kernel_syscalls.cpp` (with the rest of the thread and semaphore family);
+LoadExecPS2/ExecPS2 stop the game naming the file (running another executable is not done); anything else stops the
+game naming the number.
+
+tbg2's libkernel installs kernel patches at start (its `_InitSys` at 0x111058): `SetSyscall(0x5A, memcpy)`, copies its
+TLB code into kernel memory 0x80075000, `SetSyscall(0x83, find-word)`, searches kernel memory for its own entries to
+find the syscall table, then (with 32 MiB) writes the standard TLB map with PutTLBEntry (0x56). Here: SetSyscall writes
+a real table at kernel address 0x80002000 (so the search finds it) and records the handler; a number the native
+kernel doesn't serve and the game installed a lifted handler for is called through it (0x5A, 0x83, 0x54); the TLB calls
+(0x55-0x59, 0x5B, 0x82) are no-ops because the memory map is fixed and is the console's standard one.
+
+## Tests
+
+`tokyobus_machine_test` (ctest): the scheduler through the kernel's calls with C++ "guest functions" (priority
+preemption at StartThread and SignalSema, same-priority order and RotateThreadReadyQueue, sleep/wakeup, an alarm, a
+VBLANK handler signalling a semaphore, ReferThreadStatus, TerminateThread/DeleteThread, SetupThread/SetupHeap and argv,
+Exit); a DMA source chain through cnt/next/ref/call/cnt/ret/end, IRQ+TIE, normal mode, SPR interleave; 4000 random VIF
+UNPACKs (every format, mask, mode, cycle, FLG, split at random word boundaries) against `machine_vif_ref.hpp`, written
+separately (a bit-stream reader and an explicit write-cycle walk); a VIF1 chain with TTE, OFFSET/BASE double buffering,
+MPG, MSCAL with the interrupt bit (stall, FBRST.STC, the chain goes on), DIRECT.
+
+## Running the games
+
+```
+qilin lift <disc.iso> --out build/gen/tbg1 && qilin vu <disc.iso> --out build/gen/tbg1
+cmake -B build -DQILIN_GEN_DIR_TBG1=build/gen/tbg1 -DQILIN_GEN_DIR_TBG2=build/gen/tbg2
+tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS_TRACE_HW=1)
+```
+
+- `TOKYOBUS_TRACE_SYSCALL=1`: every kernel call logged with its arguments, pc, ra and thread.
+- `TOKYOBUS_TRACE_HW=1`: every hardware register access.
+- `TOKYOBUS_TRACE_RPC=1`: every SIF transfer from the EE and every RPC call (server, function, first words, time).
+- `TOKYOBUS_TRACE_GIF=1`: every transfer to the GS (path, size, first quadword).
+- `TOKYOBUS_SHOTS=<prefix>`: every `TOKYOBUS_SHOT_EVERY`th picture (default 120) to `<prefix>_<n>.bmp`; with a
+  window, the GPU renderer's picture (`GsVk::read_picture`, the game's frame only, no menu).
+- `TOKYOBUS_PRESS=<from>-<to>:<buttons>[/<period>][,...]` (headless: a pad in port 1; with a window: added to the
+  player's input): buttons (Ps2Button bits, hex) held between two times in seconds, or tapped once per period.
+- `TOKYOBUS_CLOCK=frames`: TOKYOBUS_PRESS, TOKYOBUS_MENU and the shots timed by the game's flips (DISPFB changes, 60 to
+  a second; host time added while no flip comes for over a second) instead of the host's clock, so a slow software run
+  and a fast GPU run reach the same screens at the same "times".
+- `TOKYOBUS_SECONDS=<n>`: the run ends after n seconds of host time (either clock).
+- `TOKYOBUS_MENU=<t>:<action>[,...]` (window): the F1 menu driven by script (`Menu::script`): `open`, `close`,
+  `capture` (F9), `page=Picture|Performance|Play|Wheel`, `set=<section>.<key>=<value>` (a settings line changed and
+  applied as the menu's own controls do), `window_shot` (the window as shown, menu included, at the next present, to
+  TOKYOBUS_SHOTS's prefix as `_1<time in sixtieths>.bmp`; `Display::read_window_next`, the swapchain image only).
+- `TOKYOBUS_FPS=<s>` (window): every s seconds the presented frame rate and frame times, the pictures composed, the
+  game's flips and how many vertical blanks lay between them (1, 2, 3, 4+), and GsVk's counters (batches, draws,
+  shader-blend copies, target uploads, write-backs, texture uploads and those found unchanged, new pipelines).
+- `TOKYOBUS_WAV=<file>` (window): the mixer's output (48 kHz stereo) also written to a WAV file.
+- `TOKYOBUS_RAM_AT_EXIT=<file>`: RDRAM written to the file when the game exits or the run ends.
+- `TOKYOBUS_VU_DUMP=<file>`: VU micro memory written to the file when no translation matches it.
+- `-DTOKYOBUS_HOST_SYMBOLS=ON` (MSVC) with `TOKYOBUS_PROFILE=1`: the guest threads and the clock thread are sampled and
+  the log names the lifted functions they spend their time in (`ee_00145098`): where a thread that stopped making
+  kernel calls is spinning.
+  `TOKYOBUS_PROFILE=<first>-<last>` samples between those vertical blanks only (one scene); a crash report lists the
+  host frames too ("host frames:") when the symbols are there.
+
+## Progress
+
+**tbg1** (headless, 2026-12-10): the boot, the IOP reboot with IOPRP213 and the module loads run; the game patches its
+allocator entries (above, "Code the game changes") and gets its memory pool; then the SUCCESS and FORTYFIVE logos, the
+opening (the bus driving in) and the title screen ("PRESS START BUTTON") draw correctly; then, with Start and Circle tapped (TOKYOBUS_PRESS), the memory card
+slot select (slot 1), FILE SELECT (new file), MODE SELECT, the practice menu with the instructor, the course card,
+and a practice course in the bus: the cab and passenger view with its HUD (clock, speed), passengers boarding, the
+pause menu (CONTINUE / RETIRE). Choosing RETIRE stopped at an SSD voice-stream status of handle 0 (now answered,
+docs/sound.md). What it took, beyond the allocator patches:
+
+- D_CTRL starts with DMAE set, as the kernel leaves it (tbg1 never writes D_CTRL; its VIF1 chains waited).
+- The performance counters (COP0 25: mtps/mtpc/mfps/mfpc): PCR0/PCR1 count processor cycles (event 1) from the host's
+  clock; any other event stops the game. tbg1 paces its frames with PCR0 (0x142098 sets it, 0x139174 reads it).
+- Status: mfc0 reports EIE from the kernel's interrupt switch and the rest (IE included) from the thread's own
+  Status. Folding IE into "off" made 0x142098's `di; mfc0; ori; or EIE; mtc0; eret` write IE 0 and leave interrupts
+  off for good (its VBLANK handler stopped after 44 runs).
+- Interrupts are delivered alongside a thread that polls memory after 0.3 ms (was 4 ms): tbg1 spins on a flag its
+  VBLANK_START handler sets and its VBLANK_END handler clears 1.43 ms later; delivered together they cancelled.
+- The VU1 branch the game rewrites before each `MSCAL 0x2fd` (docs/vu.md, "Branches the game patches").
+
+Headless runs use the GS's software renderer, which is slow on this game's full-screen layers: the game makes about 5
+frames a second there, so its logos last tens of seconds (it counts frames). The window's GPU renderer is the one to
+judge speed by.
+
+**tbg1 in the window** (GPU renderer, 2026-12-10, part J): boot to driving at 60 presented frames a second at 1x, 2x
+and 4x on a GTX 1080 Ti, the game at its own 60 (menus) and 30 (driving) flips a second; numbers and what it took in
+docs/gs.md, "Measured". Checked with the development aids above, without touching the desktop (TOKYOBUS_SHOTS for
+the game's pictures, `window_shot` for the window with the menu):
+- The GPU pictures match the software renderer's at the same points (slot select, pause menu, driving; 1x).
+- The F1 menu opens over the paused game and draws all four pages (Picture, Performance, Play, Wheel) through
+  `TOKYOBUS_MENU`; render resolution 1/2/4, aspect ratio (4:3 <-> 16:9), HUD placement, SMAA, FSR, the CRT look and
+  anisotropy all apply while the game runs (`render_changed`; render resolution and aspect ratio were "from the next
+  start" before).
+- Pause holds the game and the sound: with the menu open the game's flips stop and the mixer's output
+  (`TOKYOBUS_WAV`) stops growing (a 330 s run with 36 s of menu gave 293 s of sound); both go on after it closes.
+- Sound through the host mixer: SSD's BGM streams (fn 0x2000, the `SOUND/BGM/*.INF` PCM, from the title on), its
+  bank load (0x300) and bank entry plays (0x700) were seen with `TOKYOBUS_TRACE_RPC`, and the WAV carries them
+  (RMS 1,000-4,000 through menus and driving, silent at the logos).
+- Widescreen: docs/gs.md, "Widescreen".
+- Soak: 40 minutes in the window (TOKYOBUS_CLOCK=frames, the accelerator tapped, Start every 150 s, Triangle every 37 s)
+  went round practice course -> result -> menu about ten times (the in-game date 9/1 to 9/9, experience 0 to 350
+  points) without a stop: 143,859 vertical blanks, every 60 s period 59.9 fps presented (1% low 43-53), the game at
+  60/30 flips. Headless it is too slow for this (the software renderer: about 5 flips a second).
+- Fixed on the way: the clock thread presented pictures while the main thread drew the menu (ImGui is one thread's:
+  crashes in `ee_0010fa20`'s callees); the display's descriptor pool ran out while driving; the run's end hung
+  (the mixer's thread held at the pause point and joined) and then crashed (the game's thread drawing through the
+  Vulkan renderer after it was destroyed: it goes back to the software one first).
+
+**tbg2**: crt0, the libkernel patches (SetSyscall 0x83/0x5A/0x54/0x08/0xFC-0xFF; the kernel-mode stubs' eret), the
+IOP reboot with IOPRP300, loadfile "3000" and the modules up to USBD. It stops at the disc image's end: a read of
+sector 1999560 in an image of 1012224 sectors (the owner's image is truncated).

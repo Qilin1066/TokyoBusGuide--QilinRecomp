@@ -1,0 +1,172 @@
+@TITLE@ QilinRecomp for macOS (Apple silicon and Intel)
+==============================================================
+
+@FULL_TITLE@ (@STUDIO@), recompiled to run natively: the game's own
+program translated into C++ and compiled for your Mac, drawn with Vulkan
+(through MoltenVK, which comes with the app). One download plays both
+games. The project is being brought up: the games don't run yet (the
+project's README on GitHub has how far it is).
+
+No game data is included, and no PS2 BIOS. You need your own disc of
+either game: @RELEASE@. Another version of a disc is taken unchecked: if one
+stops, please report it.
+
+
+Your disc
+---------
+You need a disc image (.iso) of your own disc, made with any disc-copying
+program on a computer with a DVD drive (on Windows, for example ImgBurn's
+"Create image file from disc"; on Linux, dd from the drive). The launcher
+reads the disc's SYSTEM.CNF to tell the two games apart and checks the
+program on it (@BOOT@) against the versions above, and says if the image
+isn't one of them. Nothing else is needed: no BIOS, no emulator, no keys.
+Each game remembers its own disc; "Choose your disc" switches between
+them.
+
+
+Playing
+-------
+1. Drag @TITLE@.app onto Applications (in this disk image's window).
+   Building the game needs about 2 GB free.
+2. Open @TITLE@ from Applications. The first time, macOS stops it, because
+   the app isn't signed by an Apple developer account (see below):
+   - open System Settings, then Privacy & Security;
+   - scroll down to Security, where it says "@TITLE@ was blocked to
+     protect your Mac" (or "... was blocked from use because it is not
+     from an identified developer");
+   - click Open Anyway, then Open Anyway again in the window that appears,
+     and confirm with your password or Touch ID.
+   macOS asks only once. (On macOS 14, right-clicking the app in Finder and
+   choosing Open does the same.)
+3. The game is compiled with Apple's own compiler, free from Apple (its
+   licence doesn't let it come with this download). If your Mac doesn't
+   have it yet, the app says so: click "Install Apple's command line
+   tools", follow Apple's installer (a few minutes), then click "Check
+   again".
+4. Click "Choose your disc" and pick your disc image (.iso), or drag it
+   onto the window.
+5. Wait for the first build: a few minutes. The game's code is recompiled from your disc and compiled, as many files at once as your Mac's
+   memory allows (each takes up to about @COMPILE_MEMORY_MB@ MB). Your disc and its
+   files never leave your Mac.
+6. Click Play. The window hides while the game runs.
+
+After that, the app remembers your disc, and Play starts the game
+straight away. After an update it builds the game again first, recompiling
+only what changed. Leave the disc image where it is: the game reads its
+files from it while you play.
+
+The game's output is in run.log and run-errors.log, and the build's in
+build.log, all in ~/Library/Application Support/qilin/tokyobus1 (or tokyobus2)/work (in
+Finder: Go, Go to Folder). Send them when reporting a problem.
+
+About "Open Anyway": the app is signed only by itself ("ad hoc"), not by
+an Apple developer account, so Gatekeeper can't name who made it. Check
+that you downloaded it from the project's GitHub releases page (below)
+before you open it. Nothing in it changes that check or works around it.
+
+Needs: macOS 14.5 (Sonoma) or newer, on an Apple silicon or Intel Mac,
+8 GB of memory or more, and Apple's command line tools from Xcode 16 or
+newer, which need that macOS (the app checks; older tools are updated with
+System Settings, General, Software Update). Graphics go through MoltenVK,
+Vulkan over Apple's Metal.
+
+
+Playing on an iPad
+------------------
+Once the game is built for your Mac, "Play on iPad" can build it for an iPad
+(iPadOS 16 or newer) too, from the same recompiled code, install it there
+and copy your disc image across. Reports are welcome. Before you try:
+
+- It is likely to need a paid Apple Developer Program membership. The
+  game reserves its memory as address space in one piece, which the game asks iPadOS for
+  with a capability (Extended Virtual Addressing) that Apple may not let a
+  free Apple ID sign. With a free one, if Xcode refuses it, the app builds
+  the game again without it and tells you so; the game may then not get
+  the address space it needs, and says so when it starts on the iPad.
+- It needs Xcode (the full one, free from the App Store), your Apple ID
+  added in Xcode (Settings, Accounts) and the iPad connected and trusted,
+  with Developer Mode on (Settings, Privacy & Security); the app says
+  what's missing.
+- The disc image is copied to the iPad: as much free there as the image's
+  size, and a while over a cable (longer over Wi-Fi).
+On the iPad, play with a controller (MFi, Xbox, PlayStation): there are no
+touch controls. Back and Start together open the settings. Saves, settings
+and the logs (log.txt, tokyobus.log) are in the Files app: On My iPad,
+the game, qilin, tokyobus1 or tokyobus2.
+
+
+Controls
+--------
+A controller works as the DualShock 2 (its pressure-sensitive buttons
+fully pressed). On the keyboard:
+
+  Keys            Button          Keys              Button
+  arrows          d-pad           Q, W              L1, R1
+  Z               cross           1, 2              L2, R2
+  X               circle          Return            Start
+  A               square          Delete            Select
+  S               triangle        C, V              L3, R3
+  I J K L         left stick      keypad 8 4 2 6    right stick
+
+F1 or Esc (a controller: Back and Start together): the settings menu (the
+game pauses), with the controls (set by pressing them), the picture and
+the console's time zone. Option+Return, F11 or the window's green
+button: full screen. F3: frame times. On a Mac keyboard F1, F3 and F11 may
+need the fn key.
+
+Settings (tokyobus.ini) and the memory card are kept, for each game, in
+~/Library/Application Support/qilin/tokyobus1 or tokyobus2, with the
+disc you chose,
+the build (work) and its cache of compiled files (build-cache).
+
+
+What's in the app
+-----------------
+Right-click @TITLE@.app, Show Package Contents:
+
+Contents/MacOS/Play @TITLE@     chooses your disc, builds the
+                                  game (once) and starts it
+Contents/Resources/kit/qilin      the recompiler: turns your disc's program
+                                  (@BOOT@) into C++, and its
+                                  VU microprograms too
+Contents/Resources/kit/lib, include
+                                  the prebuilt rest of the game: its
+                                  runtime, the renderer, sound, the
+                                  window and controls (SDL3), the menu
+                                  (Dear ImGui, with FreeType)
+Contents/Resources/kit/files.txt  every file this release holds (see below)
+Contents/Resources/ios-kit        the same prebuilt rest of the game for
+                                  iPadOS, with an Xcode project: what "Play
+                                  on iPad" builds from (README-ios.txt there)
+Contents/Frameworks/libMoltenVK.dylib
+                                  MoltenVK: Vulkan over Metal (Khronos)
+Contents/Resources/LICENSES       the licences of everything included
+
+Portions of this software are copyright (C) 2024 The FreeType Project
+(https://freetype.org). All rights reserved.
+
+The game itself (tokyobus_tbg1 or tokyobus_tbg2), built from
+your disc, is in the work folder
+above, not in the app: the app is never changed by building.
+
+Source, changes and issues: https://github.com/@REPO@
+
+
+Updates and recovery
+--------------------
+"Check for updates" in the app asks GitHub for a newer release (it sends
+nothing about you or your Mac). If there is one, it downloads the disk
+image, copies the new app beside this one and swaps it in, then starts
+again and builds the game for the new version. If anything fails on the
+way, the old version is left as it was. The app must be somewhere you can
+write to for that (Applications is, for an administrator): run from the
+disk image itself, it can't update. You can also drag a new download's app
+over this one in Applications: it finds your disc and the cache by
+itself. Your saves and settings are never in the app, so nothing of yours
+is touched.
+
+The game is compiled for this Mac's processor; on another Mac, it is built
+again. Compiled files come from the cache when nothing they're made from has
+changed. A failed build leaves the working game as it was; the one before a
+new build is kept as work/<the game>.previous until the new one has run and
+closed normally. "Build again from scratch" compiles everything anew.

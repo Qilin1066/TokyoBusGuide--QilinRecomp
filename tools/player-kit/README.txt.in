@@ -1,0 +1,117 @@
+@TITLE@ QilinRecomp for Windows (64-bit)
+===============================================
+
+@FULL_TITLE@ (@STUDIO@), recompiled to run natively: the game's own
+program translated into C++ and compiled for your PC, drawn with Vulkan.
+One download plays both games. The project is being brought up: the games
+don't run yet (the project's README on GitHub has how far it is).
+
+No game data is included, and no PS2 BIOS. You need your own disc of
+either game: @RELEASE@. Another version of a disc is taken unchecked: if one
+stops, please report it.
+
+
+Your disc
+---------
+You need a disc image (.iso) of your own disc, made with any disc-copying
+program on a computer with a DVD drive (on Windows, for example ImgBurn's
+"Create image file from disc"; on Linux, dd from the drive). The launcher
+reads the disc's SYSTEM.CNF to tell the two games apart and checks the
+program on it (@BOOT@) against the versions above, and says if the image
+isn't one of them. Nothing else is needed: no BIOS, no emulator, no keys.
+Each game remembers its own disc; "Choose your disc" switches between
+them.
+
+
+Playing
+-------
+1. Unzip the download anywhere. Building the game needs about 2 GB free on
+   that drive, and a few minutes the first time.
+2. Open the folder and double-click "Play @TITLE@.exe".
+3. Click "Choose your disc" and pick your disc image (.iso), or drag it
+   onto the window.
+4. Wait for the first build. The game's code is recompiled from your disc and compiled with the compiler in this download, as many files
+   at once as your PC's memory allows (each takes up to about
+   @COMPILE_MEMORY_MB@ MB). Your game files never leave your PC.
+5. Click Play. The window hides while the game runs. "Add a desktop
+   shortcut" puts Play @TITLE@ on your desktop.
+
+After that, Play @TITLE@.exe remembers your disc (even in a new download
+folder), and Play starts the game straight away. After an update it builds
+the game again first, recompiling only what changed. Leave the disc image
+where it is: the game reads its files from it while you play.
+
+The game's output is in work\run.log and work\run-errors.log, and the
+build's in work\build.log. Send them when reporting a problem.
+
+If Windows says "Windows protected your PC": More info, then Run anyway.
+(The download isn't signed.) Or before unpacking, right-click the zip,
+Properties, tick Unblock, OK.
+
+Needs: Windows 10 or 11, 64-bit, a processor with SSSE3 (any from the last
+fifteen years), 4 GB of memory or more, and a graphics driver with Vulkan
+1.3 (any recent NVIDIA, AMD or Intel driver).
+
+
+Controls
+--------
+A controller works as the DualShock 2 (its pressure-sensitive buttons
+fully pressed). On the keyboard:
+
+  Keys            Button          Keys              Button
+  arrows          d-pad           Q, W              L1, R1
+  Z               cross           1, 2              L2, R2
+  X               circle          Return            Start
+  A               square          Backspace         Select
+  S               triangle        C, V              L3, R3
+  I J K L         left stick      keypad 8 4 2 6    right stick
+
+F1 or Esc (a controller: Back and Start together): the settings menu (the
+game pauses), with the controls (set by pressing them), the picture and
+the console's time zone. Alt+Enter or F11: full screen. F3: frame
+times.
+
+Settings (tokyobus.ini) and the memory card are kept, for each game, in
+%LOCALAPPDATA%\qilin\tokyobus1 or
+tokyobus2, with the disc you chose and the build's
+cache of compiled files (build-cache).
+
+
+What's in here
+--------------
+Play @TITLE@.exe  chooses your disc, builds the game (once) and starts it
+kit\qilin.exe       the recompiler: turns your disc's program (@BOOT@)
+                    into C++, and its VU microprograms too
+kit\lib, include    the prebuilt rest of the game: its runtime, the renderer,
+                    sound, the window and controls (SDL3), the menu
+                    (Dear ImGui, with FreeType)
+kit\toolchain       LLVM-MinGW, a C++ compiler for Windows (Clang)
+kit\files.txt       every file this release holds (see below)
+work\               made when building: the game (tokyobus_tbg1 or
+                    tokyobus_tbg2), built from your disc, the recompiled code, the build's files and the logs
+LICENSES\           the licences of everything included
+
+Portions of this software are copyright (C) 2024 The FreeType Project
+(https://freetype.org). All rights reserved.
+
+Source, changes and issues: https://github.com/@REPO@
+
+
+Updates and recovery
+--------------------
+"Check for updates" in Play @TITLE@.exe asks GitHub for a newer release
+(it sends nothing about you or your PC). If there is one, it downloads it,
+unpacks it beside this folder and swaps in the new kit and launcher, then
+starts again and builds the game for the new version. If anything fails on
+the way, the old version is left as it was. You can also unzip a new
+download anywhere, even over this folder: it finds your disc and the
+cache by itself, and at its first start it removes files the new kit no
+longer has (anything in kit\ or LICENSES\ that kit\files.txt doesn't name).
+Your saves and settings are never in this folder, so nothing of yours is
+touched.
+
+The game is compiled for this PC's processor; moved to another PC, it is
+built again. Compiled files come from the cache when nothing they're made
+from has changed. A failed build leaves the working game as it was; the one
+before a new build is kept as work\<the game>.previous until the new one has run
+and closed normally. "Build again from scratch" compiles everything anew.

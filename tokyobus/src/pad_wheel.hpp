@@ -1,0 +1,100 @@
+// A steering wheel, as the games can use one (docs/wheels.md):
+// - tbg2 knows Logitech's USB wheels through LGDEV.IRX (iop_lgdev.hpp): the wheel is presented there as a Driving
+//   Force (device type 0x12) with its steering, two pedals, buttons, D-pad and force feedback.
+// - tbg1 has no wheel driver: a wheel stands in for the DualShock 2 (apply_wheel_to_pad: steering on the left
+//   stick, the pedals on two pressure-sensitive buttons). Also tbg2's option when its LGDEV is not wanted.
+//
+// WheelState is what the machine gives the IOP side each frame (beside PadState), made by the host's wheel input
+// (pad_wheel_sdl.hpp) from any wheel, pedals and buttons (settings_wheel.hpp). The arithmetic the input and the
+// force feedback use is here, free of SDL, for the tests.
+//
+// Runtime code: no std::format here.
+#pragma once
+
+#include <cstdint>
+
+#include "pad_state.hpp"
+
+namespace tokyobus {
+
+// The wheel as the game reads it.
+struct WheelState {
+    bool connected = false;
+    float steering = 0.0f;     // -1 (the game's full left lock) to 1 (full right)
+    float accelerator = 0.0f;  // 0 (released) to 1 (floored)
+    float brake = 0.0f;
+    // The Driving Force's buttons by the DualShock's names (Ps2Button bits, 1 = pressed); the D-pad bits are its
+    // hat. `extra` bit 0 and bit 1: its two buttons past the DualShock's (tbg2 reads them: gear paddles).
+    uint16_t buttons = 0;
+    uint8_t extra = 0;
+    bool operator==(const WheelState&) const = default;
+};
+
+// What the game's force effects (tbg2's LGDEV, LgDev::force) ask of the wheel's motor now, in the wheel's own
+// strength (1 = all of it), positive turning it to the right:
+// - `constant`: the effects that push (constant, ramp, periodic), added up at this moment;
+// - `spring`: the condition effects (the game's centring spring): coefficient (force at full lock), centre and
+//   saturation, as one spring.
+struct WheelForce {
+    float constant = 0.0f;
+    bool constant_active = false;
+    float spring = 0.0f, spring_centre = 0.0f, spring_saturation = 1.0f;
+    bool spring_active = false;
+    bool operator==(const WheelForce&) const = default;
+};
+
+// How a wheel stands in for the DualShock 2 (tbg1; tbg2 with lgdev off).
+struct WheelPadMapping {
+    // The pedals press these controls with their travel as the pressure (held from a sixteenth of the travel). The
+    // defaults are what tbg2's own wheel code does with its pedals (its first pedal acts as circle, the second as
+    // cross: 0x184b78); tbg1's controls are the same series'.
+    Control accelerator = kCtlCircle;
+    Control brake = kCtlCross;
+    float steering_gain = 1.0f;  // the stick's deflection for the wheel's turn (1: full lock is full stick)
+    bool operator==(const WheelPadMapping&) const = default;
+};
+
+// The DualShock 2 the wheel makes: `pad` (the keyboard's and the controller's) with the wheel's steering on the left
+// stick, its pedals on the mapping's controls and its buttons added.
+PadState apply_wheel_to_pad(const PadState& pad, const WheelState& wheel, const WheelPadMapping& mapping);
+
+// ---- The arithmetic of the input ----
+
+// The game's steering (-1..1) from the wheel's angle in degrees from the centre: `range` degrees of wheel, lock to
+// lock, give the game's full lock (a 900-degree wheel with range 450 reaches full lock at a quarter turn each way);
+// `deadzone` degrees around the centre read as the centre.
+float steering_of_angle(float degrees, float range, float deadzone);
+// The wheel's angle from its axis (-1..1, SDL's reading): the axis spans `rotation` degrees lock to lock (the
+// wheel's own setting: 900 for a G29 as shipped), `centre` the reading at the centre (calibration).
+float angle_of_axis(float axis, float rotation, float centre);
+// A pedal's travel (0..1) from its axis reading: `rest` the reading released, `full` floored (calibration, either
+// way round); `deadzone_low`/`deadzone_high` fractions of the travel cut at each end (a pedal that never quite
+// returns, or never quite reaches the floor).
+float pedal_travel(float axis, float rest, float full, float deadzone_low, float deadzone_high);
+// One axis for both pedals (combined, as some wheels report them): -1..1 with `rest` the middle; the accelerator one
+// way (towards `accelerator_end`), the brake the other.
+void split_combined_pedals(float axis, float rest, float accelerator_end, float& accelerator, float& brake);
+
+// ---- The arithmetic of the force ----
+
+struct ForceSettings {
+    float strength = 1.0f;      // 0..1 of everything
+    float centring = 0.3f;      // 0..1: the player's centring spring
+    float damper = 0.1f;        // 0..1: resistance to turning quickly
+    bool game_forces = true;    // tbg2: the game's own effects
+    bool invert = false;        // a motor that turns the other way
+};
+// What the motor is asked: SDL's spring and damper conditions and a constant force, each -1..1 / 0..1 of its
+// strength. The game's spring takes the player's centring spring's place while it plays.
+struct ForceMix {
+    float constant = 0.0f;
+    float spring = 0.0f, spring_centre = 0.0f, spring_saturation = 1.0f;
+    float damper = 0.0f;
+    bool operator==(const ForceMix&) const = default;
+};
+ForceMix mix_force(const WheelForce& game, const ForceSettings& s);
+// For a wheel whose driver has a constant force and no spring or damper: all of it as one constant force at the
+// wheel's `position` (-1..1) turning at `velocity` (full lock per second).
+float software_force(const ForceMix& m, float position, float velocity);
+
+}  // namespace tokyobus

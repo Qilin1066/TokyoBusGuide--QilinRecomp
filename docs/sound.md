@@ -1,0 +1,180 @@
+# Sound (part H): the SPU2 and the IOP sound modules
+
+Status: bring-up, 2026-12-09. The SPU2 (with libsd's reverb presets), tbg1's sound driver (SSD), tbg2's LIBSND2 (with a native SQ sequencer and HD/BD synth), LIBPCM and LIBSTM, and the host mixer thread are built natively and tested on synthetic data. tbg2's banks could not be read (its image is truncated), so the tbg2 side is unverified against real data: see "Unverified" below.
+
+## Which sound modules each game loads (from the boot ELFs)
+
+| Game | Loads (`cdrom0:\MODULES\...`) | RPC servers |
+|---|---|---|
+| tbg1 | `IOPRP213.IMG`, SIO2MAN, PADMAN, MCMAN, MCSERV, MCXMAN, MCXSERV, **LIBSD**, **SSD** | SSD `0x00022348` |
+| tbg2 | **LIBSD, MODMIDI, MODMSIN, MODSEIN, MODSESQ, MODHSYN, SDHD, LIBSTM, LIBPCM, LIBSND2** (+ pad, mc, lgdev, usb) | LIBSND2 `0x00090004`, LIBSTM `0x00020005`, LIBPCM `0x00030002` |
+
+Neither game loads SDRDRV (no `sceSdRemote`), CDVDSTM or LIBSND, though the files are on the disc. tbg1 also has MOD*.IRX files on its disc but never loads them. SDHD and the MOD* modules only export functions: none of them registers an RPC server. They matter only as the code LIBSND2 calls.
+
+## The SPU2 (`tokyobus/src/spu2.*`)
+
+- It has 2 cores with 24 voices each and 2 MiB of sound memory, and outputs 48 kHz stereo s16.
+- The native modules drive it with **libsd's vocabulary and id encoding**:
+  - voice parameter `(p<<8)|(voice<<1)|core`;
+  - core parameter `(p<<8)|0x80|core`;
+  - switch `(s<<8)|core`;
+  - address ids;
+  - `sceSdSetCoreAttr` `(attr<<1)|core`.
+  
+  The ids were checked against SSD's calls; for example, `0x1500` is KON, `0x2040` is SSA, `0x0f80` is the core's data-input volume and `0x0801` is MMIX.
+- **ADPCM:** each 16-byte block holds 28 samples. Filters are (0,0), (60,0), (115,−52), (98,−55) and (122,−60), with the result `>>6` and rounded. Shift values above 12 are treated as 9. Flags: bit 0 = end (sets ENDX), bit 1 = repeat (jump to LSA, otherwise the voice stops), bit 2 = loop start (sets LSA unless LSAX was written since key-on).
+- **Pitch:** a 12-bit-fraction counter, capped at `0x3fff`, with PMON modulation by the previous voice.
+- **Interpolation:** 4-point, through a 512-entry table: `out = (g[255-p]*s[-3] + g[511-p]*s[-2] + g[256+p]*s[-1] + g[p]*s[0]) >> 15`, p = the pitch counter's 12-bit fraction >> 4. The table is **computed, not copied**: a Gaussian with σ = 0.5 sample, normalised so each phase's four weights sum to `0x7fff`. It follows the hardware's tap layout and shape (a Gaussian low-pass that dulls the top octave a little, as the console does), but is not bit-exact with the console's ROM table: kept on purpose (no table copied from anywhere), and the difference is far below hearing (open only for bit-exact comparison).
+- **ADSR:** rates `shift = r>>2` and `step = 7−(r&3)` (increase) or `−8+(r&3)` (decrease), scaled `<<(11−shift)` or slowed down by `1<<(shift−11)` cycles. Exponential increase above `0x6000` is 4× slower; exponential decrease scales the step by the level. Decay runs at rate `DR*4` down to `(SL+1)<<11`, then sustain, then release at `RR*4`. Volume sweeps use the same stepper.
+- **Noise:** the public LFSR description, clocked by the core-0 `NOISE_CLK` attribute.
+- **Mixing:** voices go into dry and wet buses (VMIX*). The core's data input (AutoDMA PCM, scaled by BVOL) and external input (AVOL) are added, gated by MMIX. MMIX bits: 11/10 = data input dry, 9/8 = data input wet, 7/6 = external dry, 5/4 = external wet, 3/2 = voices dry, 1/0 = voices wet; odd bits are left. Reverb is added, then MVOL. **Core 0's output is core 1's external input**, and core 1 drives the DAC.
+- **Reverb:** the public PS1/PS2 algorithm (same-side and diff reflections, 4 combs, 2 all-passes), run at 24 kHz over ESA..EEA.
+  - **Presets** (`sceSdSetEffectAttr` modes 0-9: off, room, studio A/B/C, hall, space, echo, delay, pipe) are libsd's *data*, so they are not in the source: `SoundSystem::set_effect` reads them at run time from the disc's own `\MODULES\LIBSD.IRX` the first time a mode other than 0 is asked for (`find_effect_presets` finds the table by its structure: ten u32 work-area sizes in 8-byte units, then ten 0x44-byte records {u32 flags, 32 registers}, records 1-9 ending in vLIN = vRIN = 0x8000). Found in both games' LIBSD.IRX (tbg1 libsd 1.4 at file offset 0x3fe0, tbg2 libsd 3.3 at 0x4e90); a disc without it stops loudly.
+  - What `set_effect_attr` does is libsd 3.3's `sceSdSetEffectAttr` (read from tbg2's LIBSD.IRX, 0xcb0..0xf60): the mode is `mode & 0xff` (past 9: fatal); the work area becomes `ESA = EEA - (size*8 - 1)` (EEA as set with `sceSdSetAddr`, a 128 KiB boundary's last byte); offsets go into the registers ×4 (libsd's 8-byte units as 16-bit words); for ECHO (7) and DELAY (8), with d = delay + 1 (delay 0-127): `mLSAME = (d<<6) - dAPF1`, `mRSAME = (d<<5) - dAPF2`, `dLSAME = dRSAME + (d<<5)`, `mLCOMB1 = mRCOMB1 + (d<<5)`, `mLAPF1 = mLAPF2 + (d<<5)`, `mRAPF1 = mRAPF2 + (d<<5)`, `vWALL = feedback × 258`; mode bit `0x100` clears the work area; depth L/R go to EVOL. The effect is heard only with the core's EFFECT_ENABLE attribute set and voices sent by VMIXEL/VMIXER (both register paths implemented).
+  - tbg1 sets only mode 0. tbg2's LIBSND2 starts each core with hall (`0x105`, depth 0xfff, area cleared), then its own "mode 0" (depth 0), and the game's effect command (op 13) chooses the mode later.
+- **IRQ:** a callback fires when a voice fetches the block at IRQA.
+- **Assumed `sceSdInit` state:** the games rely on it but never set it, and it is not verified on hardware:
+  - VMIXL/VMIXR on for all voices;
+  - AVOL `0x7fff`;
+  - ADSR1 `0x000f` and ADSR2 `0x1fc0` (hold at full);
+  - MMIX `0x0fff`.
+
+## tbg1: SSD.IRX (`tokyobus/src/sound_ssd.*`)
+
+This is a game-specific driver, "SSD" (`ssd.c`, `vag.c`, `bstream.c`, `vstream.c`, `file.c`, `core.c`, `mem.c`), built on Mar 26 2001. It runs one RPC server, `0x22348`; the command is the RPC function number, the arguments are in the send buffer, and results come back in word 0 of the receive buffer. EE wrappers are at `0x13d4d0..0x13dec0` (send buffer `0x3a2340` or `0x3a2360`, receive buffer `0x3a2350`).
+
+At start-up the module does the following:
+- calls sceSdInit;
+- sets every voice to VOL `0x3fff`, PITCH `0x1000`, SSA `0x5010` (a silent looping block);
+- keys every voice off and sets PMON to 0;
+- turns effects off with EEA `0x1fffff`/`0x1dffff`;
+- sets MVOL `0x3fff` and core 1 MMIX `0xfffc`;
+- sets the sound-memory heap to `0x5050` + `0x1bfffe`;
+- starts a 4167 µs hard timer (240 Hz) for fades and voice streams.
+
+| fn | Used | Send buffer | Action |
+|---|---|---|---|
+| `0x1` | yes | h0 mode | 1 = stereo (default), 0 = mono: voice volumes become max(L,R) and the BGM channels are averaged |
+| `0x10` / `0x20` | 0x20 | w0 = core \| mask<<1 | KON / KOFF |
+| `0x30` | yes | h0 = core\|voice<<1, h2 = pitch | set the voice's pitch |
+| `0x40`, `0x50` | no | | pitch scaled or adjusted (fatal) |
+| `0x60` | yes | h0 core, h1 voice, h2 L, h3 R | set voice volume (mono rule applies) |
+| `0x70` | no | h0 core, h1 voice | returns the voice's ENDX bit |
+| `0x80` | yes | w0 = core\|voice<<1, w1 = ticks, w2 = L \| R<<16 | linear volume fade over w1 + 1 ticks of 240 Hz, starting from the current VOLX; at most 48 fades |
+| `0x300` | yes | w0 = −1 (by name) or LBA, w1 = size, name at +8 | load a .VAC bank into sound memory; returns the handle |
+| `0x700` | **203 call sites** | w0 = core<<16 \| voice<<1, w1 = bank, w2 = entry | play bank entry: PITCH, SSA, KON |
+| `0x1000` / `0x10000` | yes | | block-stream / voice-stream system init |
+| `0x2000` | yes | w0 core, w1 autoplay, w2 = −1 (name) or LBA, w3 size, name at +0x10 | open BGM (state 3 = playing); returns the handle |
+| `0x3000`/`0x4000`/`0x5000`/`0x7000`/`0x8000`/`0x9000` | 4000, 5000, 8000 | w0 handle (+ args) | play / close / stop / loop flag / volume L,R (BVOL) / status |
+| `0x20000` | yes | h0 core, h1 voice, h2 autoplay, w2 = −1 or LBA, w3 size, name at +0x10 | open a VAG voice stream (states: 1 ready, 2 loading with autoplay, 4 starting, 5 playing, 0 stopped, −1 error) |
+| `0x30000`…`0x90000` | 40000, 50000, 70000, 80000, 90000 | w0 handle (+ args) | play / close / stop / seek (not done) / loop / volume / status |
+| | | | status of handle 0 (tbg1 asks it with no stream open, 0x12dc20): 0. SSD reads the word at handle + 4 unchecked (SSD.IRX 0x45e0), IOP kernel memory for 0; the game only tests for 2 and 5. Any other unknown handle stops the game. |
+| `0x200`, `0x400`–`0x600`, `0x800`–`0xc00`, `0x6000`, `0x60000`, `0x7000000`, `0x8000000` | no | | other loaders, voice helpers, memory queries: these stop the game loudly with "not implemented" |
+
+### Data formats
+
+- **`.VAC`** (e.g. `SOUND/SYSTEMSE.VAC`: 63 entries):
+  - Header: `"VACp"`, then u32 header length (counted from +0x10), u32 data bytes, u32 count.
+  - Then count × 0x50-byte records, each a VAGp header (big-endian size at +0x0c, big-endian rate at +0x10, name at +0x20) followed by a u32 data offset at +0x40.
+  - Data starts at `0x10 + header length` (SSD seeks forward from +0x10 after reading 16 bytes).
+  - Pitch = `rate·4096/48000`; SE banks are at 22050 Hz.
+  - The words at +0x44..+0x4c (`00405766`, `00410700`, `00008000`) are not used by SSD.
+- **`.VAG`:** a standard 0x30-byte `VAGp` header, then ADPCM. Jingles and guide voices are at 44100 Hz.
+  - Checked by decoding with an independent Python decoder in the scratchpad: `JIN01` is 4.34 s, peak 26694, no clipping, RMS 3200, spectral centroid 3.1 kHz; `GUID/01` is 21.0 s, peak 30853, no clipping.
+- **`SOUND/BGM/*.INF`:** headerless 16-bit little-endian PCM at **48 kHz, stereo, in 512-byte blocks: 256 left samples then 256 right**. This is the SPU2 AutoDMA layout, and SSD averages the blocks pairwise in mono mode.
+  - SSD reads 128 KiB halves into a 256 KiB IOP buffer and loops the file by default.
+  - Checked in BGM03: the channels correlate at 0.82 and the peak is 29688. Read as LRLR samples instead, the data is much rougher.
+  - BGM03 (20 MB) lasts 105 s.
+
+### Native design
+
+- VAC banks are uploaded through the same first-fit sound-memory heap.
+- BGM is read ahead by a worker thread (1 s) and fed into the core's data input FIFO, scaled by BVOL.
+- A voice stream reads the whole VAG on the worker, then copies it into a 2 × 8 KiB ring in sound memory with its loop flags rewritten. The voice loops over the ring, and the 240 Hz tick refills the half the voice has left. The structure matches SSD's vstream; SSD's exact buffer sizes are not reproduced.
+
+## tbg2: LIBSND2 / LIBSTM / LIBPCM
+
+Analysed from the modules' code (all -O0 builds) and the EE's calls; built natively in `sound_snd2.*`, `synth_hd.*`, `synth_sq.*`, `sound_pcm.*`, `sound_stm.*`. The protocol facts first, then the native design, then what is unverified.
+
+**LIBSND2 (`0x90004`)**
+- There is one RPC call, `0x9010` init, with a 0x100-byte struct:
+  - per-core reserved-voice masks;
+  - the EE address of a 0x140-byte status block;
+  - heap and effect parameters.
+- Init returns the IOP address of a 0x400-byte command buffer. The EE then sends packed command words by SIF DMA: word 0 = serial, word count at +0x3ec. It sends only after the status serial (+0x104) matches.
+- A 240 Hz thread runs the commands and DMAs the status back:
+  - +0: 48 × {s16 handle, s8 state};
+  - +0xc0: 16 port faders;
+  - +0x100: load state;
+  - +0x104: serial;
+  - +0x108: load result.
+- Opcodes (bits 31..28):
+
+  | Op | Action |
+  |---|---|
+  | 2 | load bank from CD by LSN (into slot) |
+  | 4 | unload |
+  | 5 | attach bank to port |
+  | 6 | play SE (port, SE number, volume, pan; EE-chosen 10-bit handle) |
+  | 7 | stop handle with fade |
+  | 8 | handle volume |
+  | 10 | pitch |
+  | 13 | effect mode, depth, delay, feedback per core |
+  | 15 | stop group / port fade / output mode |
+
+- Bank files are chunked: `SAF ` (SE table: type 0 SQ sequence via MODSESQ/MODHSYN, 4 HD/BD SE via SDHD, 5 PCM stream via LIBPCM), `HD  `, `BD  `, `SQ  `, `STRM`, `END `. **BGM and announcements are bank entries**, so a native LIBSND2 needs the SQ sequencer and the HD/BD synth (MODHSYN).
+
+**LIBSTM (`0x20005`, `fn & ~0xf`)**
+- 0x10 status area, 0x20 alloc, 0x30 close, 0x40/0x50 open by name/LSN, 0x60 seek, 0x70 queued read to EE memory, 0x80 position, 0xa0 abort, 0xd0 scatter read, 0xe0 parameter, 0xf0 flag, 0x100 seek+read.
+- The game also seems to use it as an IOP heap allocator. That is inferred, not confirmed.
+
+**LIBPCM (`0x30002`)**
+- 0x10 init (core, first voice, SPU address, counts), 0x20/0x30 open by name/LSN, 0x50 play with fade, 0x60 fade+pause, 0x70 stop, 0x90 close, 0xa0 volume, 0xb0 pan, 0xc0 L/R volume, 0xd0 output mode.
+- It writes a 64-byte status per stream to EE `0x1E51E00` + slot·0x40.
+- `PCM ` streams have a 0x800-byte header (rate +0xc, channels +0x10, loop +0x14, blocks +0x18, last-block bytes +0x1c, loop start +0x20, loop end +0x28), then ADPCM interleaved 0x800 bytes per channel.
+- Voices use ADSR1 `0x170f` and ADSR2 `0x1fc6`.
+
+**`SOUND.FPD`**
+- Header: `"PACK"`, u16 count, u16 0x800, u32 header sectors. Then entries of {u32 sector offset, u32 bytes} from +0x10.
+- An entry's LSN = FPD LSN + header sectors + offset. The game uses indices up to at least 0x19f.
+- **The tbg2 disc image at hand is truncated** (1,012,224 of 2,137,376 sectors present; SOUND.FPD starts at LBA 1,837,298), so the archive's contents could not be examined.
+
+### LIBSND2 details read from the module (beyond the table above)
+
+- Command words are walked by a handler table at module `0xcf50`; each handler consumes its words. Fields:
+  op 2 `slot = w>>23 & 31, toggle = w>>22 & 1, LSN = w & 0x3fffff`, w1 the IOP temp buffer, w2 0; op 5 `port = w>>24 & 15, slot = w>>19 & 31, group base = w>>11 & 0xff, detach = w>>10 & 1`; op 6 `port = w>>24 & 15, SE = w>>15 & 0x1ff, vol = w>>8 & 0x7f, pan = w & 0xff`, handle = w1>>21 & 0x3ff; op 7 `handle = w>>14 & 0x3ff, fade = (w & 0x1ff)*4` ticks; op 8 `handle = w>>16 & 0x3ff, fade = (w>>7 & 0x1ff)*4, vol = w & 0x7f`; op 9 `handle = w>>18 & 0x3ff, fade = w>>8 & 0x1ff, pan = w & 0xff`; op 10 `handle = w>>14 & 0x3ff, value = w & 0x3fff (signed), bit 27 = cents`; op 13 `mode = w>>24 & 15, core = w>>9 & 1, delay = w>>17 & 0x3f, feedback = w>>10 & 0x3f`, w1 = depthL<<16 | depthR; op 15 `sub = w>>23 & 31`: 0 stop group `w & 0xff` (0xff all), 1 port `w>>16 & 15` fade `(w>>7 & 0x1ff)*4` vol `w & 0x7f`, 2 output mode `w & 15`.
+- SE start (module `0x9580`): the SAF entry is 12 bytes at `SAF data + 0x10 + SE*12`; byte 0 type (0, 4, 5; others are not played), byte 1 program/sequence/stream, byte 2 note, byte 4 volume (×command volume/127 is SDHD's velocity for type 4), byte 5 group (+ the port's group base).
+- Bank loading (module `0x5c08..0x6800`): a 16-byte header {tag, u32 bytes, 2 words} then exactly that many bytes, until `END `; SAF/HD/SQ are kept in IOP memory, BD goes to sound memory (64-byte aligned, through the temp buffer), STRM's 64-byte entries from +0x10 have word 0 relocated by the chunk's address. Errors: -0x1e9 read, -0x1ea no memory.
+- The effect at init (module `0x2954`): EEA per core, `sceSdSetEffectAttr(core, {mode 0x105, depth 0xfff/0xfff})`, MVOL 0x3fff, then the driver's own effect state to mode 0 (a 100-tick depth fade machine at `0x38f8`; natively the change is immediate).
+
+### Native design (tbg2)
+
+- **LIBSND2** (`Snd2Server`): init takes the voices of the two masks as its own, sets VMIXEL/VMIXER to `~mask` as the module does, the effect start above, the sound-memory heap (`base = +0x18, size = +0x10 + +0x14 - +0x18` if `+0x1c > 0`, else `+0x10`, `+0x14`) and allocates the 0x400-byte command buffer on the IOP heap (its address is the answer). A 240 Hz timer (200 samples of the mixer's time) takes the buffer when +0x3ec is non-zero (copies it, clears the count, sets the status serial), runs the commands, port fades, instance fades, the sequencers, frees voices that have ended, ends instances with nothing left sounding, and writes the status block to the EE when it changed. Bank loads run on the stream worker; the status's load word is busy until the bank is in. Voices: a free one of the module's, else the oldest (stolen).
+- **HD/BD synth** (`HdBank`, `synth_hd.hpp`): parses the Vers/Head/Vagi/Smpl/Sset/Prog chunks; a note-on starts one voice per (split covering the note) × (sample of its set covering the velocity): `PITCH = rate·4096/48000 · 2^(cents/1200)` with cents = (note + transposes − base note)·100 + detunes, volume `0x3fff · prog·split·sample·volume/127⁴ · (velocity/127)²`, pan linear around 64, ADSR1/2 from the sample, start address `BD + VAG offset` (the VAG's own loop flags loop it).
+- **SQ player** (`SqPlayer`, `synth_sq.hpp`): Vers/…/Midi chunks, one MIDI track per sequence with running status; note on/off, program, controllers 7/10/11/120/123, pitch bend (±2 semitones), tempo meta, end meta; NRPN 99 = 20/30 loop start/end. Advanced by 1/240 s per tick; notes go to the HD synth of the same bank.
+- **LIBPCM** (`PcmServer`): 60 Hz timer; per stream a voice per channel (from init's first voice, two per stream) looping over a 4 × 0x800-byte ring at init's SPU address + (slot·2 + channel)·0x2000, refilled from blocks the worker reads ahead (32), the loop flags rewritten (ring start = loop start, ring end = end + repeat, data end = end); the stream's loop (loop flag, loop start/end blocks) is followed when reading; pause = pitch 0; volume/pan/L-R/fade ramps in ticks; 64-byte status per stream to EE.
+- **LIBSTM** (`StmServer`): synchronous disc reads straight into EE memory (no IOP ring, nothing pending); handles `(sequence << 4) | slot` over 16 slots; the per-handle status area's word 0 = handle (verified from EE `0x1bc0b0`); fn 0x20/0x30 serve the game's use as an IOP heap.
+
+### Unverified (tbg2; SOUND.FPD unreadable on the truncated image)
+
+- The HD/BD and SQ layouts beyond chunk magic, sizes and table offsets: field offsets inside sample / sample set / program / split records, pan encoding (0-127, 64 centre), detune in cents, the VAG attribute's loop bit, SQ block layout `{u32 data offset, u16 division}`, and the NRPN loop markers.
+- SAF entry bytes 3 and 6-11; type 5's STRM entry form (taken as an offset to a `PCM ` image inside the STRM chunk, ending at the next entry's offset); type 0's sequence index = byte 1; sequence channels use the bank's HD programs.
+- op 10 mode 0's unit (taken as 1/4096ths of the pitch: 0x400 = ×1.25); op 13's mode being 1-based (field − 1 = libsd mode; 0 changes depth only) and its 6-bit delay/feedback passed to libsd unscaled; op 15/2 values (0 stereo, 1 mono); op 9's fade (pan is set at once; the game never sends op 9); init's +0x20/+0x24 as the cores' EEA.
+- LIBPCM: the handle's form, the volume law, fades counted in 60 Hz ticks, the descriptor table (allocated, left zero), the last block's byte count taken per channel, `open by name`'s first word (LIBSTM handle) ignored. fn 0x40 (open from EE-fed memory) is fatal.
+- LIBSTM: what a read's two EE flag words receive (here the request's sequence number) and answer words 1-2 (bytes asked, bytes missing); open's first word (a handle to reuse if valid, else a new slot).
+
+## Interfaces and what is open
+
+- `SoundSystem` (`sound_system.hpp`): owns the SPU2, the lock, the module timers, the stream worker and the RPC servers; `SoundRpcServer {id, name, call(fn, send, receive)}`; `SoundDisc` (find by path, read by LBA); `SoundIop` (EE write = SIF DMA to the EE, IOP memory read/write, IOP heap alloc/free); `render(lr, frames)` is the mixer's source.
+- **On part G's IOP** (`sound_iop.*`, `SoundModules`): `install()` registers LIBSD, MODHSYN, MODMIDI, MODMSIN, MODSEIN, MODSESQ, SDHD (libraries, no service), SSD, LIBSTM, LIBPCM, LIBSND2 with `Iop::register_module` (iopmod names as in the IRX files); a module's start creates its server and adds it with `Iop::add_server` (the handler calls `SoundSystem::call` with `RpcCall::send/recv`). `SoundIop` is implemented over `Iop::ee_ptr/iop_ptr/heap_alloc/heap_free`; `SoundDisc` opens its own `iop::Disc` on `Config::disc` (so the stream worker never shares the EE's file). Built as `tokyobus_sound_iop` only once part G's CMake target `tokyobus_iop` exists (33-sound.cmake checks `if(TARGET tokyobus_iop)`); compiled warning-free with MSVC-equivalent and zig clang already.
+  - **For part G/I:** (1) the 240/60 Hz timers run on the mixer thread and write status blocks into EE memory and read LIBSND2's command buffer from IOP memory while the EE runs, as the console's DMA does. That is a data race in C++ terms on plain bytes; the protocol (serials, the count word written last by the EE's DMA) keeps it harmless on x86 and ARM in practice. If G prefers, give `Iop` a thread-safe "deliver this EE write at the next poll" queue and a hook called when `sif_set_dma` writes a watched IOP range; `SoundIop` is the one place to change. (2) The machine (I) creates `SoundModules` after `Iop`, calls `install()` before the game runs, and starts `SoundOutput` on `system().render`. (3) An IOP reboot (`add_reset_hook`) does not reset the sound servers yet (neither game reboots after loading them).
+- **The mixer** (`sound_output.*`, `SoundOutput`): a thread at the host's mixer priority taking 256-frame blocks at 48 kHz paced by `qilin::host::AudioPacer` against the card's queue (target: half the card's request + one block, about 10 ms with a 512-frame card), primed with silence at the start and after a pause or stall; `output_settings(Settings)` gives volume, stereo (mono = average after the game's mix) and mute in background (`set_focused` from the window); the device by name through `make_host_sink(settings.sound_device)` (`sound_output_host.cpp`, library `tokyobus_sound_host`, QILIN_HOST only). Pause: `hold_while_paused(HoldPoint::sound)` before each block after `fade_out()`; end a pause before destroying the output. **5.1:** host's AudioOut opens a stereo stream; a 5.1 device gets stereo as the system maps it. The PS2 mixes stereo only (no Pro Logic matrix is decoded here), and there is no surround setting in `Settings`: a real 5.1 upmix would need part A to add a setting and AudioOut a channel count.
+- **Not done yet:** whether the Gaussian table matches the hardware bit for bit; SSD's vstream seek (0x60000); the LIBSND2 effect's 100-tick fade between modes; verifying the whole tbg2 side on a complete image.
+- **Tested** (`tokyobus/tests/sound_test.cpp`, `tokyobus_sound_test`, no game data):
+  - ADPCM against an independent reference over 2000 random blocks; Gaussian table sums; envelope timing; voice loop flags, ENDX, key-off; data-input PCM;
+  - SSD on a fake disc: VAC load, entry play and end, fade, BGM autoplay L/R, stop and close;
+  - reverb: the preset finder on a made-up table (and rejecting junk), ESA from the size, the echo delay/feedback formulas, a reverb tail from a voice;
+  - a hand-built HD (pitch an octave up = 0x2000, full volume centred, pan, missing program) and SQ (tempo, program, note on at 0, off after a quarter at 120 bpm, end);
+  - LIBSND2 end to end on a fake disc and fake IOP: init, command buffer by "DMA", bank load by LSN (busy, then done, serial), attach, HD note SE (status handle and state, voice and pitch), stop, a sequence SE that plays then ends, the effect command;
+  - LIBPCM: init, open by LSN, autoplay, status in EE memory (handle, state 4, total), the end of a 3-block stream, close; LIBSTM: open by name (status word), read to EE with flag, seek, short read at the end, alloc, close;
+  - the mixer on a null device: pace (blocks per 400 ms), mono downmix, volume, mute in background, pause holds (and fades) and resumes.

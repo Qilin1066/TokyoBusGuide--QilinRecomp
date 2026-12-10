@@ -1,0 +1,755 @@
+// The settings file and the controller from its bindings (settings.hpp). Runtime code: no std::format.
+#include "settings.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <fstream>
+#include <sstream>
+#include <set>
+#include <system_error>
+
+#include "qilin/host/pad.hpp"
+#include "qilin/path.hpp"
+#include "qilin/rt/file.hpp"
+#include "qilin/rt/report.hpp"
+
+namespace tokyobus {
+namespace host = qilin::host;
+
+namespace {
+
+constexpr const char* kControlNames[kControlCount] = {
+    "cross", "circle", "square", "triangle", "l1", "r1", "l2", "r2", "l3", "r3", "start", "select",
+    "up", "down", "left", "right",
+    "left_stick_up", "left_stick_down", "left_stick_left", "left_stick_right",
+    "right_stick_up", "right_stick_down", "right_stick_left", "right_stick_right"};
+constexpr const char* kControlLabels[kControlCount] = {
+    "Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "L3 (left stick, pressed)", "R3 (right stick, pressed)",
+    "START", "SELECT", "D-pad up", "D-pad down", "D-pad left", "D-pad right",
+    "Left stick up", "Left stick down", "Left stick left", "Left stick right",
+    "Right stick up", "Right stick down", "Right stick left", "Right stick right"};
+
+// Each control's button as the DualShock 2 reports it (PadState): its bit, and its place among the pressures (or -1).
+struct Ds2Button {
+    uint16_t bit;
+    int pressure;
+};
+constexpr Ds2Button kDs2[kButtonCount] = {
+    {kPs2Cross, kPressCross}, {kPs2Circle, kPressCircle}, {kPs2Square, kPressSquare}, {kPs2Triangle, kPressTriangle},
+    {kPs2L1, kPressL1}, {kPs2R1, kPressR1}, {kPs2L2, kPressL2}, {kPs2R2, kPressR2},
+    {kPs2L3, -1}, {kPs2R3, -1}, {kPs2Start, -1}, {kPs2Select, -1},
+    {kPs2Up, kPressUp}, {kPs2Down, kPressDown}, {kPs2Left, kPressLeft}, {kPs2Right, kPressRight},
+};
+
+struct PadName {
+    const char* name;   // in the file
+    const char* label;  // in the menu
+    uint32_t bit;
+};
+constexpr PadName kPadNames[] = {
+    {"Up", "Pad Up", host::kPadUp},       {"Down", "Pad Down", host::kPadDown},  {"Left", "Pad Left", host::kPadLeft},
+    {"Right", "Pad Right", host::kPadRight}, {"A", "Pad A", host::kPadA},           {"B", "Pad B", host::kPadB},
+    {"X", "Pad X", host::kPadX},          {"Y", "Pad Y", host::kPadY},           {"Start", "Pad Start", host::kPadStart},
+    {"Back", "Pad Back", host::kPadBack}, {"Guide", "Pad Guide", host::kPadGuide},
+    {"LB", "Pad LB", host::kPadLB},       {"RB", "Pad RB", host::kPadRB},        {"LT", "Pad LT", host::kPadLT},
+    {"RT", "Pad RT", host::kPadRT},       {"L3", "Pad L3", host::kPadL3},        {"R3", "Pad R3", host::kPadR3},
+};
+
+std::string trim(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+    return s.substr(a, b - a);
+}
+std::string lower(std::string s) {
+    for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return s;
+}
+
+bool parse_binding(const std::string& text, Binding& b, std::string& why) {
+    const std::string t = trim(text);
+    if (lower(t) == "mouse") {
+        b = {Binding::kMouse, 0, {}};
+        return true;
+    }
+    const size_t colon = t.find(':');
+    if (colon == std::string::npos) {
+        why = "'" + t + "' isn't an input: write pad:<button>, key:<key> or mouse";
+        return false;
+    }
+    const std::string kind = lower(trim(t.substr(0, colon))), name = trim(t.substr(colon + 1));
+    if (kind == "pad") {
+        for (const PadName& p : kPadNames)
+            if (lower(name) == lower(p.name)) {
+                b = {Binding::kPad, p.bit, {}};
+                return true;
+            }
+        why = "'" + name + "' isn't a pad button (Up Down Left Right A B X Y Start Back Guide LB RB LT RT L3 R3)";
+        return false;
+    }
+    if (kind == "key") {
+        if (name.empty()) {
+            why = "key: needs a key's name";
+            return false;
+        }
+        if (key_reserved(name)) {
+            why = "key:" + name + " is kept for the program (Escape and F1 open the settings menu, F3 the frame times, F9 a capture, F11 is full screen)";
+            return false;
+        }
+        b = {Binding::kKey, 0, name};
+        return true;
+    }
+    why = "'" + kind + "' isn't a kind of input (pad, key, mouse)";
+    return false;
+}
+
+Binding pad(uint32_t bit) { return {Binding::kPad, bit, {}}; }
+Binding key(const char* name) { return {Binding::kKey, 0, name}; }
+
+const char* scaling_name(host::Scaling s) {
+    switch (s) {
+        case host::Scaling::integer: return "integer";
+        case host::Scaling::stretch: return "stretch";
+        case host::Scaling::fit: break;
+    }
+    return "fit";
+}
+
+}  // namespace
+
+const char* control_name(Control c) { return kControlNames[c]; }
+const char* control_label(Control c) { return kControlLabels[c]; }
+
+const char* pad_button_name(uint32_t bit) {
+    for (const PadName& p : kPadNames)
+        if (p.bit == bit) return p.name;
+    return nullptr;
+}
+
+bool key_reserved(const std::string& name) {
+    const std::string l = lower(trim(name));
+    return l == "escape" || l == "f1" || l == "f3" || l == "f9" || l == "f11";
+}
+
+std::string binding_text(const Binding& b) {
+    switch (b.kind) {
+        case Binding::kMouse: return "mouse";
+        case Binding::kKey: return "key:" + b.key;
+        case Binding::kPad:
+            if (const char* n = pad_button_name(b.pad)) return std::string("pad:") + n;
+    }
+    return "?";
+}
+
+std::string binding_label(const Binding& b) {
+    switch (b.kind) {
+        case Binding::kMouse: return "Mouse";
+        case Binding::kKey: return b.key;
+        case Binding::kPad:
+            for (const PadName& p : kPadNames)
+                if (p.bit == b.pad) return p.label;
+    }
+    return "?";
+}
+
+// The DualShock 2's face buttons where they sit: cross at the bottom, circle on the right, square on the left, triangle
+// at the top, which on an Xbox-style pad are A, B, X and Y; L2 and R2 on the triggers, so that their pull is the
+// buttons' pressure. The keyboard's layout, the sister projects': arrows the D-pad, Z cross, X circle, A square,
+// S triangle, Q L1, W R1, 1 L2, 2 R2, Return START, Backspace SELECT; C and V the sticks pressed, I J K L the left
+// stick, the keypad's 8 4 2 6 the right.
+Settings default_settings() {
+    Settings s;
+    s.controls[kCtlCross] = {pad(host::kPadA), key("Z")};
+    s.controls[kCtlCircle] = {pad(host::kPadB), key("X")};
+    s.controls[kCtlSquare] = {pad(host::kPadX), key("A")};
+    s.controls[kCtlTriangle] = {pad(host::kPadY), key("S")};
+    s.controls[kCtlL1] = {pad(host::kPadLB), key("Q")};
+    s.controls[kCtlR1] = {pad(host::kPadRB), key("W")};
+    s.controls[kCtlL2] = {pad(host::kPadLT), key("1")};
+    s.controls[kCtlR2] = {pad(host::kPadRT), key("2")};
+    s.controls[kCtlL3] = {pad(host::kPadL3), key("C")};
+    s.controls[kCtlR3] = {pad(host::kPadR3), key("V")};
+    s.controls[kCtlStart] = {pad(host::kPadStart), key("Return")};
+    s.controls[kCtlSelect] = {pad(host::kPadBack), key("Backspace")};
+    s.controls[kCtlUp] = {pad(host::kPadUp), key("Up")};
+    s.controls[kCtlDown] = {pad(host::kPadDown), key("Down")};
+    s.controls[kCtlLeft] = {pad(host::kPadLeft), key("Left")};
+    s.controls[kCtlRight] = {pad(host::kPadRight), key("Right")};
+    s.controls[kCtlLeftUp] = {key("I")};
+    s.controls[kCtlLeftDown] = {key("K")};
+    s.controls[kCtlLeftLeft] = {key("J")};
+    s.controls[kCtlLeftRight] = {key("L")};
+    s.controls[kCtlRightUp] = {key("Keypad 8")};
+    s.controls[kCtlRightDown] = {key("Keypad 2")};
+    s.controls[kCtlRightLeft] = {key("Keypad 4")};
+    s.controls[kCtlRightRight] = {key("Keypad 6")};
+    return s;
+}
+
+bool apply_preset(Settings& s, const std::string& name) {
+    if (name == "original" || name == "low-end") {
+        s.render_resolution = 1, s.anisotropy = 1, s.smaa = false, s.fsr = false;
+    } else if (name == "desktop") {
+        s.render_resolution = 3, s.anisotropy = 16, s.smaa = true, s.fsr = false;
+    } else {
+        return false;
+    }
+    s.preset = name;
+    return true;
+}
+
+host::Picture picture_of(const Settings& s) {
+    host::Picture p;
+    p.scaling = s.scaling;
+    p.smooth = s.smooth;
+    p.smaa = s.smaa, p.fsr = s.fsr, p.sharpness = float(s.sharpness) / 100.0f;
+    p.look = s.look;
+    p.scanlines = float(s.scanlines) / 100.0f;
+    p.mask = float(s.mask) / 100.0f;
+    p.vsync = s.vsync;
+    p.low_latency = s.low_latency;
+    p.match_refresh = s.match_refresh;
+    p.variable_refresh = s.variable_refresh;
+    return p;
+}
+
+const char* frame_rate_text(unsigned frame_rate) { return frame_rate == kFrameRateDisplay ? "display" : "original"; }
+
+namespace {
+
+// Every line; a bad one stops it, or with keep_going is said and skipped (the rest still read).
+bool parse_lines(const std::string& text, Settings& out, std::vector<std::string>& errors, bool keep_going) {
+    Settings s = default_settings();
+    std::istringstream in(text);
+    std::string line, section;
+    bool seen[kControlCount] = {};
+    std::set<std::string> scalar_seen;
+    for (int n = 1; std::getline(in, line); ++n) {
+      const auto one = [&]() -> bool {
+        const auto fail = [&](const std::string& why) {
+            errors.push_back("line " + std::to_string(n) + ": " + why);
+            return false;
+        };
+        if (line.find('\0') != std::string::npos) return fail("a setting contains a NUL character");
+        if (n == 1 && line.starts_with("\xEF\xBB\xBF")) line.erase(0, 3);  // (a byte-order mark, as some editors save)
+        // A # starts a comment, except inside a value written in double quotes (a display or a
+        // sound device can be called "Speakers #2"); there, "" is a quote.
+        std::string value;
+        if (const size_t hash = line.find('#'), eq = line.find('='); eq != std::string::npos && (hash == std::string::npos || eq < hash)) {
+            const std::string rest = trim(line.substr(eq + 1));
+            if (!rest.empty() && rest.front() == '"') {
+                size_t at = 1;
+                for (;; ++at) {
+                    if (at >= rest.size()) return fail("a value that opens with a quote needs its closing quote");
+                    if (rest[at] != '"') value += rest[at];
+                    else if (at + 1 < rest.size() && rest[at + 1] == '"') value += '"', ++at;
+                    else break;
+                }
+                const std::string after = trim(rest.substr(at + 1));
+                if (!after.empty() && after.front() != '#') return fail("unexpected text after the closing quote");
+            } else {
+                value = trim(rest.substr(0, rest.find('#')));
+            }
+            line.erase(eq + 1);
+        } else if (hash != std::string::npos) {
+            line.erase(hash);
+        }
+        line = trim(line);
+        if (line.empty()) return true;
+        if (line.front() == '[') {
+            if (line.back() != ']') return fail("a section is written [name]");
+            section = lower(trim(line.substr(1, line.size() - 2)));
+            if (section != "display" && section != "performance" && section != "sound" && section != "controls" && section != "console" && section != "wheel")
+                return fail("there's no section [" + section + "] (display, performance, controls, sound, console, wheel)");
+            return true;
+        }
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) return fail("expected name = value");
+        const std::string name = lower(trim(line.substr(0, eq)));
+        if (!section.empty() && section != "controls" && section != "?" && !scalar_seen.insert(section + "." + name).second)
+            return fail("'" + name + "' is set twice");
+        if (section.empty()) return fail("'" + name + "' comes before any [section]");
+        if (section == "?") return true;  // under a section that isn't one (said once, at its line)
+        const std::string v = lower(value);
+        const auto boolean = [&](bool& to) {
+            if (v == "true") to = true;
+            else if (v == "false") to = false;
+            else return fail(name + " is true or false");
+            return true;
+        };
+        const auto number = [&](unsigned& to, unsigned lo, unsigned hi) {
+            unsigned x = 0;
+            bool ok = !v.empty() && v.size() <= 4;
+            for (char ch : v) ok = ok && std::isdigit(static_cast<unsigned char>(ch)), x = x * 10 + unsigned(ch - '0');
+            if (!ok || x < lo || x > hi) return fail(name + " is a whole number from " + std::to_string(lo) + " to " + std::to_string(hi));
+            to = x;
+            return true;
+        };
+        if (section == "display") {
+            if (name == "preset") {
+                if (!apply_preset(s, v)) return fail("the presets are original, low-end and desktop");
+            } else if (name == "fullscreen") {
+                if (!boolean(s.fullscreen)) return false;
+            } else if (name == "monitor") {
+                s.monitor = value;
+            } else if (name == "scaling") {
+                if (v == "integer") s.scaling = host::Scaling::integer;
+                else if (v == "fit") s.scaling = host::Scaling::fit;
+                else if (v == "stretch") s.scaling = host::Scaling::stretch;
+                else return fail("scaling is integer, fit or stretch");
+            } else if (name == "smooth") {
+                if (!boolean(s.smooth)) return false;
+            } else if (name == "look") {
+                if (v == "plain") s.look = host::Look::plain;
+                else if (v == "crt") s.look = host::Look::crt;
+                else return fail("look is plain or crt");
+            } else if (name == "scanlines") {
+                if (!number(s.scanlines, 0, 100)) return false;
+            } else if (name == "mask") {
+                if (!number(s.mask, 0, 100)) return false;
+            } else if (name == "render_resolution") {
+                if (v == "window") s.render_resolution = 0;
+                else if (!number(s.render_resolution, 1, 4)) return fail("render_resolution is 1, 2, 3, 4 or window");
+            } else if (name == "aspect_ratio") {
+                if (v != "auto" && v != "4:3" && v != "16:9" && v != "16:10" && v != "21:9" && v != "64:27" && v != "32:9")
+                    return fail("aspect_ratio is 4:3, 16:9, 16:10, 21:9 (64:27), 32:9 or auto");
+                s.aspect_ratio = v == "64:27" ? "21:9" : v;
+            } else if (name == "hud") {
+                if (v != "edges" && v != "middle" && v != "stretched") return fail("hud is edges, middle or stretched");
+                s.hud = v;
+            } else if (name == "hud_placement") {
+                if (v != "original" && v != "custom") return fail("hud_placement is original or custom");
+                s.hud_placement = v;
+            } else if (name == "hud_inset_x") {
+                if (!number(s.hud_inset_x, 0, 25)) return false;
+            } else if (name == "hud_inset_y") {
+                if (!number(s.hud_inset_y, 0, 25)) return false;
+            } else if (name == "anisotropy") {
+                unsigned a = 0;  // (not stored until it is known good: a refused 3 mustn't stay)
+                if (!number(a, 1, 16)) return false;
+                if (a & (a - 1)) return fail("anisotropy is 1, 2, 4, 8 or 16");
+                s.anisotropy = a;
+            } else if (name == "texture_packs") {
+                if (!boolean(s.texture_packs)) return false;
+            } else if (name == "dump_textures") {
+                if (!boolean(s.dump_textures)) return false;
+            } else if (name == "smaa") {
+                if (!boolean(s.smaa)) return false;
+            } else if (name == "fsr") {
+                if (!boolean(s.fsr)) return false;
+            } else if (name == "sharpness") {
+                if (!number(s.sharpness, 0, 100)) return false;
+            } else if (name == "gpu") {
+                s.gpu = value;
+            } else {
+                return fail("[display] has no '" + name +
+                            "' (preset fullscreen monitor scaling smooth look scanlines mask render_resolution aspect_ratio hud "
+                            "hud_placement hud_inset_x hud_inset_y anisotropy texture_packs dump_textures smaa fsr sharpness gpu)");
+            }
+            return true;
+        }
+        if (section == "performance") {
+            if (name == "frame_rate") {
+                if (v == "original") s.frame_rate = kFrameRateOriginal;
+                else if (v == "display") s.frame_rate = kFrameRateDisplay;
+                else return fail("frame_rate is original or display");
+            } else if (name == "vsync") {
+                if (!boolean(s.vsync)) return false;
+            } else if (name == "low_latency") {
+                if (!boolean(s.low_latency)) return false;
+            } else if (name == "match_refresh") {
+                if (!boolean(s.match_refresh)) return false;
+            } else if (name == "variable_refresh") {
+                if (!boolean(s.variable_refresh)) return false;
+            } else if (name == "performance_overlay") {
+                if (!boolean(s.performance_overlay)) return false;
+            } else {
+                return fail("[performance] has no '" + name + "' (frame_rate vsync low_latency match_refresh variable_refresh performance_overlay)");
+            }
+            return true;
+        }
+        if (section == "sound") {
+            if (name == "volume") {
+                if (!number(s.volume, 0, 100)) return false;
+            } else if (name == "stereo") {
+                if (!boolean(s.stereo)) return false;
+            } else if (name == "mute_unfocused") {
+                if (!boolean(s.mute_unfocused)) return false;
+            } else if (name == "device") {
+                s.sound_device = value;
+            } else {
+                return fail("[sound] has no '" + name + "' (volume stereo mute_unfocused device)");
+            }
+            return true;
+        }
+        if (section == "wheel") {
+            std::string why;
+            if (!set_wheel_setting(s.wheel, name, v, why)) return fail(why);
+            return true;
+        }
+        if (section == "console") {
+            if (name == "time_zone") {
+                const bool minus = !v.empty() && v.front() == '-';
+                unsigned x = 0;
+                const std::string digits = v.substr(!v.empty() && (v.front() == '-' || v.front() == '+') ? 1 : 0);
+                bool ok = !digits.empty() && digits.size() <= 3;
+                for (char ch : digits) ok = ok && std::isdigit(static_cast<unsigned char>(ch)), x = x * 10 + unsigned(ch - '0');
+                const int minutes = minus ? -int(x) : int(x);
+                if (!ok || minutes < -720 || minutes > 840) return fail("time_zone is minutes from UTC, -720 to 840 (540: Japan)");
+                s.time_zone = minutes;
+            } else {
+                return fail("[console] has no '" + name + "' (time_zone)");
+            }
+            return true;
+        }
+        // [controls]
+        if (name == "stick_deadzone") return number(s.stick_deadzone, 0, 50);
+        if (name == "rumble") return boolean(s.rumble);
+        if (name == "rumble_strength") return number(s.rumble_strength, 0, 100);
+        unsigned c = 0;
+        while (c < kControlCount && name != kControlNames[c]) ++c;
+        if (c == kControlCount)
+            return fail("'" + name + "' isn't one of the DualShock 2's controls (cross circle square triangle l1 r1 l2 r2 l3 r3 "
+                        "start select up down left right, left_stick_up/down/left/right, right_stick_up/down/left/right) "
+                        "or rumble, rumble_strength, stick_deadzone");
+        if (seen[c]) return fail("'" + name + "' is set twice");
+        seen[c] = true;
+        std::vector<Binding> bindings;  // (the control's own are kept if the line doesn't read)
+        std::istringstream items(value);
+        for (std::string item; std::getline(items, item, ',');) {
+            if (trim(item).empty()) continue;
+            Binding b;
+            std::string why;
+            if (!parse_binding(item, b, why)) return fail(why);
+            if (std::find(bindings.begin(), bindings.end(), b) != bindings.end())
+                return fail(binding_text(b) + " is given to '" + name + "' twice");
+            bindings.push_back(b);
+        }
+        s.controls[c] = std::move(bindings);
+        return true;
+      };
+        if (!one()) {
+            if (!keep_going) return false;
+            // (A section that isn't one: what follows it belongs to none, until the next.)
+            if (!line.empty() && line.front() == '[') section = "?";
+        }
+    }
+    out = std::move(s);
+    return errors.empty();
+}
+
+}  // namespace
+
+bool parse_settings(const std::string& text, Settings& out, std::string& error) {
+    std::vector<std::string> errors;
+    Settings s;
+    if (!parse_lines(text, s, errors, false)) {
+        error = errors.empty() ? std::string("unreadable") : errors.front();
+        return false;
+    }
+    error.clear();
+    out = std::move(s);
+    return true;
+}
+
+Settings parse_settings_keeping_going(const std::string& text, std::vector<std::string>& errors) {
+    errors.clear();
+    Settings s;
+    parse_lines(text, s, errors, true);
+    return s;
+}
+
+std::string settings_text(const Settings& s) {
+    const auto b = [](bool v) { return v ? "true" : "false"; };
+    // A value as the file holds it: in quotes where it has a # (else a comment), opens with a
+    // quote, or begins or ends with white space (a tab too), which reading would trim. A line
+    // break can't be kept in a line: a name with one (from a driver) is written with spaces.
+    const auto q = [](std::string v) {
+        std::replace_if(v.begin(), v.end(), [](char ch) { return ch == '\n' || ch == '\r'; }, ' ');
+        const auto space = [](char ch) { return std::isspace(static_cast<unsigned char>(ch)) != 0; };
+        if (v.find('#') == std::string::npos && (v.empty() || (v.front() != '"' && !space(v.front()) && !space(v.back())))) return v;
+        std::string out = "\"";
+        for (char ch : v) out += ch == '"' ? std::string("\"\"") : std::string(1, ch);
+        return out + "\"";
+    };
+    std::string t =
+        "# The Tokyo Bus Guide QilinRecomp settings. The settings menu (F1 or Esc in the game) changes these and\n"
+        "# saves them here; any text editor works too. Delete the file to get the defaults back.\n"
+        "# Each line is name = value; # starts a comment. A value with a # in it is written in double\n"
+        "# quotes (device = \"Speakers #2\"), and a quote inside those twice.\n"
+        "\n"
+        "[display]\n"
+        "# A preset sets the enhancements below it: original (the game's own picture), low-end (the same, for a\n"
+        "# Raspberry Pi 4-class board), desktop (three times the game's resolution, 16x anisotropic filtering, SMAA).\n"
+        "# Keys after it override it.\n"
+        "preset = " + s.preset + "\n"
+        "# Borderless full screen (F11 or Alt+Enter switch it), and on which display (its name; empty: the main one).\n"
+        "fullscreen = " + std::string(b(s.fullscreen)) + "\n"
+        "monitor = " + q(s.monitor) + "\n"
+        "# The picture's size: integer (whole multiples of the game's, the sharpest), fit (the largest that\n"
+        "# keeps its shape) or stretch (the whole window). smooth: filtered; false: nearest pixel.\n"
+        "scaling = " + scaling_name(s.scaling) + "\n"
+        "smooth = " + b(s.smooth) + "\n"
+        "# Its look: plain, or crt (a CRT television: raster lines and phosphor stripes). For crt, how dark the\n"
+        "# gaps between lines are and how strong the stripes, 0 to 100.\n"
+        "look = " + (s.look == host::Look::crt ? "crt" : "plain") + "\n"
+        "scanlines = " + std::to_string(s.scanlines) + "\n"
+        "mask = " + std::to_string(s.mask) + "\n"
+        "# render_resolution: the game drawn 1 to 4 times its own resolution each way (2: 1280 by 896), or window\n"
+        "# (as many times as the window's height holds). From the next start.\n"
+        "render_resolution = " + (s.render_resolution == 0 ? std::string("window") : std::to_string(s.render_resolution)) + "\n"
+        "# aspect_ratio: 4:3 (the game's), 16:9, 16:10, 21:9 (ultrawide, 64:27), 32:9, or auto (the screen's own\n"
+        "# shape, at least 4:3): the streets seen wider, not stretched. From the next start.\n"
+        "aspect_ratio = " + s.aspect_ratio + "\n"
+        "# hud: on a picture wider than 4:3, where the 2D goes: edges (each part of the driving HUD at the nearer\n"
+        "# side; the menus stay in the middle), middle (all of it in the middle 4:3) or stretched (the whole width,\n"
+        "# as the game draws it). hud_placement custom moves the HUD in from the picture's edges by hud_inset_x\n"
+        "# percent of its width, and the parts at the top or bottom by hud_inset_y percent of its height (0 to 25\n"
+        "# each); original leaves it where the game puts it.\n"
+        "hud = " + s.hud + "\n"
+        "hud_placement = " + s.hud_placement + "\n"
+        "hud_inset_x = " + std::to_string(s.hud_inset_x) + "\n"
+        "hud_inset_y = " + std::to_string(s.hud_inset_y) + "\n"
+        "# anisotropy: texture filtering at least 1 (the game's own), 2, 4, 8 or 16: sharper roads at a slant.\n"
+        "anisotropy = " + std::to_string(s.anisotropy) + "\n"
+        "# texture_packs: PNG files named <width>x<height>_<hash>.png in textures/load in the data folder (or in folders in\n"
+        "# it) are drawn in their textures' place, at any size. dump_textures: every texture drawn is saved there, so named,\n"
+        "# to textures/dump, once.\n"
+        "texture_packs = " + b(s.texture_packs) + "\n"
+        "dump_textures = " + b(s.dump_textures) + "\n"
+        "# smaa: SMAA anti-aliasing (smooths jagged edges). fsr: AMD FSR 1 upscaling where the picture is shown\n"
+        "# larger than it's drawn (not at whole multiples), with its sharpening, 0 to 100.\n"
+        "smaa = " + b(s.smaa) + "\n"
+        "fsr = " + b(s.fsr) + "\n"
+        "sharpness = " + std::to_string(s.sharpness) + "\n"
+        "# The graphics device, by name (empty: the best one). From the next start.\n"
+        "gpu = " + q(s.gpu) + "\n"
+        "\n"
+        "[performance]\n"
+        "# frame_rate: original (an NTSC console's 59.94 frames a second) or display (paced by a display near\n"
+        "# 60 Hz instead: no judder there, the game 0.1% faster).\n"
+        "frame_rate = " + frame_rate_text(s.frame_rate) + "\n"
+        "# vsync: true, no tearing; false, the lowest latency. low_latency: with vsync, at most one frame\n"
+        "# waiting for the display.\n"
+        "vsync = " + b(s.vsync) + "\n"
+        "low_latency = " + b(s.low_latency) + "\n"
+        "# Fullscreen on a display whose refresh isn't a multiple of 60 Hz (75, 144, 165 Hz): switch to the\n"
+        "# highest refresh at the same resolution that is (120 Hz on a 144 Hz monitor), so frames are even.\n"
+        "match_refresh = " + b(s.match_refresh) + "\n"
+        "# A G-Sync, FreeSync or VRR display with it on in its driver: no switch and no locking to the refresh.\n"
+        "variable_refresh = " + b(s.variable_refresh) + "\n"
+        "# Frame rate, 1% and 0.1% lows and a graph of recent frame times in a corner (F3 switches it).\n"
+        "performance_overlay = " + b(s.performance_overlay) + "\n"
+        "\n"
+        "[controls]\n"
+        "# rumble: the DualShock 2's motors on the controller, at rumble_strength percent.\n"
+        "rumble = " + b(s.rumble) + "\n"
+        "rumble_strength = " + std::to_string(s.rumble_strength) + "\n"
+        "# The sticks' dead zone: this much of their travel from the centre, 0 to 50, reads as the centre.\n"
+        "stick_deadzone = " + std::to_string(s.stick_deadzone) + "\n"
+        "# The DualShock 2. Each of its controls takes a list of inputs, separated by commas; an empty list\n"
+        "# leaves it unused. The settings menu's Controls page sets them by pressing them.\n"
+        "#   pad:<button>  a controller's button by an Xbox pad's names: Up Down Left Right A B X Y Start Back\n"
+        "#                 Guide LB RB LT RT L3 R3 (LT and RT give the button their pull as its pressure)\n"
+        "#   key:<name>    a key, as SDL names it: A-Z, 0-9, Up, Down, Left, Right, Space, Return, Backspace,\n"
+        "#                 Tab, Left Shift, Keypad 8 ... (not Escape, F1, F3, F9 or F11: they're the program's)\n"
+        "#   mouse         the mouse's left button\n"
+        "# The face buttons are where they sit on the DualShock: cross at the bottom (an Xbox pad's A), circle on\n"
+        "# the right (B). A controller's sticks are the DualShock's sticks; the left_stick_ and right_stick_ lines\n"
+        "# are keys for them, each pushing its stick all the way. The pressure-sensitive buttons are pressed all\n"
+        "# the way by a button or a key, part way by a trigger.\n";
+    for (unsigned c = 0; c < kControlCount; ++c) {
+        t += kControlNames[c];
+        t += " =";
+        for (size_t i = 0; i < s.controls[c].size(); ++i) t += (i ? ", " : " ") + binding_text(s.controls[c][i]);
+        t += "\n";
+    }
+    t += "\n"
+         "[sound]\n"
+         "# How loud, 0 to 100; stereo (false: mono); silent while another window has the keyboard\n"
+         "# (mute_unfocused); and the playback device, by name (empty: the system's default), from the next start.\n"
+         "volume = " + std::to_string(s.volume) + "\n"
+         "stereo = " + b(s.stereo) + "\n"
+         "mute_unfocused = " + b(s.mute_unfocused) + "\n"
+         "device = " + q(s.sound_device) + "\n"
+         "\n"
+         "[console]\n"
+         "# The console's clock: the time zone, in minutes from UTC (540: Japan, as a Japanese console keeps it;\n"
+         "# 0: London; -300: New York). From the next start.\n"
+         "time_zone = " + std::to_string(s.time_zone) + "\n";
+    t += "\n[wheel]\n" + wheel_settings_text(s.wheel);
+    return t;
+}
+
+std::filesystem::path settings_file(const std::filesystem::path& folder) { return folder / "tokyobus.ini"; }
+
+bool save_settings(const std::filesystem::path& folder, const Settings& s) {
+    const std::filesystem::path file = settings_file(folder);
+    std::filesystem::path tmp = file;
+    tmp += ".tmp";  // (not through string(): a name outside the code page would throw there)
+    // Flushed to the disk and closed before it takes the old file's place; either failing leaves the old file as it was.
+    std::FILE* out = qilin::open_file(tmp, "wb");
+    if (!out) return false;
+    const std::string text = settings_text(s);
+    bool ok = std::fwrite(text.data(), 1, text.size(), out) == text.size();
+    ok = qilin::rt::sync_file(out) && ok;
+    ok = std::fclose(out) == 0 && ok;
+    std::error_code ec;
+    if (ok) {
+        std::filesystem::rename(tmp, file, ec);
+        ok = !ec;
+    }
+    if (!ok) std::filesystem::remove(tmp, ec);
+    return ok;
+}
+
+float widescreen_factor(const Settings& s, float screen_aspect) {
+    constexpr float k43 = 4.0f / 3.0f;
+    if (s.aspect_ratio == "16:9") return (16.0f / 9.0f) / k43;
+    if (s.aspect_ratio == "16:10") return (16.0f / 10.0f) / k43;
+    if (s.aspect_ratio == "21:9") return (64.0f / 27.0f) / k43;
+    if (s.aspect_ratio == "32:9") return (32.0f / 9.0f) / k43;
+    if (s.aspect_ratio == "auto" && screen_aspect > 0.0f) return std::clamp(screen_aspect / k43, 1.0f, 4.0f);
+    return 1.0f;
+}
+
+RenderSettings render_settings_of(const Settings& s, float screen_aspect) {
+    RenderSettings r;
+    r.scale = std::min(s.render_resolution, 4u);
+    r.widescreen = widescreen_factor(s, screen_aspect);
+    r.aspect = 4.0f / 3.0f * r.widescreen;
+    r.hud = s.hud == "edges" ? HudMode::edges : s.hud == "stretched" ? HudMode::stretched : HudMode::middle;
+    const bool custom = s.hud_placement == "custom";
+    r.hud_inset_x = custom ? static_cast<float>(std::min(s.hud_inset_x, 25u)) / 100.0f : 0.0f;
+    r.hud_inset_y = custom ? static_cast<float>(std::min(s.hud_inset_y, 25u)) / 100.0f : 0.0f;
+    r.anisotropy = s.anisotropy;
+    r.texture_packs = s.texture_packs;
+    r.dump_textures = s.dump_textures;
+    return r;
+}
+
+void rumble_strengths(const Settings& s, bool small, uint8_t large, float& low, float& high) {
+    const float strength = s.rumble ? static_cast<float>(std::min(s.rumble_strength, 100u)) / 100.0f : 0.0f;
+    low = strength * static_cast<float>(large) / 255.0f;
+    high = small ? strength : 0.0f;
+}
+
+Settings load_settings(const std::filesystem::path& folder, std::vector<std::string>* problems) {
+    const std::filesystem::path file = settings_file(folder);
+    const std::string name = qilin::utf8_path(file);
+    std::string text;
+    bool read = false;
+    {
+        std::ifstream in(file, std::ios::binary);
+        if (in) {
+            std::stringstream buf;
+            buf << in.rdbuf();
+            text = buf.str();
+            read = !in.bad() && !buf.bad();
+        }
+    }
+    if (read) {
+        Settings s;
+        std::string error;
+        if (parse_settings(text, s, error)) {
+            qilin::rt::log("settings: read %s", name.c_str());
+            return s;
+        }
+        // A mistake in the file (an edit, a setting from another version) needn't stop the game: the
+        // lines that read are kept, the others go back to their defaults, and the file as it was is
+        // kept beside it as tokyobus.ini.bad.
+        std::vector<std::string> errors;
+        s = parse_settings_keeping_going(text, errors);
+        std::filesystem::path bad = file;
+        bad += ".bad";
+        std::error_code ec;
+        std::filesystem::copy_file(file, bad, std::filesystem::copy_options::overwrite_existing, ec);
+        for (const std::string& e : errors) qilin::rt::log("settings: %s, %s: left at its default", name.c_str(), e.c_str());
+        const bool kept = !ec && save_settings(folder, s);
+        qilin::rt::log("settings: %zu line%s of %s didn't read%s", errors.size(), errors.size() == 1 ? "" : "s", name.c_str(),
+                       kept ? " (the file as it was is tokyobus.ini.bad; the rest is kept)" : "");
+        if (problems) {
+            problems->push_back("tokyobus.ini: " + std::to_string(errors.size()) + (errors.size() == 1 ? " line" : " lines") +
+                                " didn't read and went back to the default" + (kept ? " (the old file is tokyobus.ini.bad)" : "") + ":");
+            for (size_t i = 0; i < errors.size() && i < 3; ++i) problems->push_back("  " + errors[i]);
+            if (errors.size() > 3) problems->push_back("  ... (the log has the rest)");
+        }
+        return s;
+    }
+    // There, but it can't be read (another program has it, or the disk failed): stopping keeps it,
+    // where going on would write the defaults over it.
+    std::error_code read_ec;
+    if (std::filesystem::exists(file, read_ec) || read_ec)
+        qilin::rt::fatal("cannot read %s (the existing settings have been kept)", name.c_str());
+    const Settings s = default_settings();
+    // A folder that can't be written (read-only, full) needn't stop the game: the defaults, said so.
+    if (!save_settings(folder, s))
+        qilin::rt::log("settings: %s can't be written (a read-only or full folder?): playing with the defaults, and changes "
+                       "made in the menu won't be kept", name.c_str());
+    else
+        qilin::rt::log("settings: wrote the defaults to %s", name.c_str());
+    return s;
+}
+
+ControlTable control_table(const Settings& s, const std::function<int(const std::string&)>& key_code, std::vector<std::string>& unknown) {
+    ControlTable t;
+    for (unsigned c = 0; c < kControlCount; ++c)
+        for (const Binding& b : s.controls[c]) {
+            ControlTable::Entry& e = t.entries[c];
+            switch (b.kind) {
+                case Binding::kPad: e.pad |= b.pad; break;
+                case Binding::kMouse: e.mouse = true; break;
+                case Binding::kKey:
+                    if (const int code = key_code(b.key); code >= 0) e.keys.push_back(code);
+                    else unknown.push_back(b.key);
+                    break;
+            }
+        }
+    return t;
+}
+
+PadState compose(const ControlTable& t, const HostInput& in) {
+    constexpr uint32_t kTriggers = host::kPadLT | host::kPadRT;
+    constexpr float kHeld = 1.0f / 16;
+    // How far each control is pressed, 0 to 1.
+    const auto amount = [&](unsigned c) {
+        const ControlTable::Entry& e = t.entries[c];
+        float pull = 0;
+        if ((e.pad & host::kPadLT) && in.left_trigger > kHeld) pull = std::max(pull, std::min(in.left_trigger, 1.0f));
+        if ((e.pad & host::kPadRT) && in.right_trigger > kHeld) pull = std::max(pull, std::min(in.right_trigger, 1.0f));
+        if (e.pad & in.buttons & ~kTriggers) return 1.0f;
+        if (e.mouse && (in.buttons & host::kPadClick)) return 1.0f;
+        if (in.key_down)
+            for (const int code : e.keys)
+                if (in.key_down(code)) return 1.0f;
+        return pull;
+    };
+    PadState pad;
+    for (unsigned c = 0; c < kButtonCount; ++c) {
+        const float a = amount(c);
+        if (a <= 0) continue;
+        const Ds2Button& d = kDs2[c];
+        pad.buttons |= d.bit;
+        if (d.pressure >= 0) {
+            const auto p = static_cast<uint8_t>(std::lround(a * 255.0f));
+            pad.pressure[static_cast<size_t>(d.pressure)] = std::max(pad.pressure[static_cast<size_t>(d.pressure)], p);
+        }
+    }
+    float lx = in.left_x, ly = in.left_y, rx = in.right_x, ry = in.right_y;
+    if (amount(kCtlLeftUp) > 0) ly = 1;
+    if (amount(kCtlLeftDown) > 0) ly = -1;
+    if (amount(kCtlLeftLeft) > 0) lx = -1;
+    if (amount(kCtlLeftRight) > 0) lx = 1;
+    if (amount(kCtlRightUp) > 0) ry = 1;
+    if (amount(kCtlRightDown) > 0) ry = -1;
+    if (amount(kCtlRightLeft) > 0) rx = -1;
+    if (amount(kCtlRightRight) > 0) rx = 1;
+    // 0 to 255, 128 the middle, y down.
+    const auto axis = [](float v) { return static_cast<uint8_t>(std::clamp(128.0f + v * 127.5f, 0.0f, 255.0f)); };
+    pad.left_x = axis(lx), pad.left_y = axis(-ly);
+    pad.right_x = axis(rx), pad.right_y = axis(-ry);
+    return pad;
+}
+
+}  // namespace tokyobus

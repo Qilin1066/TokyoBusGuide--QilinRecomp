@@ -1,0 +1,130 @@
+// The mixer thread (sound_output.hpp).
+#include "sound_output.hpp"
+
+#include <algorithm>
+#include <array>
+
+#include "pause.hpp"
+#include "qilin/host/audio_pacer.hpp"
+#include "qilin/rt/report.hpp"
+#include "settings.hpp"
+
+namespace tokyobus::sound {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+int64_t now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count(); }
+
+class NullSink final : public AudioSink {
+public:
+    NullSink(std::shared_ptr<NullSinkState> s, size_t pull) : s_(std::move(s)), pull_(pull), start_(Clock::now()) {}
+    void put(const int16_t* lr, size_t frames, size_t prime) override {
+        drain();
+        queued_ = std::max(queued_ + frames, prime);
+        s_->frames_put += frames;
+        if (frames) s_->last_left = lr[2 * frames - 2], s_->last_right = lr[2 * frames - 1];
+    }
+    std::optional<size_t> queued_frames() override {
+        drain();
+        return queued_;
+    }
+    size_t pull_frames() const override { return pull_; }
+    void fade_out() override { ++s_->fades; }
+    void set_volume(unsigned percent, bool muted) override { s_->volume = percent, s_->muted = muted; }
+
+private:
+    // The card takes `pull` frames at a time by the clock.
+    void drain() {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start_).count();
+        const auto pulls = static_cast<uint64_t>(elapsed) * SoundOutput::kRate / pull_ / 1'000'000'000;
+        for (; taken_ < pulls; ++taken_) queued_ = queued_ > pull_ ? queued_ - pull_ : 0;
+    }
+    std::shared_ptr<NullSinkState> s_;
+    size_t pull_, queued_ = 0;
+    uint64_t taken_ = 0;
+    Clock::time_point start_;
+};
+
+double target_for(size_t pull) { return double(pull) / 2 + SoundOutput::kBlock; }
+
+}  // namespace
+
+std::unique_ptr<AudioSink> make_null_sink(std::shared_ptr<NullSinkState> state, size_t pull) {
+    return std::make_unique<NullSink>(std::move(state), std::max<size_t>(pull, 1));
+}
+
+OutputSettings output_settings(const Settings& s) { return {std::min(s.volume, 100u), s.stereo, s.mute_unfocused}; }
+
+SoundOutput::SoundOutput(Source source, std::unique_ptr<AudioSink> sink, OutputSettings s)
+    : source_(std::move(source)), sink_(std::move(sink)), volume_(s.volume), stereo_(s.stereo), mute_unfocused_(s.mute_unfocused) {
+    if (!sink_) qilin::rt::fatal("sound: the mixer was given no output");
+    thread_ = std::thread([this] { run(); });
+}
+
+SoundOutput::~SoundOutput() {
+    stop_ = true;
+    thread_.join();
+}
+
+void SoundOutput::set_settings(const OutputSettings& s) {
+    volume_ = std::min(s.volume, 100u);
+    stereo_ = s.stereo;
+    mute_unfocused_ = s.mute_unfocused;
+}
+
+void SoundOutput::run() {
+    sink_->on_mixer_thread();
+    size_t pull = sink_->pull_frames();
+    qilin::host::AudioPacer::Config config;
+    config.period_ns = int64_t{1'000'000'000} * kBlock / kRate;
+    config.block_frames = kBlock;
+    config.target_frames = target_for(pull);
+    qilin::host::AudioPacer pacer(config);
+    qilin::rt::log("sound: out at %u Hz in blocks of %zu; the card takes %zu frames at a time; %.0f frames (%.1f ms) kept queued",
+                   kRate, kBlock, pull, config.target_frames, config.target_frames * 1000.0 / kRate);
+    std::array<int16_t, kBlock * 2> block{};
+    unsigned volume = ~0u;
+    bool muted = false, prime = true;
+    pacer.reset(now_ns());
+    while (!stop_.load(std::memory_order_relaxed)) {
+        if (pause_requested()) {
+            sink_->fade_out();
+            // Held here (in none of the game's code, no lock held) until the pause ends: end a pause before
+            // destroying the output.
+            if (hold_while_paused(HoldPoint::sound)) {
+                pacer.reset(now_ns());
+                prime = true;
+            }
+            continue;
+        }
+        const auto step = pacer.step(now_ns(), true);  // the SPU2 is always ready: it is computed on demand
+        if (step.kind == qilin::host::AudioPacer::Step::Kind::wait) {
+            // At most 10 ms at a time, so a stop is noticed.
+            const int64_t until = std::min(step.until, now_ns() + 10'000'000);
+            sink_->sleep_until(Clock::time_point(std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(until))));
+            continue;
+        }
+        const unsigned v = volume_.load(std::memory_order_relaxed);
+        const bool m = mute_unfocused_.load(std::memory_order_relaxed) && !focused_.load(std::memory_order_relaxed);
+        if (v != volume || m != muted) volume = v, muted = m, sink_->set_volume(volume, muted);
+        source_(block.data(), kBlock);
+        if (!stereo_.load(std::memory_order_relaxed))
+            for (size_t i = 0; i < kBlock; ++i) {
+                const auto mono = static_cast<int16_t>((int32_t(block[2 * i]) + block[2 * i + 1]) / 2);
+                block[2 * i] = block[2 * i + 1] = mono;
+            }
+        sink_->put(block.data(), kBlock, prime ? static_cast<size_t>(config.target_frames) : 0);
+        ++blocks_;
+        std::optional<double> queued;
+        if (const auto q = sink_->queued_frames()) queued = static_cast<double>(*q);
+        prime = pacer.taken(now_ns(), step.forced, queued);
+        if (const size_t now_pull = sink_->pull_frames(); now_pull > pull + 32 || now_pull + 32 < pull) {
+            pull = now_pull;
+            config.target_frames = target_for(pull);
+            pacer.set_target_frames(config.target_frames);
+        }
+    }
+}
+
+}  // namespace tokyobus::sound

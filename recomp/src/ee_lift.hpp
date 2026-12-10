@@ -1,0 +1,39 @@
+// The EE lifter: one guest function to one C++ function `void ee_xxxxxxxx(qilin::rt::ee::Cpu&)` against
+// runtime/include/qilin/rt/ee.hpp, with the runtime's helpers (ee_mmi/ee_fpu/ee_cop2/ee_muldiv.hpp) for anything
+// beyond plain integer C++. docs/ee-lift.md has the design; the commands `qilin insns`, `qilin cfg`, `qilin lift`
+// are here too.
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+
+#include "command.hpp"
+#include "ee_cfg.hpp"
+
+namespace qilin::ee {
+
+std::string fn_name(uint32_t address);  // "ee_00100008"
+
+struct Lifted {
+    bool ok = false;
+    std::string code;  // the definition
+    std::string why;   // when !ok: the first thing the lifter can't do (the definition then stops loudly)
+    uint32_t why_at = 0;
+};
+
+Lifted lift(const Cfg& cfg, const Function& f);
+
+struct LiftStats {
+    size_t functions = 0, lifted = 0, failed = 0, files = 0, lines = 0, bytes = 0;
+};
+
+// Writes ee_lifted.hpp, ee_NNN.cpp and ee_functions.cpp into `out` (created). `per_file`: functions per ee_NNN.cpp.
+LiftStats lift_program(const Cfg& cfg, const std::filesystem::path& out, size_t per_file = 400);
+
+int cmd_insns(const cli::Args& a);
+int cmd_cfg(const cli::Args& a);
+int cmd_lift(const cli::Args& a);
+int cmd_disasm(const cli::Args& a);
+
+}  // namespace qilin::ee

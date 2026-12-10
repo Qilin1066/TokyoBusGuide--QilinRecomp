@@ -1,0 +1,50 @@
+# The `qilin` command-line tool
+
+`qilin <command> <game> ...`, where `<game>` is a PS2 disc image (`.iso`, 2048-byte sectors) or a folder holding the
+disc's files (`SYSTEM.CNF`, the boot ELF, `MODULES/`...). `qilin help` lists the commands. Exit codes: 0 done,
+1 error (the message names the file and the problem), 2 bad usage.
+
+| Command | Part | What it does |
+|---|---|---|
+| `info <game> [--any]` | B | game key, serial, SYSTEM.CNF, ELF hash, entry, gp, segments and sections. An unsupported build fails with its SHA-256 unless `--any`. |
+| `files <game>` | B | every file: LBA, size, path (disc order). Files past the end of a trimmed image are marked. |
+| `irx <game>` | B | each `MODULES/*.IRX`: module name, version, text/data/bss sizes; each `IOPRP*.IMG`: its ROMDIR with EXTINFO versions, dates, comments and the embedded modules' names. |
+| `extract <game> <path> [--out <file>]` | B | copies one file off the disc (path case-insensitive, `;1` and `cdrom0:` optional). |
+| `identify <game> [--json] [--build <name>]` | B | the players' launcher's identify contract (below). |
+| `insns`, `cfg`, `lift` | C | (to be added) |
+| `vu` | E | (to be added) |
+
+## `identify` (the launcher's contract, `tools/player-kit/launcher/ADOPTING.md`)
+
+With `--json`, one JSON object on standard output and nothing else (developer reasons go to standard error):
+`{"ok", "title", "id", "version", "message"}` as the contract says, plus `"game"` (`tbg1`/`tbg2`/`""`), `"truncated"`
+(the image is shorter than its volume) and `"missing"` (disc paths of files the game needs that the dump lacks).
+Without `--json`, the message alone. `--build` takes a launcher build name, `Tokyo Bus Guide (Japan)` or
+`Tokyo Bus Guide 2 (Japan)` (games.sh's `G_BUILD`); `id` is the serial (`SLPM-65032`, `SLPM-65982`). Never writes.
+
+| Exit | When |
+|---|---|
+| 0 | a supported build (BOOT2 `SLPM_650.32`/`SLPM_659.82` and the ELF's SHA-256), the one `--build` names, the dump whole (a trimmed image is fine if only padding is past its end) |
+| 3 | readable, not it: the other game of the two, a known game's other version (SHA-256 differs), another PS2 game (title `""`, id and version from SYSTEM.CNF) |
+| 2 | unusable: missing, not an ISO9660 image of 2048-byte sectors, no or bad SYSTEM.CNF, **or the right game in an incomplete dump** (files the game reads past the end of a trimmed image, or a folder without tbg2's `SOUND.FPD`/`CDROM.FPD`): the message says which files and to copy the disc again. Then `title` is `""` (with `id`, `version`, `game` kept), whatever `--build` says: the launcher, given a disc for both games, replaces an answer that has a title with "This is <title>. This download is for ...", which would hide the re-dump advice. |
+| 1 | `--build` names no known build (a broken kit; the launcher reports a broken tool) |
+
+## Arguments
+
+`qilin::cli::Args` (recomp/src/command.hpp): positional words in order (`args.at(0)` is the game), options
+`--name value`, `--name=value`, or `--name` alone as a flag (`args.has("name")`, `args.option("name")`). A flag must
+come last or before another `--option`, since `--flag word` takes `word` as its value.
+
+## Adding a command (parts C and E)
+
+1. In your header (e.g. `recomp/src/ee_lift.hpp`), `#include "command.hpp"` and declare, in namespace `qilin`:
+   `int cmd_lift(const qilin::cli::Args& args);` (return the exit code; throw `std::exception` for errors, main
+   prints them and returns 1).
+2. Define it in your `.cpp` (added to `qilin_recomp` with `target_sources` in your fragment).
+3. In `recomp/src/main.cpp`: include your header where the comment says, and add one line to `kCommands` where the
+   comment says: `{"lift", "<game> --out <dir>", "one-line summary", qilin::cmd_lift},`.
+
+To get the program: `qilin::Game g = qilin::open_game(qilin::native_path(args.at(0)));` (identify.hpp) gives
+`g.info->key` (`"tbg1"`/`"tbg2"`), `g.image` (`ps2::LoadedImage`: `base`, `memory`, `entry`, `gp`, `code` ranges,
+`read32(addr)`, `contains`, `is_code`), `g.elf` (headers, segments, sections, `reginfo`), `g.elf_bytes`, `g.cnf` and
+`g.disc` (for any other file).

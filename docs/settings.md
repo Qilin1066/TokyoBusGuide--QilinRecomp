@@ -1,0 +1,92 @@
+# Part A: settings, menu, host layer, launcher, CI and scripts
+
+Facts, design, what is verified and what is open for part A (`docs/architecture.md`, "Ownership").
+
+## Where it came from
+
+Carried over from RidgeRacer7--QilinRecomp and renamed (`ridgeracer7` to `tokyobus`, `RR7_*` to `TOKYOBUS_*`,
+`ridgeracer7.ini` to `tokyobus.ini`): `host/`, `tokyobus/src/{settings,menu,pause,texture_packs,fault,trace,host_profile}.*`
+and their tests, the player kit and CI. The PS3-only parts were removed (the RSX, `dev_hdd0`, the PS3's fonts, RPCS3,
+FFmpeg's ATRAC3plus and films, DLC, the console's language). The launcher (`tools/player-kit/launcher/`) is Toy
+Commander's master copy, launcher 18, unchanged (checked with `diff -r`).
+
+## The settings file (`tokyobus.ini`)
+
+In the per-user folder `qilin/<game>` (`%LOCALAPPDATA%`, `$XDG_DATA_HOME` or `~/.local/share`,
+`~/Library/Application Support`), where `<game>` is `tokyobus1` or `tokyobus2` (`qilin::host::set_app_name`; default
+`tokyobus`). `TOKYOBUS_SAVE_DIR` overrides the folder, then the launcher's `QILIN_SAVE_DIR`. One instance per folder
+(`tokyobus.lock`). A bad line is reported and left at its default; the rest is kept (`parse_settings_keeping_going`).
+
+| Section | Keys (default) |
+|---|---|
+| `[display]` | `preset` (original; low-end; desktop sets render 3x, anisotropy 16, SMAA), `fullscreen`, `monitor`, `scaling`, `smooth`, `look`, `scanlines`, `mask`, `render_resolution` (1; 1-4 or `window`), `aspect_ratio` (4:3; 16:9, 16:10, 21:9, 32:9, auto), `hud` (middle; edges, stretched), `hud_placement` (original; custom with `hud_inset_x`, `hud_inset_y` 0-25), `anisotropy` (1), `texture_packs` (true), `dump_textures`, `smaa`, `fsr`, `sharpness` (80), `gpu` |
+| `[performance]` | `frame_rate` (original; display), `vsync`, `low_latency`, `match_refresh`, `variable_refresh`, `performance_overlay` |
+| `[controls]` | `rumble` (true), `rumble_strength` (100), `stick_deadzone` (15), and one line per DualShock 2 control: a list of `pad:<button>`, `key:<name>`, `mouse` |
+| `[sound]` | `volume` (100), `stereo` (true), `mute_unfocused`, `device` |
+| `[console]` | `time_zone` (540 minutes: Japan, the console's) |
+
+Reserved keys (not bindable): Escape, F1 (menu), F3 (frame times), F9, F11 (full screen).
+
+## The DualShock 2 (`settings.hpp`)
+
+- `Ps2Button`: the 16-bit button word's bits as the pad reports them: Select 0, L3 1, R3 2, Start 3, Up 4, Right 5,
+  Down 6, Left 7, L2 8, R2 9, L1 10, R1 11, Triangle 12, Circle 13, Cross 14, Square 15. On the wire the word is
+  active-low; `PadState::buttons` is active-high (part G inverts it when it builds the reply).
+- `Ps2Pressure`: the twelve pressure bytes in the reply's order: Right, Left, Up, Down, Triangle, Circle, Cross,
+  Square, L1, R1, L2, R2 (0-255). A key or button gives 255; a trigger its pull.
+- `PadState{buttons, right_x, right_y, left_x, left_y, pressure[12]}`: sticks 0-255, 128 centre, after the dead zone.
+- `rumble_strengths(s, small, large, low, high)`: the small motor (on/off) and the large one (0-255) to the host's
+  low/high-frequency strengths, with `rumble` and `rumble_strength` applied; `Display::rumble(low, high)` sends them.
+
+## The renderer's view: `RenderSettings`
+
+`render_settings_of(settings, screen_aspect)` gives the renderer (part F) everything it needs and nothing else:
+`scale` (1-4, 0 = as the window holds), `widescreen` (the picture's width over 4:3's), `aspect`, `hud` and the insets
+(fractions), `anisotropy`, `texture_packs`, `dump_textures`. It has `operator==`, so the game compares it after the menu
+changes something and tells the renderer only then (`Menu::Hooks::render_changed`). Every field of it applies while
+the game runs: tbg1's `render_changed` sets the GPU renderer's scale and widescreen, the HUD placement
+(`RendererOptions::hud`, insets) and the 3D projection (`Widescreen`) together; the screen effects (SMAA, FSR, the
+CRT look) are the display's and apply from the next picture. Checked in the window with `TOKYOBUS_MENU` (docs/machine.md).
+
+## The menu (`menu.*`)
+
+`Menu(Display&, Settings&, folder, std::mutex& queue, title, Hooks)`: Dear ImGui drawn as the display's overlay, with
+no knowledge of the renderer. `Hooks{render_changed(RenderSettings), reload_texture_packs(), capture_info()}` are the
+game's (part I). Pages: Picture, Performance, Play, Wheel (controllers and bindings, rumble, dead zone, sound, the time zone,
+About). `Menu::script(action)` runs a menu action by name for the scripted runs (`TOKYOBUS_MENU`):
+`open`, `close`, `page=<name>`, `set=<section>.<key>=<value>`, `capture`. Opening it pauses the game through `pause.*`: the hold points `vertical_blank` (the game's frames stop) and
+`sound` (the mixer goes silent); `frames_held()` is true while the vertical blank is held. Captures (a problem report)
+name the settings and log files `tokyobus.ini` and `tokyobus.log`.
+
+## Diagnostics
+
+- `fault.*`: `report_faults(FaultContext)` installs the crash handler; `FaultContext` gives the guest memory's base and
+  size, the lifted function table (to name the function a fault is in), a resolver for guarded pages and a thread
+  describer. `TOKYOBUS_DUMP` writes a dump.
+- `trace.*`: `TOKYOBUS_TRACE=<vertical blanks>` records enter/leave, threads, waits, vertical blanks, DMA and frames to a
+  `TBGTRACE` file.
+- `host_profile.*`: `TOKYOBUS_PROFILE` samples host threads and reports the busiest places
+  (`TOKYOBUS_PROFILE_LINES`).
+- `texture_packs.*`: `pack_key(bytes_hash, psm, clut_hash)` names a GS texture by its contents, its pixel format and
+  its palette.
+
+## Verified
+
+- Builds warning-free with MSVC 2022 and `QILIN_WERROR=ON`; part A's sources checked with Clang (zig) for
+  `x86_64-linux-gnu` and `aarch64-macos` with `-Wall -Wextra -Wpedantic -Wshadow -Werror`.
+- ctest (build-a, MSVC Release): the settings tests (parsing, writing and reading back, presets, bindings, the
+  DualShock 2 mapping, `render_settings_of`, `rumble_strengths`), the texture queue and shutdown tests, the host tests
+  (paths, folder lock, cache file, layout, frame times, analog, capture, audio out, Vulkan, pads) and the PowerShell
+  syntax test pass. The launcher's own tests pass except `qilin_launcher_build_test`, which needs `qilin identify`
+  (part B).
+- Workflows parse as YAML; the scripts are ASCII.
+
+## Open
+
+- `qilin identify <iso> --json --build <name>` (part B) for the launcher: the build names are "Tokyo Bus Guide
+  (Japan)" and "Tokyo Bus Guide 2 (Japan)" (`games.sh`).
+- The packaging scripts and the player-kit workflows have not run (they run on CI's Linux and macOS runners).
+- `tools/build-tokyobus.ps1` and `tools/analyse-game.ps1` are syntax-checked only: they need `qilin identify`,
+  `lift`, `vu` and the game targets to run end to end.
+- `COMPILE_MEMORY_MB` and the build script's per-file memory are RR7's/Toy Commander's, to be measured.
+- The default key bindings are RR7's layout mapped to the DualShock 2; to be tried in the games.

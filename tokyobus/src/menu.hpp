@@ -1,0 +1,126 @@
+// The settings menu over the game, as the other Qilin recomps have it: F1 or Escape (a controller: Back and Start
+// together, which alone are SELECT and START) open and close it. It has Picture, Performance and Play pages, and Close
+// and Quit top right; while it's open the game is paused (pause.hpp), and closing it saves the settings (settings.hpp).
+// A hint says how to open it for the first seconds of a run. F3 shows the frame times and their graph; F9 captures the
+// next frames for a report.
+//
+// Controls are set by pressing them: Add on a DualShock 2 control's row, then the key, the pad's button or a click.
+// The picture's own settings (the display's: scaling, smoothing, SMAA, FSR, the CRT look, vsync) show at once (Look
+// at the picture hides the menu until any key or button); the renderer's (anisotropy, texture packs) reach it through
+// Hooks::render_changed; the render resolution, the aspect ratio, the graphics device and the sound device wait for
+// the next start.
+//
+// The menu doesn't know the GS renderer: it draws with Dear ImGui (MIT; its SDL3 backend for input, its Vulkan backend
+// for drawing) over the picture the display shows (display.hpp's overlay, inside the window's presentation, after the
+// game's frame), and tells the rest of the program what changed through Hooks. Everything here runs on the main thread.
+// Runtime code: no std::format.
+#pragma once
+
+#include "pad_wheel_sdl.hpp"
+#include <cstdint>
+#include <filesystem>
+#include <vector>
+#include <functional>
+#include <mutex>
+#include <string>
+
+#include "qilin/host/display.hpp"
+#include "settings.hpp"
+
+namespace tokyobus {
+
+class Menu {
+public:
+    // What the menu tells the rest of the program (each may be empty).
+    struct Hooks {
+        // The renderer's settings changed (anisotropy, texture packs; the rest are read at the start): the main loop
+        // hands them to the renderer (part F).
+        std::function<void(const RenderSettings&)> render_changed;
+        // Read the texture packs' load folder again (texture_packs.hpp's reload).
+        std::function<void()> reload_texture_packs;
+        // What the machine knows, for F9's capture (info.txt): a few lines, or empty.
+        std::function<std::string()> capture_info;
+        // The steering wheel (pad_wheel_sdl.hpp), for the Wheel page; nullptr: no page. `tbg2`: the game has its own
+        // wheel support (LGDEV), which the page explains.
+        WheelInput* wheel = nullptr;
+        bool tbg2 = false;
+    };
+    // Without a window there is no menu (ok() is false); the game runs as before.
+    // `queue`: the lock the GPU's queue is used under (the main loop's). `title`: the game's name for the menu's title
+    // ("Tokyo Bus Guide", "Tokyo Bus Guide 2").
+    Menu(qilin::host::Display& display, Settings& settings, std::filesystem::path folder, std::mutex& queue, std::string title, Hooks hooks);
+    ~Menu();
+    Menu(const Menu&) = delete;
+    Menu& operator=(const Menu&) = delete;
+
+    bool ok() const { return ok_; }
+    // Open and showing: the game is paused under it, and is given no input.
+    bool is_open() const { return open_; }
+    // Once per pass of the main loop, after the display's poll: opens once
+    // the game's frames have stopped, builds the menu's (or the hint's, or
+    // the frame times') drawing.
+    void tick();
+    bool quit_requested() const { return quit_; }
+    // Text shown in the window's corner for a while (what the settings file had wrong, at the start).
+    void notify(const std::string& text, uint64_t ms = 20000);
+    // Whether the controls changed since the last call (the main loop's table of them is rebuilt).
+    bool take_controls_changed();
+    // F9's capture for a report (captures/capture-<date>-<time>.tar in the data folder: the next frames as PNG, the log,
+    // the settings and what the program knows of the machine). `source` gives the game's last picture (RGBA8, its size)
+    // or false when there is none yet; the main loop calls frame_shown() after each new one is shown.
+    void set_frame_source(std::function<bool(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height)> source) { frame_source_ = std::move(source); }
+    void frame_shown();
+    // As F9 does (TOKYOBUS_CAPTURE, a development aid, may ask so at a vertical blank).
+    void request_capture();
+    // TOKYOBUS_MENU (a development aid, main.cpp): the menu driven as a player would. "open", "close", "page=<Picture|
+    // Performance|Play|Wheel>", "set=<section>.<key>=<value>" (as tokyobus.ini has it, applied as the page's control
+    // would apply it), "capture" (F9). False: no such action (or a setting that can't be read).
+    bool script(const std::string& action);
+
+private:
+    bool handle(const void* sdl_event);
+    void toggle();
+    void close();
+    void save();
+    void draw_menu();
+    void picture_page();
+    void performance_page();
+    void play_page();
+    void render_changed();
+    void draw_hint();
+    void draw_banner();
+    void take_capture_frame();
+    void finish_capture();
+    void draw_frame_times();
+    void bind(const Binding& b);
+
+    qilin::host::Display& display_;
+    Settings& s_;
+    std::filesystem::path folder_;
+    std::mutex& queue_;
+    std::string title_;
+    Hooks hooks_;
+    bool ok_ = false, opening_ = false, open_ = false, quit_ = false, close_asked_ = false;
+    bool sdl_backend_ = false, vulkan_backend_ = false;
+    bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false;
+    uint64_t hint_until_ = 0;  // SDL ticks (ms)
+    // F9: the frames still wanted, those taken (PNG), when it was pressed (SDL ticks, and the frames shown by then), and
+    // the banner that says where the capture went, until when.
+    std::function<bool(std::vector<uint8_t>&, uint32_t&, uint32_t&)> frame_source_;
+    unsigned frames_wanted_ = 0;
+    std::vector<std::vector<uint8_t>> frames_;
+    uint64_t capture_asked_ms_ = 0, frames_shown_ = 0, capture_asked_frame_ = 0;
+    bool capture_stuck_ = false;
+    std::string banner_;
+    uint64_t banner_until_ = 0;
+    uint64_t opening_since_ = 0;
+    // Setting a control by pressing it.
+    int capture_ = -1;           // the Control being set, or -1
+    uint64_t capture_until_ = 0;
+    uint32_t capture_held_ = 0;  // the pad's buttons held when it began (they don't count)
+    bool wait_release_ = false;  // after a pad button was taken: gamepad navigation back once it's let go
+    std::string note_;           // said under the table (what moved where)
+    std::string select_page_;    // script(): the tab to bring forward at the next drawing
+};
+
+}  // namespace tokyobus

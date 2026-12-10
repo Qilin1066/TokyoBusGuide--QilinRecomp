@@ -1,0 +1,465 @@
+// The EE kernel: interrupt delivery, handlers, alarms, the clock thread, the first thread (kernel.hpp).
+#include "kernel.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+
+#include "host_profile.hpp"
+#include "intc.hpp"
+#include "qilin/rt/report.hpp"
+#include "timer.hpp"
+
+namespace tokyobus::kernel {
+
+namespace {
+
+struct Handler {
+    int32_t id;
+    uint32_t fn, arg, gp;
+    bool enabled;
+};
+
+struct Alarm {
+    int32_t id;
+    uint32_t fn, arg, gp;
+    uint32_t hsyncs;
+    int64_t due_ns;
+};
+
+// Under g_kmutex: the handler lists and alarms (never taken while guest code runs).
+std::mutex g_kmutex;
+std::vector<Handler> g_intc[intc::kCauseCount];
+std::vector<Handler> g_dmac[10];
+std::vector<Alarm> g_alarms;
+int32_t g_next_handler = 1, g_next_alarm = 1;
+uint32_t g_vsync_flag = 0, g_vsync_csr = 0;
+std::atomic<uint64_t> g_gs_imr{0xFF00};
+
+// Interrupt service: one at a time (a guest thread at a delivery point, or the clock thread).
+std::mutex g_service;
+Cpu g_irq_cpu{};
+std::atomic<bool> g_enabled{true};
+std::atomic<int64_t> g_pending_since{-1};
+std::atomic<bool> g_alarm_due{false};
+
+// The clock thread.
+std::mutex g_clock_mutex;
+std::condition_variable g_clock_cv;
+bool g_clock_poke = false, g_clock_stop = false;
+GuestThread g_clock;
+bool g_clock_running = false;
+
+// The end.
+std::mutex g_exit_mutex;
+std::condition_variable g_exit_cv;
+bool g_exited = false;
+int g_exit_code = 0;
+
+std::atomic<uint64_t> g_vblanks{0}, g_interrupts{0}, g_lent{0};
+
+// An interrupt pending this long while a guest thread runs without a delivery point is delivered alongside it. Well
+// under the vertical blank (22.5 lines, 1.43 ms): tbg1 spins on a flag its VBLANK_START handler sets and its
+// VBLANK_END handler clears (0x16a760); delivered together, the two cancelled and the game saw the flag rarely
+// (its logos lasted half a minute).
+constexpr int64_t kLendAfterNs = 300'000;
+constexpr int64_t kIopLendAfterNs = 1'000'000;  // IOP work overdue this long while a guest thread runs: done alongside
+std::atomic<uint64_t> g_iop_lent{0};  // a running thread that delivers nothing for 4 ms has them delivered alongside
+
+void poke_clock() {
+    {
+        const std::lock_guard lk(g_clock_mutex);
+        g_clock_poke = true;
+    }
+    g_clock_cv.notify_one();
+}
+
+void on_pending() {
+    int64_t expected = -1;
+    g_pending_since.compare_exchange_strong(expected, now_ns(), std::memory_order_acq_rel);
+    poke_clock();
+}
+
+int32_t call_guest(uint32_t fn, uint32_t gp, uint32_t a0, uint32_t a1, uint32_t a2) {
+    Machine& m = machine();
+    const GuestFn f = m.find(fn);
+    if (!f) qilin::rt::fatal("an interrupt or alarm handler at %08x has no lifted function", fn);
+    Cpu& c = g_irq_cpu;
+    c.gpr[4].d[0] = a0;
+    c.gpr[5].d[0] = a1;
+    c.gpr[6].d[0] = a2;
+    c.gpr[28].d[0] = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(gp)));
+    c.gpr[29].d[0] = kIrqStackTop - 0x10;
+    c.gpr[31].d[0] = 0;
+    c.pc = fn;
+    f(c);
+    return c.gpr[2].sw[0];
+}
+
+void run_handlers(std::vector<Handler>& list, unsigned cause) {
+    std::vector<Handler> copy;
+    {
+        const std::lock_guard lk(g_kmutex);
+        copy = list;
+    }
+    for (const Handler& h : copy) {
+        if (!h.enabled) continue;
+        g_interrupts.fetch_add(1, std::memory_order_relaxed);
+        if (call_guest(h.fn, h.gp, cause, h.arg, 0) != 0) break;  // a handler returning other than 0 ends the chain
+    }
+}
+
+void run_due_alarms() {
+    const int64_t now = now_ns();
+    for (;;) {
+        Alarm a{};
+        {
+            const std::lock_guard lk(g_kmutex);
+            auto it = std::min_element(g_alarms.begin(), g_alarms.end(), [](const Alarm& x, const Alarm& y) { return x.due_ns < y.due_ns; });
+            if (it == g_alarms.end() || it->due_ns > now) break;
+            a = *it;
+            g_alarms.erase(it);
+        }
+        g_interrupts.fetch_add(1, std::memory_order_relaxed);
+        call_guest(a.fn, a.gp, static_cast<uint32_t>(a.id), a.hsyncs & 0xFFFFu, a.arg);
+    }
+    g_alarm_due.store(false, std::memory_order_relaxed);
+}
+
+// Runs every pending handler (the caller holds g_service).
+void service() {
+    for (int round = 0; round < 16; ++round) {
+        const uint32_t causes = intc::take_intc();
+        const uint32_t channels = intc::take_dmac();
+        const bool alarms = g_alarm_due.load(std::memory_order_relaxed);
+        if (!causes && !channels && !alarms) break;
+        g_pending_since.store(-1, std::memory_order_relaxed);
+        for (unsigned c = 0; c < intc::kCauseCount; ++c)
+            if (causes & (1u << c)) run_handlers(g_intc[c], c);
+        for (unsigned ch = 0; ch < 10; ++ch)
+            if (channels & (1u << ch)) run_handlers(g_dmac[ch], ch);
+        if (alarms) run_due_alarms();
+    }
+    if (intc::pending()) g_pending_since.store(now_ns(), std::memory_order_relaxed);
+}
+
+bool something_pending() { return intc::pending() || g_alarm_due.load(std::memory_order_relaxed); }
+
+// The vertical blank's start: the kernel's own part (SetVSyncFlag), the GS's, then the INTC.
+void vblank_start() {
+    Machine& m = machine();
+    g_vblanks.fetch_add(1, std::memory_order_relaxed);
+    if (m.ports().vblank) m.ports().vblank();
+    uint32_t flag, csr;
+    {
+        const std::lock_guard lk(g_kmutex);
+        flag = g_vsync_flag;
+        csr = g_vsync_csr;
+    }
+    if (flag) {
+        const uint32_t one = 1;
+        if (uint8_t* p = m.host(flag, 4)) std::memcpy(p, &one, 4);
+        if (csr && m.ports().gs_read) {
+            const uint64_t v = m.ports().gs_read(0x12001000);
+            if (uint8_t* p = m.host(csr, 8)) std::memcpy(p, &v, 8);
+        }
+    }
+    intc::raise(intc::kVblankStart);
+}
+
+void clock_main() {
+    profile_host_thread("clock");
+    const int64_t period = static_cast<int64_t>(1e9 / kVblankHz);
+    const int64_t blank = static_cast<int64_t>(22.5 / kHblankHz * 1e9);  // the vertical blank: 22.5 lines
+    int64_t next_start = now_ns() + period, next_end = INT64_MAX;
+    Scheduler& s = scheduler();
+    for (;;) {
+        int64_t now = now_ns();
+        if (now >= next_start) {
+            vblank_start();
+            next_end = next_start + blank;
+            next_start += period;
+            if (now > next_start + 4 * period) next_start = now + period;  // (a debugger's stop: no burst after)
+        }
+        if (now >= next_end) {
+            intc::raise(intc::kVblankEnd);
+            next_end = INT64_MAX;
+        }
+        timer::poll(now);
+        int64_t alarm_at = INT64_MAX;
+        {
+            const std::lock_guard lk(g_kmutex);
+            for (const Alarm& a : g_alarms) alarm_at = std::min(alarm_at, a.due_ns);
+        }
+        if (alarm_at <= now) g_alarm_due.store(true, std::memory_order_relaxed);
+
+        Ports& ports = machine().ports();
+        const int64_t iop_due = ports.iop_next_due_ns ? ports.iop_next_due_ns() : INT64_MAX;
+        if (iop_due <= now && ports.iop_poll) {
+            // The IOP's work due while every guest thread waits (a CD read finishing): done here, with the core.
+            std::unique_lock lk(s.m);
+            if (s.take_idle_core(lk)) {
+                lk.unlock();
+                ports.iop_poll();
+                lk.lock();
+                s.give_idle_core(lk);
+            } else if (now - iop_due > kIopLendAfterNs) {
+                // A guest thread runs without a kernel call while the IOP has work due: most often it spins on a
+                // word the IOP is to write (sceSifInitRpc's wait for the IOP's registers). The IOP works alongside
+                // it, as the real one does (its port is locked against the guest's own SIF calls).
+                lk.unlock();
+                g_iop_lent.fetch_add(1, std::memory_order_relaxed);
+                ports.iop_poll();
+            }
+        }
+
+        if (something_pending()) {
+            std::unique_lock lk(s.m);
+            if (s.take_idle_core(lk)) {
+                lk.unlock();
+                {
+                    const std::lock_guard sv(g_service);
+                    service();
+                }
+                lk.lock();
+                s.give_idle_core(lk);
+            } else {
+                lk.unlock();
+                const int64_t since = g_pending_since.load(std::memory_order_relaxed);
+                if (since >= 0 && now - since > kLendAfterNs && g_enabled.load(std::memory_order_relaxed)) {
+                    if (g_service.try_lock()) {
+                        const uint64_t n = g_lent.fetch_add(1, std::memory_order_relaxed);
+                        if (n < 4 || (n & (n - 1)) == 0)
+                            qilin::rt::log("kernel: a thread ran %.1f ms without a kernel call or a hardware access; its interrupts were delivered alongside it (%llu times so far)",
+                                           static_cast<double>(now - since) / 1e6, static_cast<unsigned long long>(n + 1));
+                        service();
+                        g_service.unlock();
+                    }
+                }
+            }
+        }
+
+        now = now_ns();
+        int64_t wake = std::min({next_start, next_end, timer::next_event_ns(), alarm_at, std::max(iop_due, now + 200'000)});
+        if (something_pending()) wake = std::min(wake, now + kLendAfterNs / 2);
+        std::unique_lock ck(g_clock_mutex);
+        if (g_clock_stop) return;
+        if (!g_clock_poke && wake > now) {
+            g_clock_cv.wait_for(ck, std::chrono::nanoseconds(wake - now), [] { return g_clock_poke || g_clock_stop; });
+        }
+        g_clock_poke = false;
+        if (g_clock_stop) return;
+    }
+}
+
+void thread_body(Thread* t) {
+    {
+        char name[32];
+        std::snprintf(name, sizeof name, "guest thread %d", t->id);
+        profile_host_thread(name);
+    }
+    Machine& m = machine();
+    const GuestFn f = m.find(t->entry);
+    if (!f) qilin::rt::fatal("thread %d starts at %08x, where nothing is lifted", t->id, t->entry);
+    f(t->cpu);
+    // Returning from the thread's function is ExitThread.
+    Scheduler& s = scheduler();
+    std::unique_lock lk(s.m);
+    t->state = ThreadState::Dormant;
+    s.leave(lk, t);  // this host thread ends: a dormant thread is only started anew (on a new host thread)
+}
+
+}  // namespace
+
+bool in_interrupt(const Cpu& cpu) { return &cpu == &g_irq_cpu; }
+
+void delivery_point(Cpu& cpu) {
+    if (!something_pending() || !g_enabled.load(std::memory_order_relaxed) || in_interrupt(cpu)) [[likely]] return;
+    Scheduler& s = scheduler();
+    Thread* self = Scheduler::self();
+    if (!self || s.current() != self) return;
+    if (!g_service.try_lock()) return;
+    service();
+    g_service.unlock();
+    std::unique_lock lk(s.m);
+    s.reschedule(lk, self);
+}
+
+void set_interrupts_enabled(bool on) { g_enabled.store(on, std::memory_order_relaxed); }
+bool interrupts_enabled() { return g_enabled.load(std::memory_order_relaxed); }
+
+int32_t add_handler(bool dmac, unsigned cause, uint32_t fn, int32_t next, uint32_t arg, uint32_t gp) {
+    if (cause >= (dmac ? 10u : static_cast<unsigned>(intc::kCauseCount)))
+        qilin::rt::fatal("Add%sHandler for cause %u, which isn't one", dmac ? "Dmac" : "Intc", cause);
+    const std::lock_guard lk(g_kmutex);
+    auto& list = dmac ? g_dmac[cause] : g_intc[cause];
+    const Handler h{g_next_handler++, fn, arg, gp, true};
+    if (next == 0) list.insert(list.begin(), h);
+    else if (next < 0) list.push_back(h);
+    else {
+        auto it = std::find_if(list.begin(), list.end(), [&](const Handler& x) { return x.id == next; });
+        list.insert(it, h);
+    }
+    return h.id;
+}
+
+int32_t remove_handler(bool dmac, unsigned cause, int32_t id) {
+    if (cause >= (dmac ? 10u : static_cast<unsigned>(intc::kCauseCount))) return -1;
+    const std::lock_guard lk(g_kmutex);
+    auto& list = dmac ? g_dmac[cause] : g_intc[cause];
+    const auto it = std::find_if(list.begin(), list.end(), [&](const Handler& x) { return x.id == id; });
+    if (it == list.end()) return -1;
+    list.erase(it);
+    return static_cast<int32_t>(list.size());
+}
+
+int32_t enable_handler(bool dmac, unsigned cause, int32_t id, bool on) {
+    if (cause >= (dmac ? 10u : static_cast<unsigned>(intc::kCauseCount))) return -1;
+    const std::lock_guard lk(g_kmutex);
+    auto& list = dmac ? g_dmac[cause] : g_intc[cause];
+    for (Handler& h : list) {
+        if (h.id == id) {
+            h.enabled = on;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int32_t set_alarm(uint32_t hsyncs, uint32_t fn, uint32_t arg, uint32_t gp) {
+    int32_t id;
+    {
+        const std::lock_guard lk(g_kmutex);
+        if (g_alarms.size() >= 64) return -1;
+        id = g_next_alarm++;
+        if (g_next_alarm > 0x7FFF) g_next_alarm = 1;
+        const int64_t due = now_ns() + static_cast<int64_t>(static_cast<double>(hsyncs & 0xFFFFu) / kHblankHz * 1e9);
+        g_alarms.push_back(Alarm{id, fn, arg, gp, hsyncs, due});
+    }
+    poke_clock();
+    return id;
+}
+
+int32_t release_alarm(int32_t id) {
+    const std::lock_guard lk(g_kmutex);
+    const auto it = std::find_if(g_alarms.begin(), g_alarms.end(), [&](const Alarm& a) { return a.id == id; });
+    if (it == g_alarms.end()) return -1;
+    g_alarms.erase(it);
+    return 0;
+}
+
+void set_vsync_flag(uint32_t flag, uint32_t csr) {
+    const std::lock_guard lk(g_kmutex);
+    g_vsync_flag = flag;
+    g_vsync_csr = csr;
+}
+
+void set_gs_imr(uint64_t imr) {
+    g_gs_imr.store(imr, std::memory_order_relaxed);
+    Machine& m = machine();
+    if (m.ports().gs_write) m.ports().gs_write(0x12001010, imr);
+}
+uint64_t gs_imr() { return g_gs_imr.load(std::memory_order_relaxed); }
+
+void start_clock() {
+    if (g_clock_running) return;
+    intc::set_notify(on_pending);
+    g_scheduler_idle_hook = poke_clock;
+    {
+        const std::lock_guard lk(g_clock_mutex);
+        g_clock_stop = false;
+    }
+    machine().init_cpu(g_irq_cpu, nullptr);
+    g_clock = GuestThread(clock_main);
+    g_clock_running = true;
+}
+
+void stop_clock() {
+    if (!g_clock_running) return;
+    {
+        const std::lock_guard lk(g_clock_mutex);
+        g_clock_stop = true;
+    }
+    g_clock_cv.notify_one();
+    g_clock.join();
+    g_clock_running = false;
+}
+
+void boot(const BootImage& image, const std::vector<std::string>& argv) {
+    Machine& m = machine();
+    set_thread_body(thread_body);
+    set_boot_args(argv);
+    Scheduler& s = scheduler();
+    Thread* t;
+    {
+        const std::lock_guard lk(s.m);
+        t = s.new_thread();
+        t->priority = t->init_priority = 0;
+        t->entry = image.entry;
+        t->gp = image.gp;
+        m.init_cpu(t->cpu, t);
+        t->cpu.gpr[28].d[0] = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(image.gp)));
+        t->has_host = true;
+    }
+    start_clock();
+    GuestThread host([t] {
+        try {
+            profile_host_thread("guest thread 1");
+            scheduler().adopt(t);
+            const GuestFn f = machine().find(t->entry);
+            if (!f) qilin::rt::fatal("the boot ELF's entry %08x has no lifted function", t->entry);
+            f(t->cpu);
+            qilin::rt::log("kernel: the first thread returned from the entry point");
+            request_exit(0);
+        } catch (const ThreadExit&) {
+        }
+    });
+    host.detach();
+}
+
+void request_exit(int code) {
+    {
+        const std::lock_guard lk(g_exit_mutex);
+        if (g_exited) return;
+        g_exited = true;
+        g_exit_code = code;
+    }
+    g_exit_cv.notify_all();
+}
+
+int wait_exit() {
+    std::unique_lock lk(g_exit_mutex);
+    g_exit_cv.wait(lk, [] { return g_exited; });
+    return g_exit_code;
+}
+
+Stats stats() {
+    Stats s;
+    s.vblanks = g_vblanks.load();
+    s.interrupts = g_interrupts.load();
+    s.lent = g_lent.load();
+    s.iop_lent = g_iop_lent.load();
+    s.syscalls = syscall_count();
+    return s;
+}
+
+void reset_for_tests() {
+    const std::lock_guard lk(g_kmutex);
+    for (auto& l : g_intc) l.clear();
+    for (auto& l : g_dmac) l.clear();
+    g_alarms.clear();
+    g_vsync_flag = g_vsync_csr = 0;
+    g_enabled = true;
+    g_pending_since = -1;
+    g_alarm_due = false;
+    {
+        const std::lock_guard ek(g_exit_mutex);
+        g_exited = false;
+    }
+}
+
+}  // namespace tokyobus::kernel

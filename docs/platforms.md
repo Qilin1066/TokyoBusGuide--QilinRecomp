@@ -1,0 +1,38 @@
+# Where players can play: the desktops, and the iPad from a Mac
+
+The downloads and their launcher are Toy Commander--QilinRecomp's (`tools/player-kit/`, the launcher copied
+unchanged, launcher 18): its `docs/platforms.md` is the master for how they work on each system. This page records
+this project's side.
+
+- **Windows** (`package.sh`, cross-compiled with LLVM-MinGW, which the zip bundles), **Linux** x86-64 and ARM64
+  (`package-linux.sh`, built with the zig the tarballs bundle; glibc 2.35 or newer) and **macOS** (`package-macos.sh`,
+  one universal disk image, MoltenVK in the app, Apple's clang from the Command Line Tools).
+- **One download, both games.** `kit/game.txt` (`games.sh`, `write_game_txt`) names `games = tokyobus1; tokyobus2`,
+  and each game's `kit/games/<game>.txt` gives its title, executable (`tokyobus_tbg1`, `tokyobus_tbg2`), boot file and
+  identify's build name. The input is a disc image (`input=file`, `input_extensions=iso`); `qilin identify` tells the
+  games apart by `SYSTEM.CNF`'s `BOOT2` serial and checks the boot ELF's SHA-256. The steps are
+  `{qilin} lift {input} --out {gen}` and `{qilin} vu {input} --out {gen}`; the game runs with the image as its
+  argument (`run_args={input}`). The launcher's game name is also the game's data folder (`qilin/tokyobus1`,
+  `qilin/tokyobus2`), which the game uses itself (`data_folder=user`; `QILIN_SAVE_DIR` is honoured).
+- Nothing in a download is made from the games, and no BIOS is needed: the IOP's modules are replaced by native
+  services and the EE kernel's calls are provided natively.
+
+## Checks
+
+`smoke-linux.sh` (the Linux tarball: layout, `game.txt` and both `games/*.txt`, the kit linked into a stand-in game,
+`qilin identify`'s contract, the glibc floor), `check-macos.sh` (the disk image on Apple silicon and Intel) and
+`check-ios-kit.sh` (an app linked from the iOS kit for a device and for the Simulator), in the three
+`player-kit-*.yml` workflows. The stand-in game is `tools/player-kit/link_check.cpp` (empty function tables) linked
+with `libtokyobus_kit.a`, which holds the games' `main` (part I's).
+
+## iPad (and iPhone)
+
+As Toy Commander has it: the macOS app carries an iOS kit (`package-ios-kit.sh`, `Contents/Resources/ios-kit/`) and
+its launcher's "Play on iPad" compiles the lifted code with Xcode, links it with the kit's Xcode project, signs it with
+the player's team, installs it and copies the disc image into the app's Documents. Each game is its own app
+(`kit/games/<game>.txt`'s `ios_settings`: `QILIN_GAME`, `QILIN_DISPLAY_NAME`, `PRODUCT_NAME`).
+
+**Open:** the runtime's guest memory reservation. The PS2 has 32 MiB of main memory, but whether the runtime reserves
+a larger region with guard pages (and so needs the Extended Virtual Addressing entitlement the kit still asks for) is
+part D's and I's design; if it stays small, the entitlement can go and a free Apple ID can sign the app. Never run on
+a real iPad yet.

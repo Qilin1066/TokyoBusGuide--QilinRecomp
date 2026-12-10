@@ -1,0 +1,89 @@
+@TITLE@ iOS kit (iPadOS and iOS, arm64 devices, iOS 16 or newer)
+=================================================================
+
+What the Mac app's "Play on iPad" builds the game's iPad app from. $kit
+below is this folder (Contents/Resources/ios-kit). The app's own copy is
+read-only (sealed with the app): build in a folder of your own.
+
+A paid Apple Developer Program membership is likely needed
+----------------------------------------------------------
+The runtime reserves the guest's memory as address space in one piece,
+with guard regions (docs/architecture.md). iPadOS may give an app a large
+reservation only with the Extended Virtual Addressing
+capability, which xcode/QilinGame.entitlements asks for (with the increased
+memory limit), and Apple may let only a paid Apple Developer Program team
+sign an app with it, not a free Apple ID ("Personal Team"). Building with
+QILIN_ENTITLEMENTS= (empty) leaves the entitlements out, so that a free team
+can sign it; the game then says at start-up if the iPad refused it the
+address space. The Mac app does that by itself when signing with a free
+team fails, or Xcode says it refused an entitlement, and tells the player.
+
+What's here
+-----------
+lib/libtokyobus_ios_kit.a Everything but the lifted code, one static archive
+                         for arm64 devices (iphoneos SDK): the game's
+                         program and runtime, SDL3, Dear ImGui, volk,
+                         FreeType, and MoltenVK (its release's static library, App Store
+                         build: no private API).
+include/                 The runtime's headers (qilin/...), which the lifted
+                         code includes (as the Mac kit's include/).
+build-flags.txt          `name = value` lines, $kit this folder:
+                           sdk = iphoneos
+                           cxxflags = what each lifted .cpp is compiled with
+                         There is no native line: the code runs on every
+                         arm64 iPad and iPhone with iOS 16 or newer.
+xcode/                   The app's Xcode project: QilinGame.xcodeproj
+                         (scheme QilinGame), Info.plist, Game.xcconfig (this
+                         game's defaults), QilinGame.xcconfig (the build
+                         settings), QilinGame.entitlements, app.c,
+                         Assets.xcassets (the icon).
+VERSION                  The release this kit is from.
+
+Building and installing
+-----------------------
+1. Compile each .cpp qilin lift and qilin vu wrote (as for the Mac):
+     xcrun --sdk iphoneos clang++ <cxxflags, $kit replaced> -c <file>.cpp -o <file>.o
+2. Put them in one static library:
+     xcrun --sdk iphoneos libtool -static -o <work>/liblifted.a <the .o files>
+3. Copy $kit/xcode to a folder you can write to, <work>/xcode, and build:
+     xcodebuild -project <work>/xcode/QilinGame.xcodeproj -scheme QilinGame \
+       -configuration Release -destination generic/platform=iOS \
+       -derivedDataPath <work>/derived -allowProvisioningUpdates \
+       DEVELOPMENT_TEAM=<the player's team ID> \
+       PRODUCT_BUNDLE_IDENTIFIER=<an identifier made once per player> \
+       PRODUCT_NAME=<the game: tokyobus1 or tokyobus2> \
+       QILIN_GAME=<the same> "QILIN_DISPLAY_NAME=<its title>" \
+       QILIN_LIFTED_LIB=<work>/liblifted.a \
+       QILIN_KIT_LIB=$kit/lib/libtokyobus_ios_kit.a \
+       QILIN_IOS_KIT=$kit \
+       build
+   The app is <work>/derived/Build/Products/Release-iphoneos/<PRODUCT_NAME>.app
+   (PRODUCT_NAME.app). `archive` works too (-archivePath <path>), but
+   `build` is enough for a development install. Paths may have spaces.
+   The project reaches into the kit only through QILIN_IOS_KIT (its
+   default, the folder above the project, holds only for the kit's own
+   copy); everything else it needs is inside xcode/.
+   Optional settings: QILIN_DISPLAY_NAME (the name under the icon and in
+   the Files app; default "@TITLE@"), MARKETING_VERSION and
+   CURRENT_PROJECT_VERSION (default this kit's version), QILIN_ENTITLEMENTS
+   (above).
+4. Install it: xcrun devicectl device install app --device <device> <the .app>
+5. Copy the player's disc image (the .iso the game was built from) into
+   the app's Documents folder (devicectl device copy to, the app's data
+   container), or with the Files app: On My iPad, the game's name. One disc
+   image only: with none, or more than one, the game says so and waits
+   ("Check again").
+
+The source
+----------
+The licences are in the Mac app's Contents/Resources/LICENSES; the source
+is https://github.com/@REPO@.
+
+On the iPad
+-----------
+Documents/qilin/<tokyobus1 or tokyobus2> is the game's data folder
+(tokyobus.ini, the memory card), with log.txt, the last start's stderr (the launch environment's
+QILIN_LOG=console keeps it on stderr instead), and tokyobus.log, the game's
+own log. The game is played with a controller (MFi, Xbox, PlayStation);
+Back and Start together (or Esc on a keyboard) open the settings. It pauses
+when the app goes to the background.

@@ -1,0 +1,40 @@
+# Part H: the SPU2 and the native IOP sound modules (docs/sound.md).
+#   tokyobus_sound       STATIC: the SPU2, the sound system, tbg1's SSD, tbg2's LIBSND2/LIBPCM/LIBSTM with the HD/BD
+#                        synth and the SQ player, and the mixer thread (sound_output: host/'s pacer, a null device)
+#   tokyobus_sound_host  STATIC (QILIN_HOST): the mixer's way to the host's sound card (host/'s AudioOut)
+#   tokyobus_sound_iop   STATIC (when part G's tokyobus_iop exists): the modules on the IOP (sound_iop.cpp)
+#   tokyobus_sound_test  unit tests (no game data)
+
+add_library(tokyobus_sound STATIC
+    tokyobus/src/spu2.cpp
+    tokyobus/src/sound_system.cpp
+    tokyobus/src/sound_ssd.cpp
+    tokyobus/src/sound_stm.cpp
+    tokyobus/src/sound_pcm.cpp
+    tokyobus/src/sound_snd2.cpp
+    tokyobus/src/synth_hd.cpp
+    tokyobus/src/synth_sq.cpp
+    tokyobus/src/sound_output.cpp)
+target_include_directories(tokyobus_sound PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/tokyobus/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/host/include")
+target_compile_features(tokyobus_sound PUBLIC cxx_std_23)
+target_link_libraries(tokyobus_sound PUBLIC qilin_report tokyobus_settings Threads::Threads PRIVATE qilin_warnings)
+if(COMMAND qilin_game_target)
+    qilin_game_target(tokyobus_sound)
+endif()
+
+if(QILIN_HOST)
+    add_library(tokyobus_sound_host STATIC tokyobus/src/sound_output_host.cpp)
+    target_link_libraries(tokyobus_sound_host PUBLIC tokyobus_sound qilin_host PRIVATE qilin_warnings)
+endif()
+
+if(TARGET tokyobus_iop)
+    add_library(tokyobus_sound_iop STATIC tokyobus/src/sound_iop.cpp)
+    target_link_libraries(tokyobus_sound_iop PUBLIC tokyobus_sound tokyobus_iop PRIVATE qilin_warnings)
+endif()
+
+add_executable(tokyobus_sound_test tokyobus/tests/sound_test.cpp)
+target_link_libraries(tokyobus_sound_test PRIVATE tokyobus_sound qilin_warnings)
+add_test(NAME tokyobus_sound_test COMMAND tokyobus_sound_test)

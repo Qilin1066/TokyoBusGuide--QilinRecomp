@@ -1,0 +1,369 @@
+// The settings file (settings.hpp): what's written reads back the same, a line that can't be read is refused with its
+// number (and, loading the file, left at its default with the rest kept), the DualShock 2 is built from the bindings as
+// the console reports it, the renderer's settings and the rumble follow the settings, and the pause (pause.hpp) holds a
+// thread and lets it go. No game and no window.
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <iterator>
+#include <string>
+#include <thread>
+
+#include "pause.hpp"
+#include "qilin/host/pad.hpp"
+#include "settings.hpp"
+
+using namespace tokyobus;
+namespace host = qilin::host;
+
+namespace {
+
+int failures = 0;
+void check(bool ok, const char* what) {
+    if (ok) return;
+    std::fprintf(stderr, "settings_test: %s\n", what);
+    ++failures;
+}
+
+bool refused(const std::string& text, const char* line) {
+    Settings s;
+    std::string error;
+    return !parse_settings(text, s, error) && error.starts_with(line);
+}
+
+// Key codes for the test: a name's place in this list, or -1.
+constexpr const char* kKeys[] = {"Z", "X", "A", "S", "Q", "W", "1", "2", "C", "V", "Return", "Backspace", "Up", "Down", "Left", "Right",
+                                 "I", "K", "J", "L", "Keypad 8", "Keypad 2", "Keypad 4", "Keypad 6", "Left Shift"};
+int code_of(const std::string& name) {
+    for (int i = 0; i < int(std::size(kKeys)); ++i)
+        if (name == kKeys[i]) return i;
+    return -1;
+}
+ControlTable table(const Settings& s) {
+    std::vector<std::string> unknown;
+    ControlTable t = control_table(s, code_of, unknown);
+    check(unknown.empty(), "every default key has a code");
+    return t;
+}
+HostInput keys(std::initializer_list<const char*> held) {
+    HostInput in;
+    std::vector<int> codes;
+    for (const char* h : held) codes.push_back(code_of(h));
+    in.key_down = [codes](int code) {
+        for (const int c : codes)
+            if (c == code) return true;
+        return false;
+    };
+    return in;
+}
+
+#include "settings_cross_regressions.inc"
+
+}  // namespace
+
+int main() {
+    test_cross_game_settings();
+    // ---- The file ----
+    const Settings d = default_settings();
+    const std::string text = settings_text(d);
+    Settings back;
+    std::string error;
+    check(parse_settings(text, back, error), ("the defaults don't read back: " + error).c_str());
+    check(settings_text(back) == text, "the defaults read back differently");
+    for (unsigned c = 0; c < kControlCount; ++c) check(!d.controls[c].empty(), "a control with no default");
+    check(parse_settings("", back, error) && settings_text(back) == text, "an empty file is the defaults");
+
+    Settings changed = d;
+    changed.fullscreen = true;
+    changed.monitor = "DELL U2720Q";
+    changed.scaling = host::Scaling::integer;
+    changed.smooth = false;
+    changed.smaa = true, changed.fsr = true, changed.sharpness = 35, changed.anisotropy = 8, changed.render_resolution = 3;
+    changed.texture_packs = false, changed.dump_textures = true, changed.aspect_ratio = "21:9", changed.frame_rate = kFrameRateDisplay;
+    changed.hud = "stretched", changed.hud_placement = "custom", changed.hud_inset_x = 12, changed.hud_inset_y = 25;
+    changed.look = host::Look::crt;
+    changed.scanlines = 45, changed.mask = 0;
+    changed.vsync = false, changed.low_latency = false, changed.match_refresh = false, changed.variable_refresh = true;
+    changed.gpu = "NVIDIA GeForce RTX 4070";
+    changed.performance_overlay = true;
+    changed.stick_deadzone = 10, changed.rumble = false, changed.rumble_strength = 40;
+    changed.volume = 35, changed.stereo = false, changed.mute_unfocused = true, changed.sound_device = "Speakers (Realtek(R) Audio)";
+    changed.time_zone = -300;
+    changed.controls[kCtlCross] = {{Binding::kMouse, 0, {}}, {Binding::kKey, 0, "Left Shift"}};
+    changed.controls[kCtlR3].clear();
+    check(parse_settings(settings_text(changed), back, error), ("changed settings don't read back: " + error).c_str());
+    check(settings_text(back) == settings_text(changed), "changed settings read back differently");
+    check(back.fullscreen && back.monitor == "DELL U2720Q" && back.scaling == host::Scaling::integer && !back.smooth &&
+              back.look == host::Look::crt && back.scanlines == 45 && back.mask == 0 && back.smaa && back.fsr && back.sharpness == 35 &&
+              back.anisotropy == 8 && back.render_resolution == 3 && !back.texture_packs && back.dump_textures && back.aspect_ratio == "21:9" && back.frame_rate == kFrameRateDisplay,
+          "the window and the picture");
+    check(!back.vsync && !back.low_latency && !back.match_refresh && back.variable_refresh && back.gpu == "NVIDIA GeForce RTX 4070" && back.performance_overlay,
+          "vsync, the refresh, the device, the frame times");
+    check(back.hud == "stretched" && back.hud_placement == "custom" && back.hud_inset_x == 12 && back.hud_inset_y == 25, "the HUD's place");
+    check(back.stick_deadzone == 10 && !back.rumble && back.rumble_strength == 40, "the sticks' dead zone, the rumble");
+    check(back.volume == 35 && !back.stereo && back.mute_unfocused && back.sound_device == "Speakers (Realtek(R) Audio)", "the sound");
+    check(back.controls[kCtlR3].empty() && back.controls[kCtlCross].size() == 2, "the controls");
+    check(back.time_zone == -300 && d.time_zone == 540, "the console's clock (Japan's by default)");
+    {
+        const host::Picture p = picture_of(back);
+        check(p.scaling == host::Scaling::integer && !p.smooth && p.look == host::Look::crt && p.scanlines == 0.45f && p.mask == 0.0f &&
+                  !p.vsync && !p.match_refresh && p.variable_refresh && p.smaa && p.fsr && p.sharpness == 0.35f && !p.low_latency,
+              "the picture as the display takes it");
+    }
+    {
+        Settings t;
+        check(parse_settings("[display]\npreset = desktop\nanisotropy = 4\n", t, error) && t.preset == "desktop" && t.render_resolution == 3 &&
+                  t.smaa && t.anisotropy == 4,
+              "a preset, and a key after it overriding it");
+        check(!parse_settings("[display]\npreset = ultra\n", t, error), "an unknown preset");
+    }
+    {
+        Settings t;
+        check(parse_settings("[console]\ntime_zone = +540\n", t, error) && t.time_zone == 540, "a time zone with a plus");
+        check(parse_settings("[controls]\ncross = PAD:a , KEY:Space,\n", t, error) && t.controls[kCtlCross].size() == 2 &&
+                  t.controls[kCtlCross][0] == Binding{Binding::kPad, host::kPadA, {}} && t.controls[kCtlCross][1].key == "Space",
+              "inputs in any case, with spaces and a trailing comma");
+        check(parse_settings("[controls]\nstart =\n", t, error) && t.controls[kCtlStart].empty(), "an empty list: unused");
+        check(parse_settings("[PERFORMANCE] # a comment\nVsync = FALSE\n", t, error) && !t.vsync, "names and values in any case, comments");
+        check(parse_settings("[display]\nrender_resolution = window\n", t, error) && t.render_resolution == 0 &&
+                  settings_text(t).find("render_resolution = window") != std::string::npos,
+              "the render resolution from the window, read and written");
+    }
+    check(refused("vsync = true\n", "line 1:"), "a key before any section");
+    check(refused("[network]\n", "line 1:"), "a section there isn't");
+    check(refused("[performance]\nvsync = yes\n", "line 2:"), "a switch that isn't true or false");
+    check(refused("[display]\nvsync = true\n", "line 2:"), "vsync is [performance]'s now, not [display]'s");
+    check(refused("[performance]\nframe_rate = 120\n", "line 2:"), "a frame rate there isn't");
+    check(refused("[display]\nrender_resolution = 5\n", "line 2:"), "a render resolution over 4");
+    check(refused("[controls]\nrumble_strength = 101\n", "line 2:"), "a rumble over 100%");
+    check(refused("[display]\n\nscanlines = 101\n", "line 3:"), "scanlines over 100");
+    check(refused("[display]\nscaling = zoom\n", "line 2:"), "a scaling there isn't");
+    check(refused("[display]\naspect_ratio = 5:4\n", "line 2:"), "a picture narrower than the game's");
+    check(refused("[display]\nhud = corners\n", "line 2:"), "a HUD place there isn't");
+    check(refused("[display]\nhud_inset_x = 26\n", "line 2:"), "an inset over 25%");
+    {
+        // The picture's shape, as a factor of 4:3: 16:9 is 4/3 of it, 21:9 (64:27) 16/9, 32:9 8/3; auto, the screen's,
+        // never narrower than 4:3.
+        Settings w;
+        std::string why;
+        check(parse_settings("[display]\naspect_ratio = 64:27\n", w, why) && w.aspect_ratio == "21:9", "64:27 read as 21:9");
+        check(std::fabs(widescreen_factor(w, 0.0f) - 16.0f / 9.0f) < 1e-6f, "21:9: 16/9 of 4:3");
+        w.aspect_ratio = "16:9";
+        check(std::fabs(widescreen_factor(w, 1.0f) - 4.0f / 3.0f) < 1e-6f, "16:9: 4/3 of 4:3");
+        w.aspect_ratio = "32:9";
+        check(std::fabs(widescreen_factor(w, 1.0f) - 8.0f / 3.0f) < 1e-6f, "32:9: 8/3 of 4:3");
+        w.aspect_ratio = "4:3";
+        check(widescreen_factor(w, 3.0f) == 1.0f, "4:3 whatever the screen");
+        w.aspect_ratio = "auto";
+        check(std::fabs(widescreen_factor(w, 16.0f / 9.0f) - 4.0f / 3.0f) < 1e-6f, "auto: the screen's shape");
+        check(widescreen_factor(w, 5.0f / 4.0f) == 1.0f && widescreen_factor(w, 0.0f) == 1.0f, "auto on a narrower (or unknown) screen: 4:3");
+        // The renderer's settings.
+        RenderSettings r = render_settings_of(w, 16.0f / 9.0f);
+        check(r.scale == 1 && std::fabs(r.aspect - 16.0f / 9.0f) < 1e-5f && r.hud == HudMode::middle && r.hud_inset_x == 0.0f &&
+                  r.hud_inset_y == 0.0f && r.anisotropy == 1 && r.texture_packs && !r.dump_textures,
+              "the renderer's settings by default, auto on a 16:9 screen");
+        w.hud = "edges", w.hud_placement = "custom", w.hud_inset_x = 10, w.hud_inset_y = 25, w.render_resolution = 0, w.anisotropy = 8;
+        w.texture_packs = false, w.dump_textures = true;
+        r = render_settings_of(w, 0.0f);
+        check(r.scale == 0 && r.widescreen == 1.0f && r.hud == HudMode::edges && std::fabs(r.hud_inset_x - 0.10f) < 1e-6f &&
+                  std::fabs(r.hud_inset_y - 0.25f) < 1e-6f && r.anisotropy == 8 && !r.texture_packs && r.dump_textures,
+              "custom insets as fractions, the window's resolution, filtering and packs");
+        w.hud_placement = "original";
+        r = render_settings_of(w, 0.0f);
+        check(r.hud_inset_x == 0.0f && r.hud_inset_y == 0.0f, "original placement: no insets");
+        w.hud = "stretched";
+        check(render_settings_of(w, 0.0f).hud == HudMode::stretched, "a stretched HUD");
+    }
+    {
+        // The rumble: the large motor's speed and the small one's switch, at the strength set, or none.
+        Settings r;
+        float low = -1, high = -1;
+        rumble_strengths(r, true, 255, low, high);
+        check(low == 1.0f && high == 1.0f, "both motors all the way");
+        rumble_strengths(r, false, 51, low, high);
+        check(std::fabs(low - 0.2f) < 1e-6f && high == 0.0f, "the large motor at its speed, the small one off");
+        r.rumble_strength = 50;
+        rumble_strengths(r, true, 255, low, high);
+        check(std::fabs(low - 0.5f) < 1e-6f && std::fabs(high - 0.5f) < 1e-6f, "at half strength");
+        r.rumble = false;
+        rumble_strengths(r, true, 255, low, high);
+        check(low == 0.0f && high == 0.0f, "rumble off: none");
+    }
+    check(refused("[display]\ninternal_scale = 2\n", "line 2:"), "a key there isn't");
+    check(refused("[console]\nlanguage = english\n", "line 2:"), "a PS3 console setting the PS2 hasn't");
+    check(refused("[console]\ntime_zone = 900\n", "line 2:"), "a time zone past +14 hours");
+    check(refused("[console]\ntime_zone = -12x\n", "line 2:"), "a time zone that isn't a number");
+    check(refused("[controls]\n\ncross = key:Escape\n", "line 3:"), "a key the program keeps");
+    check(refused("[controls]\ncross = key:F11\n", "line 2:"), "full screen's key");
+    check(refused("[controls]\nhome = pad:Guide\n", "line 2:"), "a control the DualShock 2 doesn't have");
+    check(refused("[controls]\ncross = pad:Z\n", "line 2:"), "a pad button there isn't");
+    check(refused("[controls]\ncross = joystick:1\n", "line 2:"), "a kind of input there isn't");
+    check(refused("[controls]\ncross = pad:A\ncross = pad:B\n", "line 3:"), "a control set twice");
+    check(refused("[controls]\ncross = pad:A, pad:A\n", "line 2:"), "an input given to one control twice");
+
+    // Saved and loaded through a file (in a folder of the test's own).
+    {
+        const std::filesystem::path folder = std::filesystem::temp_directory_path() / "tokyobus_settings_test";
+        std::error_code ec;
+        std::filesystem::remove_all(folder, ec);
+        std::filesystem::create_directories(folder, ec);
+        check(!ec, "the test's folder");
+        const Settings first = load_settings(folder);  // missing: the defaults, written
+        check(settings_text(first) == text && std::filesystem::exists(settings_file(folder)), "a missing file is written with the defaults");
+        check(settings_file(folder).filename() == "tokyobus.ini", "the file's name");
+        check(save_settings(folder, changed), "saved");
+        check(settings_text(load_settings(folder)) == settings_text(changed), "loaded as saved");
+        check(!std::filesystem::exists(settings_file(folder).string() + ".tmp"), "no temporary file left");
+        std::filesystem::remove_all(folder, ec);
+    }
+
+    // ---- The DualShock 2 from the bindings ----
+    {
+        const ControlTable t = table(d);
+        HostInput in = keys({});
+        PadState p = compose(t, in);
+        check(p == PadState{}, "nothing held: no buttons, no pressure, the sticks in the middle");
+        check(p.left_x == 128 && p.left_y == 128 && p.right_x == 128 && p.right_y == 128, "the sticks' middle is 128");
+        in.buttons = host::kPadA | host::kPadStart | host::kPadLeft;
+        p = compose(t, in);
+        check(p.buttons == (kPs2Cross | kPs2Start | kPs2Left), "pad A is cross, Start START, Left the D-pad's left");
+        check(p.buttons == 0x4088, "the report's bits: cross 0x4000, start 0x0008, left 0x0080");
+        check(p.pressure[kPressCross] == 255 && p.pressure[kPressLeft] == 255 && p.pressure[kPressRight] == 0,
+              "a pressure-sensitive button pressed all the way");
+        in = keys({"Z", "Q", "Backspace", "Up"});
+        p = compose(t, in);
+        check(p.buttons == (kPs2Cross | kPs2L1 | kPs2Select | kPs2Up) && p.pressure[kPressL1] == 255 && p.pressure[kPressUp] == 255,
+              "keys: Z cross, Q L1, Backspace SELECT, Up the D-pad");
+        in = keys({"A", "S", "W", "X", "C", "V", "Down", "Right"});
+        p = compose(t, in);
+        check(p.buttons == (kPs2Square | kPs2Triangle | kPs2R1 | kPs2Circle | kPs2L3 | kPs2R3 | kPs2Down | kPs2Right) &&
+                  p.pressure[kPressSquare] == 255 && p.pressure[kPressTriangle] == 255 && p.pressure[kPressR1] == 255 &&
+                  p.pressure[kPressCircle] == 255 && p.pressure[kPressDown] == 255 && p.pressure[kPressRight] == 255,
+              "the other buttons, and L3 and R3 with no pressure of their own");
+        // The triggers: held from a sixteenth of their pull, with it as their pressure; the digital bit alone is not it.
+        in = keys({});
+        in.right_trigger = 0.5f, in.left_trigger = 0.05f;
+        p = compose(t, in);
+        check(p.buttons == kPs2R2 && p.pressure[kPressR2] == 128 && p.pressure[kPressL2] == 0, "RT half way: R2 at half pressure; LT under a sixteenth");
+        in.buttons = host::kPadLT;
+        in.left_trigger = 0.04f;
+        p = compose(t, in);
+        check(!(p.buttons & kPs2L2), "the trigger's past-half-way bit doesn't press L2 on its own");
+        in = keys({"1"});
+        in.left_trigger = 0.25f;
+        p = compose(t, in);
+        check((p.buttons & kPs2L2) && p.pressure[kPressL2] == 255, "a key on L2 presses it all the way, whatever the trigger");
+        // The sticks: the controller's as they are, y down; keys push them all the way.
+        in = keys({});
+        in.left_x = -1.0f, in.left_y = 1.0f, in.right_x = 0.5f;
+        p = compose(t, in);
+        check(p.left_x == 0 && p.left_y == 0 && p.right_x == 191 && p.right_y == 128, "the controller's sticks");
+        in = keys({"L", "K", "Keypad 4"});
+        p = compose(t, in);
+        check(p.left_x == 255 && p.left_y == 255 && p.right_x == 0 && p.right_y == 128 && p.buttons == 0, "keys for the sticks, pressing no button");
+        // The mouse, when bound; and the changed layout.
+        const ControlTable t2 = table(changed);
+        in = keys({"Left Shift"});
+        check(compose(t2, in).buttons == kPs2Cross, "Left Shift is cross now");
+        in = keys({});
+        in.buttons = host::kPadClick;
+        check(compose(t2, in).buttons == kPs2Cross && compose(t, in).buttons == 0, "the mouse presses cross where it's bound, and nothing by default");
+        in.buttons = host::kPadR3;
+        check(compose(t2, in).buttons == 0 && compose(t, in).buttons == kPs2R3, "R3 unbound, and by default pad R3");
+        // A key the window system doesn't know is reported, by name.
+        Settings odd = d;
+        odd.controls[kCtlSquare].push_back({Binding::kKey, 0, "Hyper"});
+        std::vector<std::string> unknown;
+        control_table(odd, code_of, unknown);
+        check(unknown.size() == 1 && unknown[0] == "Hyper", "an unknown key's name");
+    }
+
+    // ---- Values in quotes, a byte-order mark ----
+    {
+        Settings t;
+        check(parse_settings("\xEF\xBB\xBF[performance]\nvsync = false\n", t, error) && !t.vsync, "a file saved with a byte-order mark");
+        check(parse_settings("[sound]\ndevice = Speakers (USB Audio #2)\n", t, error) && t.sound_device == "Speakers (USB Audio",
+              "a # outside quotes starts a comment");
+        check(parse_settings("[sound]\ndevice = \"Speakers (USB Audio #2)\"   # the second one\n[display]\nmonitor = \"  LG \"\"27\"\" #1 \"\n", t, error) &&
+                  t.sound_device == "Speakers (USB Audio #2)" && t.monitor == "  LG \"27\" #1 ",
+              "a value in quotes keeps its #, its quotes and its spaces");
+        check(refused("[sound]\ndevice = \"Speakers #2\n", "line 2: a value that opens with a quote needs its closing quote"), "a quote left open");
+        check(refused("[sound]\ndevice = \"Speakers\" 2\n", "line 2: unexpected text after the closing quote"), "text after a closing quote");
+        Settings named = d;
+        named.sound_device = "Speakers (Realtek Audio) #2", named.monitor = " DELL #1", named.gpu = "\"Quoted\" GPU";
+        check(parse_settings(settings_text(named), t, error) && t.sound_device == named.sound_device && t.monitor == named.monitor && t.gpu == named.gpu,
+              "names with a #, a quote or a space at an end read back as they were");
+        check(!parse_settings("[display]\nanisotropy = 3\n", t, error) && t.gpu == named.gpu, "a file that doesn't read leaves the settings given untouched");
+    }
+    // ---- The file in the data folder ----
+    {
+        // (Named outside the code page, as a Japanese or accented user name makes the data folder's.)
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / u8"tokyobus_settings_test_設定_Ærø";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        const auto file_text = [&](const char* name) {
+            std::ifstream in(dir / name, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        const Settings s = load_settings(dir);
+        check(settings_text(s) == text && std::filesystem::exists(dir / "tokyobus.ini"), "a missing tokyobus.ini is written with the defaults");
+        Settings edited = s;
+        edited.look = host::Look::crt;
+        edited.controls[kCtlCross] = {{Binding::kKey, 0, "Q"}};
+        const Settings again = save_settings(dir, edited) ? load_settings(dir) : s;
+        check(again.look == host::Look::crt && settings_text(again) == settings_text(edited), "saving, then loading, keeps a change");
+        check(!std::filesystem::exists(dir / "tokyobus.ini.tmp"), "the temporary file is gone");
+        // A folder nothing can be written in (here: "inside" a file): the defaults, and the game goes on.
+        { std::ofstream(dir / "not-a-folder") << "x"; }
+        const Settings unwritable = load_settings(dir / "not-a-folder");
+        check(settings_text(unwritable) == text, "a folder that can't be written: the defaults, without stopping");
+        check(!save_settings(dir / "not-a-folder", edited), "and saving there says it failed");
+        // A file with mistakes: the game starts, the good lines kept, the bad ones at their defaults.
+        const std::string broken = "[display]\nlook = crt\nvsync = maybe\nanisotropy = 3\n[nonsense]\nvolume = 3\n[sound]\nvolume = 40\n"
+                                   "[controls]\ncross = key:Q, pad:Nope\ncircle = key:W\nwarp = key:E\n";
+        { std::ofstream(dir / "tokyobus.ini", std::ios::binary) << broken; }
+        std::vector<std::string> problems;
+        const Settings kept = load_settings(dir, &problems);
+        check(kept.look == host::Look::crt && kept.vsync == d.vsync && kept.anisotropy == d.anisotropy && kept.volume == 40 &&
+                  kept.controls[kCtlCross] == d.controls[kCtlCross] && kept.controls[kCtlCircle] == std::vector<Binding>{{Binding::kKey, 0, "W"}},
+              "a file with mistakes keeps every line that reads; the others (and a whole unknown section) are the defaults");
+        check(!problems.empty() && problems[0].find("5 lines") != std::string::npos && problems[0].find("tokyobus.ini.bad") != std::string::npos,
+              "and the problems are told: five of them");
+        check(problems.size() == 5 && problems[1].find("line 3:") != std::string::npos, "the first three by their lines, and that the log has the rest");
+        check(file_text("tokyobus.ini.bad") == broken, "the file as it was is kept as tokyobus.ini.bad");
+        Settings reread;
+        check(parse_settings(file_text("tokyobus.ini"), reread, error) && settings_text(reread) == settings_text(kept), "and tokyobus.ini is written back clean");
+        std::vector<std::string> errors;
+        const Settings going = parse_settings_keeping_going(broken, errors);
+        check(errors.size() == 5 && settings_text(going) == settings_text(kept), "reading on past mistakes gives the same, with each mistake said");
+        std::filesystem::remove_all(dir);
+    }
+
+    // ---- The pause ----
+    {
+        check(!pause_requested() && !hold_while_paused(HoldPoint::vertical_blank), "no pause: a hold point goes straight on");
+        request_pause(true);
+        std::atomic<bool> through{false}, waited{false};
+        std::thread blank([&] {
+            waited = hold_while_paused(HoldPoint::vertical_blank);
+            through = true;
+        });
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!held_at(HoldPoint::vertical_blank) && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        check(held_at(HoldPoint::vertical_blank) && frames_held() && !held_at(HoldPoint::sound), "the vertical blank is held, and only it");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        check(!through, "held while the pause lasts");
+        request_pause(false);
+        blank.join();
+        check(through && waited && !frames_held(), "let go when it ends, saying it waited");
+    }
+
+    if (failures) return 1;
+    std::puts("settings_test: all passed");
+    return 0;
+}

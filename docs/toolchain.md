@@ -1,0 +1,39 @@
+# The toolchain: how the games are compiled for speed
+
+Which compiler builds the lifted code, with what options, and why. The settings are `cmake/toolchain.cmake`'s, carried
+over from RidgeRacer7--QilinRecomp; **none has been measured on these games yet** (the lifter is being brought up).
+RR7's `docs/toolchain.md` has the measurements behind them on a PS3 program.
+
+## What a build gets
+
+| Setting | Where | What |
+| --- | --- | --- |
+| Floating point | every build | `-ffp-contract=off` for GCC and Clang (clang-cl included); MSVC doesn't contract under `/fp:precise`. No `-ffast-math`. The EE's FPU is not IEEE (no infinities or NaNs, round towards zero, its own clamping): the runtime's helpers (`ee_fpu.hpp`, part D) implement it exactly, which contraction would break. |
+| SSSE3 | x86-64 with GCC or Clang | `-mssse3`, as MSVC's build assumes, for the 128-bit MMI and VU helpers. |
+| `QILIN_CPU` | a preset | `pi4` (`-mcpu=cortex-a72 -moutline-atomics`), `pi5` (`-mcpu=cortex-a76`), `x86-64-v2`, `x86-64-v3`, `native`. A preset that doesn't fit the target stops CMake. |
+| `QILIN_LIFTED_OPT` | the lifted files | `O2` (default) or `O3`, GCC and Clang. |
+| `QILIN_LTO` | the games' targets | OFF by default. ThinLTO with Clang, LTO with GCC, `/GL` + `/LTCG` with MSVC. |
+| `QILIN_PGO` | the games' targets | `OFF`, `GENERATE` or `USE`, with `QILIN_PGO_PROFILE` (default `tokyobus.pgd` / `.profdata` in the build folder). |
+| Module scanning | every build | off: the project has no C++ modules. |
+
+The tools and tests are never built for LTO or PGO.
+
+**Windows.** `tools/build-tokyobus.ps1` builds `build-game` with clang-cl 19 or newer when Visual Studio's "C++ Clang
+Compiler for Windows" (or LLVM's installer) is there, through Ninja, with lld-link; otherwise with Visual Studio's own
+compiler. `-Compiler msvc` or `-Compiler clang` chooses; a build folder stays with the compiler it was set up with. It
+compiles as many files at once as free memory allows; the per-file memory it assumes (8 GB for MSVC, 3 GB for Clang)
+is RR7's and is still to be measured on these games' lifted files.
+
+**A Raspberry Pi.** `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQILIN_CPU=pi4` (or `pi5`).
+
+## Open
+
+- Compile time and memory per lifted file for both games, MSVC against Clang (then `COMPILE_MEMORY_MB` in
+  `tools/player-kit/games.sh`, now Toy Commander's 1200, and the script's per-file figures).
+- Whether `O3`, LTO or PGO pay on R5900 code (the 128-bit GPRs make every register a two-word value).
+
+## Checks
+
+CI builds every configuration with `QILIN_WERROR=ON` (`.github/workflows/ci.yml`): MSVC, GCC 14 x86-64 and ARM64,
+Clang 19 with AddressSanitizer and UndefinedBehaviorSanitizer, macOS on Apple silicon and Intel; and the EE decoder
+against `mips-linux-gnu-objdump`.

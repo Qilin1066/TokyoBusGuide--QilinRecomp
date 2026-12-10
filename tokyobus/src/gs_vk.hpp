@@ -1,0 +1,75 @@
+// The GS drawn with Vulkan 1.3 (docs/gs.md, "Vulkan renderer"): the GPU path behind Gs::renderer.
+//
+// Render targets live on the GPU, cached by (FBP, FBW, layout) and scaled 1x-4x; textures are decoded from local
+// memory (CLUTs included) and cached by F's page write stamps; a texture that is a render target is sampled from
+// the target itself. Local memory is brought up to date (GPU -> local write-back) only for the pages the GS is about
+// to read or partly overwrite (Gs calls sync_local: local->host and local->local transfers, host uploads, CLUT
+// loads). The display circuits are merged on the GPU and handed to host::Display::present_image through on_present.
+//
+// The software path (gs_draw.cpp) is the reference: the tests (gs_vk_test) draw the same scenes both ways.
+//
+// Runtime code: no std::format.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+#include "gs.hpp"
+#include "qilin/host/vulkan.hpp"
+
+namespace tokyobus {
+
+class GsVk final : public GsRenderer {
+public:
+    // `gpu`: the display's (host::Display::gpu()), or a headless one. `mem`: the GS's local memory.
+    GsVk(qilin::host::Gpu& gpu, gs::LocalMemory& mem);
+    ~GsVk() override;
+    GsVk(const GsVk&) = delete;
+    GsVk& operator=(const GsVk&) = delete;
+
+    void draw(const Gs::DrawCall& call, const RendererOptions& options) override;
+    void sync_local(uint32_t first_page, uint32_t count) override;
+    bool vsync(const Gs::DisplayRegs& regs, const RendererOptions& options) override;
+
+    // The composed picture: in TRANSFER_SRC_OPTIMAL layout, sampled usage, its work already submitted (what
+    // host::Display::present_image takes). Valid until the next vsync but one.
+    struct Picture {
+        VkImage image = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        uint32_t width = 0, height = 0;
+        float aspect = 4.0f / 3.0f;
+        uint32_t lines = 0;
+    };
+    std::function<void(const Picture&)> on_present;
+    // Called before a picture image on_present handed out is destroyed (the output's size changed: the render
+    // resolution): a caller that presents the pictures on another thread stops using the older ones before it returns.
+    std::function<void()> on_picture_dropped;
+    // The display's queue lock (host::Display::set_queue_lock), if it has one: held around each submit.
+    std::mutex* queue_lock = nullptr;
+    // For RendererOptions::resolution 0: the window's height in pixels.
+    void set_window_height(uint32_t height) { window_height_ = height; }
+    unsigned scale() const;
+
+    // Submit everything and wait for it (tests, shutdown).
+    void finish();
+    // Every page the GPU holds newer than local memory, written back (tests compare local memory).
+    void write_back_all() { sync_local(0, 512); }
+    // The last picture composed, as RGBA8 (tests).
+    std::vector<uint8_t> read_picture(uint32_t& width, uint32_t& height);
+
+    struct Stats {
+        uint64_t batches = 0, draws = 0, accurate_draws = 0, copies = 0, target_uploads = 0, writebacks = 0,
+                 tex_uploads = 0, tex_reused = 0, pipelines = 0;
+    } stats;
+
+    struct Impl;
+
+private:
+    std::unique_ptr<Impl> d_;
+    uint32_t window_height_ = 0;
+};
+
+}  // namespace tokyobus
