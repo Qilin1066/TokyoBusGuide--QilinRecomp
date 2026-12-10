@@ -77,20 +77,28 @@ jobs:
         env:
           ARCH: ${{ matrix.target.arch }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"
+          # A tag's version must be CMakeLists.txt's; an untagged build's is git describe's (X.Y.Z-N-gHASH).
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; tools/player-kit/check-tag.sh "$version"
           else version="$(git describe --tags --always --match 'v*')"; version="${version#v}"; fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           tarball="$PACKAGE-$version-linux-$ARCH.tar.gz"
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"
           BUILD_DIR="$PWD/build-player-kit-linux" tools/player-kit/package-linux.sh "$version" "$PWD/$tarball"
       # The launcher's build test and its portable parts, built with the
-      # bundled zig, and qilin's own tests (identify's among them).
+      # bundled zig, its rebuild after a CPU-target change, and qilin's own
+      # tests (qilin_disc_test: the disc reader and identify).
       - name: Launcher and recompiler tests (zig)
         run: |
-          cmake --build build-player-kit-linux --target qilin_launcher_cleanup_test qilin_launcher_test qilin_launcher_build_test qilin_launcher_stub qilin_tests qilin_identify_test --parallel
-          ctest --test-dir build-player-kit-linux -R 'qilin_launcher|qilin_tests|qilin_identify' --output-on-failure
+          cmake --build build-player-kit-linux --target qilin_launcher_cleanup_test qilin_launcher_test qilin_launcher_build_test qilin_launcher_stub tokyobus_arm64_upgrade_test qilin_disc_test --parallel
+          ctest --test-dir build-player-kit-linux -R 'qilin_launcher|tokyobus_arm64_upgrade|qilin_disc_test' --output-on-failure
+      # On ARM64 the download's compile and link also run under QEMU's
+      # Cortex-A53 (no SVE, no LSE): the runner's own processor has both.
       - name: Smoke test (the unpacked download)
-        run: tools/player-kit/smoke-linux.sh "$TARBALL" "$GLIBC_FLOOR"
+        env:
+          QILIN_ARM64_BASELINE_TEST: ${{ matrix.target.arch == 'arm64' && '1' || '0' }}
+        run: |
+          if [ "$QILIN_ARM64_BASELINE_TEST" = 1 ]; then sudo apt-get install -y -qq qemu-user; fi
+          tools/player-kit/smoke-linux.sh "$TARBALL" "$GLIBC_FLOOR"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PACKAGE }}-${{ env.VERSION }}-linux-${{ matrix.target.arch }}

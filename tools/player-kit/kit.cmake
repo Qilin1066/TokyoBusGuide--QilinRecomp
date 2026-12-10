@@ -15,6 +15,17 @@
 # Included last (cmake/parts/90-tests-host.cmake). Needs from part I (40-game): tokyobus_main (main.cpp as a static
 # library) and tokyobus_machine; from part D: qilin_rt.
 
+# The launcher with a changed CPU target (build-flags.txt's native or ldflags line, as an ARM64 kit fix makes): the old
+# program is rebuilt or relinked and objects compiled for the old target aren't reused (18 Wheeler's test; the stub
+# stands in for the compiler and qilin, no game data). In every build that has the launcher's stub, not only the kit's.
+if(TARGET qilin_launcher_stub)
+    add_executable(tokyobus_arm64_upgrade_test ${CMAKE_SOURCE_DIR}/tools/player-kit/arm64_upgrade_test.cpp)
+    target_link_libraries(tokyobus_arm64_upgrade_test PRIVATE qilin_launcher_core qilin_warnings)
+    qilin_tool(tokyobus_arm64_upgrade_test)
+    add_test(NAME tokyobus_arm64_upgrade_test COMMAND tokyobus_arm64_upgrade_test "$<TARGET_FILE:qilin_launcher_stub>")
+    set_tests_properties(tokyobus_arm64_upgrade_test PROPERTIES TIMEOUT 120)
+endif()
+
 # What the lifted code is compiled with, in build-flags.txt: as the game's own build compiles it (cmake/toolchain.cmake:
 # -O2, no contraction, SSSE3 on x86-64), with no warnings. The launcher adds -Igen and this computer's processor.
 set(kit_lifted_options -ffp-contract=off)
@@ -91,7 +102,12 @@ else()
         set(kit_ldflags "-O2")
         set(kit_icon "")
         if(QILIN_ARM64)
-            set(kit_native "native = -mcpu=native\n")
+            # Portable, as the packaged runtime is (package-linux.sh: -mcpu=baseline): -mcpu=native can turn on SVE on
+            # ARM cores (Snapdragon's) whose firmware or kernel doesn't expose it, and zig builds its C++ libraries at
+            # link time, so the link gets the same target (18 Wheeler's fix; smoke-linux.sh checks it under QEMU's
+            # Cortex-A53, and arm64_upgrade_test.cpp that the launcher rebuilds an older kit's program).
+            set(kit_native "native = -mcpu=generic\n")
+            string(APPEND kit_ldflags " -mcpu=generic")
         else()
             set(kit_native "native = -march=native\n")
         endif()

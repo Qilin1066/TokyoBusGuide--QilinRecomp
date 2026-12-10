@@ -20,7 +20,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: windows-x64-msvc,         os: windows-2022 }
+          # (Also the launcher's build test, required natively, and qilin.exe as an artifact.)
+          - { name: windows-x64-msvc,         os: windows-2022, artifact: build/Release/qilin.exe }
           - { name: linux-x64-gcc14,          os: ubuntu-24.04,     cc: gcc-14,   cxx: g++-14 }
           - { name: linux-arm64-gcc14,        os: ubuntu-24.04-arm, cc: gcc-14,   cxx: g++-14 }
           # AddressSanitizer and UndefinedBehaviorSanitizer over every test (any report fails the run).
@@ -32,6 +33,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+      # Nothing .gitignore names is tracked: game data, lifted code and build output never reach the repository (Toy
+      # Commander's and 18 Wheeler's check).
+      - name: Check for tracked local data and build files
+        shell: bash
+        run: |
+          unexpected="$(git ls-files --cached --ignored --exclude-standard)"
+          if [ -n "$unexpected" ]; then
+            printf 'Ignored files are tracked:\n%s\n' "$unexpected"
+            exit 1
+          fi
       # Compiler errors and warnings become annotations on the commit (file,
       # line and message), readable on GitHub without opening the log.
       - name: Annotate compiler messages
@@ -56,6 +67,9 @@ jobs:
           if [ -n "${{ matrix.cxx }}" ]; then
             args+=(-DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }})
           fi
+          if [ "${{ runner.os }}" = Windows ]; then
+            args+=(-DQILIN_REQUIRE_LAUNCHER_TESTS=ON)  # the launcher's build test, natively: a missing one stops CMake
+          fi
           if [ "${{ matrix.sanitize }}" = true ]; then
             san="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
             args+=("-DCMAKE_C_FLAGS=$san" "-DCMAKE_CXX_FLAGS=$san" "-DCMAKE_EXE_LINKER_FLAGS=$san")
@@ -70,12 +84,67 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
           LSAN_OPTIONS: suppressions=${{ github.workspace }}/tools/check/lsan.supp:print_suppressions=0
         run: |
+          preload=()
+          if [ "${{ matrix.sanitize }}" = true ]; then
+            # Mesa's lavapipe stays loaded (18 Wheeler's way): the Vulkan loader unloads the driver at
+            # vkDestroyInstance, and what it and its threads keep would reach the leak check from unmapped code, with
+            # no module to name or suppress (tools/check/lsan.supp names the graphics stack's libraries). Clang links
+            # ASan's runtime into the program, so a preloaded library doesn't have to come after it.
+            lvp=/usr/lib/x86_64-linux-gnu/libvulkan_lvp.so
+            test -f "$lvp" || { echo "no lavapipe at $lvp" >&2; exit 1; }
+            preload=("LD_PRELOAD=$lvp")
+          fi
           if [ "$RUNNER_OS" = Linux ]; then
             # The Vulkan layer's and the pads' tests too: required here, not skipped (Toy Commander's way).
-            xvfb-run -a env QILIN_REQUIRE_GRAPHICS=1 ctest --test-dir build -C Release --output-on-failure --timeout 600
+            xvfb-run -a env QILIN_REQUIRE_GRAPHICS=1 "${preload[@]}" ctest --test-dir build -C Release --output-on-failure --timeout 600
           else
             ctest --test-dir build -C Release --output-on-failure --timeout 600
           fi
+      # The Windows tool, so a disc can be read without setting up a compiler.
+      - name: Upload qilin
+        if: matrix.artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qilin-${{ matrix.name }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error
+
+  # The threads with ThreadSanitizer (Clang 19): the machine's guest threads and their handoffs, the IOP's services,
+  # the sound mixer's thread, the texture packs' worker and its shutdown, the settings' pause, the host's sound output
+  # (SDL's dummy driver) and its cache files written from two threads. Newer kernels randomise mmap over more bits than
+  # TSan's memory layout allows: lowered for the run. No suppressions: a report fails the run.
+  tsan:
+    name: linux-x64-tsan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-14 clang-19
+          # What SDL3 (fetched by CMake, for the host's sound output) builds against on Linux.
+          sudo apt-get install -y -qq libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
+            libxtst-dev libxfixes-dev libxkbcommon-dev libwayland-dev libdecor-0-dev libegl-dev libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev libudev-dev libdbus-1-dev
+          sudo sysctl vm.mmap_rnd_bits=28
+      - name: Configure
+        run: |
+          # (Warnings are the build job's.)
+          san="-fsanitize=thread -fno-omit-frame-pointer"
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
+            "-DCMAKE_C_FLAGS=$san" "-DCMAKE_CXX_FLAGS=$san" "-DCMAKE_EXE_LINKER_FLAGS=$san"
+      - name: Build
+        run: |
+          cmake --build build --parallel --target tokyobus_machine_test iop_test tokyobus_sound_test \
+            tokyobus_texture_queue_test tokyobus_texture_shutdown_test tokyobus_settings_test qilin_audio_out_test \
+            qilin_cache_file_test
+      - name: Test
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+        run: |
+          ctest --test-dir build --output-on-failure --timeout 600 -R \
+            '^(tokyobus_machine_test|iop_test|tokyobus_sound_test|tokyobus_texture_queue_test|tokyobus_texture_shutdown_test|tokyobus_settings_test|qilin_audio_out_test|qilin_cache_file_test)$'
 
   # The EE decoder against GNU objdump (binutils for MIPS, which knows the R5900's own instructions) over a sweep of
   # the encoding space: no game files needed (tools/check/verify_ee_decoder.py).

@@ -34,6 +34,17 @@ is RR7's and is still to be measured on these games' lifted files.
 
 ## Checks
 
-CI builds every configuration with `QILIN_WERROR=ON` (`.github/workflows/ci.yml`): MSVC, GCC 14 x86-64 and ARM64,
-Clang 19 with AddressSanitizer and UndefinedBehaviorSanitizer, macOS on Apple silicon and Intel; and the EE decoder
-against `mips-linux-gnu-objdump`.
+CI builds every configuration with `QILIN_WERROR=ON` (`.github/workflows/ci.yml`): MSVC (with
+`QILIN_REQUIRE_LAUNCHER_TESTS=ON`, the launcher's build test natively, and `qilin.exe` kept as an artifact), GCC 14
+x86-64 and ARM64, Clang 19 with AddressSanitizer and UndefinedBehaviorSanitizer, macOS on Apple silicon and Intel; and
+the EE decoder against `mips-linux-gnu-objdump`. Every job first fails if a file `.gitignore` names is tracked
+(`git ls-files --cached --ignored --exclude-standard`).
+
+- **AddressSanitizer:** the graphical tests draw with Mesa's lavapipe under Xvfb, which the job preloads so that what
+  the driver keeps until exit is named by its library after the Vulkan loader has unloaded it; `tools/check/lsan.supp`
+  suppresses the graphics stack's libraries only, never our code.
+- **ThreadSanitizer** (`linux-x64-tsan`, Clang 19): the tests with threads (the machine, the IOP, the sound mixer, the
+  texture packs' worker and shutdown, the settings' pause, the host's sound output and cache files). No suppressions.
+- **Release tags:** a `vX.Y.Z` tag must be `project(... VERSION X.Y.Z)` in `CMakeLists.txt`
+  (`tools/player-kit/check-tag.sh`, run by the three download workflows); the Windows zip's `kit/VERSION` is checked
+  against it.

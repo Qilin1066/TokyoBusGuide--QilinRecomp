@@ -17,8 +17,9 @@ fail() { echo "check-macos: $*" >&2; exit 1; }
 
 mnt=$(mktemp -d)
 scratch=$(mktemp -d)
+# Set before attaching: a failed attach still removes both folders (the mount point too).
+trap 'hdiutil detach "$mnt" -force >/dev/null 2>&1 || true; rmdir "$mnt" 2>/dev/null || true; rm -rf "$scratch"' EXIT
 hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$dmg" >/dev/null
-trap 'hdiutil detach "$mnt" -force >/dev/null 2>&1 || true; rm -rf "$scratch"' EXIT
 app="$mnt/$TITLE.app"
 contents="$app/Contents"
 kit="$contents/Resources/kit"

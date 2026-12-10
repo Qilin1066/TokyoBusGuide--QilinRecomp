@@ -19,11 +19,19 @@ this project's side.
 
 ## Checks
 
-`smoke-linux.sh` (the Linux tarball: layout, `game.txt` and both `games/*.txt`, the kit linked into a stand-in game,
-`qilin identify`'s contract, the glibc floor), `check-macos.sh` (the disk image on Apple silicon and Intel) and
+`smoke-linux.sh` (the Linux tarball: layout, `game.txt` and both `games/*.txt` read as the launcher reads them, the
+bundled zig runs, the kit linked into a stand-in game, `qilin identify`'s contract, the glibc floor; on ARM64 also the
+compiled program and the stand-in game under QEMU's Cortex-A53, without SVE or LSE, after a negative control that
+SVE is refused there), `check-macos.sh` (the disk image on Apple silicon and Intel) and
 `check-ios-kit.sh` (an app linked from the iOS kit for a device and for the Simulator), in the three
 `player-kit-*.yml` workflows. The stand-in game is `tools/player-kit/link_check.cpp` (empty function tables) linked
 with `libtokyobus_kit.a`, which holds the games' `main` (part I's).
+
+The Linux ARM64 kit compiles and links the lifted code for `-mcpu=generic` (`build-flags.txt`'s `native` and `ldflags`
+lines, `kit.cmake`), as 18 Wheeler's does: `-mcpu=native` can turn on SVE on ARM cores whose firmware or kernel
+doesn't expose it, and zig builds its C++ libraries at link time. `tools/player-kit/arm64_upgrade_test.cpp` (ctest
+`tokyobus_arm64_upgrade_test`) checks that the launcher rebuilds a program made with other CPU flags and doesn't
+reuse objects compiled for them.
 
 ## iPad (and iPhone)
 

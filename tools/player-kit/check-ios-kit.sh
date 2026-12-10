@@ -17,7 +17,14 @@ sim=
 [ $# -ge 2 ] && sim=$(cd "$2" && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/games.sh"
-EXE=${EXE%.exe}
+# The app as the launcher builds it for the download's first game: kit/games/tokyobus1.txt's ios_settings
+# (games.sh, write_game_txt) name its product (the launcher's game name, which is the app's program), QILIN_GAME and
+# its title. (One download, two games: games.sh has no single EXE.)
+check_game=${GAMES%% *}
+game_details "$check_game"
+EXE=$check_game
+DISPLAY_NAME=$G_TITLE
+[ -n "$EXE" ] && [ -n "$DISPLAY_NAME" ] || { echo "check-ios-kit: games.sh names no game" >&2; exit 1; }
 fail() { echo "check-ios-kit: $*" >&2; exit 1; }
 scratch=$(mktemp -d)
 udid=
@@ -69,7 +76,7 @@ build_app() {  # <kit> <sdk> <destination> <name>
     xcodebuild -project "$work/xcode/QilinGame.xcodeproj" -scheme QilinGame -configuration Release \
         -destination "$destination" -derivedDataPath "$work/derived" \
         CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= PRODUCT_BUNDLE_IDENTIFIER="io.github.qilin1066.$game-check" \
-        PRODUCT_NAME="$EXE" QILIN_LIFTED_LIB="$work/liblifted.a" QILIN_KIT_LIB="$k/lib/lib${game}_ios_kit.a" QILIN_IOS_KIT="$k" build
+        QILIN_GAME="$check_game" QILIN_DISPLAY_NAME="$DISPLAY_NAME" PRODUCT_NAME="$EXE" QILIN_LIFTED_LIB="$work/liblifted.a" QILIN_KIT_LIB="$k/lib/lib${game}_ios_kit.a" QILIN_IOS_KIT="$k" build
     app="$work/derived/Build/Products/Release-$sdk/$EXE.app"
     [ -d "$app" ] || fail "no $app"
     [ -f "$app/$EXE" ] || fail "the app has no program $EXE"
@@ -77,7 +84,7 @@ build_app() {  # <kit> <sdk> <destination> <name>
     plist="$app/Info.plist"
     [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = "$EXE" ] || fail "CFBundleExecutable"
     [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = "io.github.qilin1066.$game-check" ] || fail "CFBundleIdentifier"
-    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$plist")" = "$TITLE" ] || fail "CFBundleDisplayName"
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$plist")" = "$DISPLAY_NAME" ] || fail "CFBundleDisplayName"
     [ "$(/usr/libexec/PlistBuddy -c 'Print :UIFileSharingEnabled' "$plist")" = true ] || fail "UIFileSharingEnabled"
     [ "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$plist")" = 16.0 ] || fail "MinimumOSVersion"
     /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons' "$plist" >/dev/null 2>&1 || fail "no icon in the app"

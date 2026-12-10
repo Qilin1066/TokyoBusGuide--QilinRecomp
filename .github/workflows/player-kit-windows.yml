@@ -53,7 +53,8 @@ jobs:
           echo "LLVM_MINGW_WINDOWS=$PWD/windows/llvm-mingw-$LLVM_MINGW-ucrt-x86_64" >> "$GITHUB_ENV"
       - name: Package
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"
+          # A tag's version must be CMakeLists.txt's; an untagged build's is git describe's (X.Y.Z-N-gHASH).
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; tools/player-kit/check-tag.sh "$version"
           else version="$(git describe --tags --always --match 'v*')"; version="${version#v}"; fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           tools/player-kit/package.sh "$version" "$PWD/$PACKAGE-$version-windows-x64.zip"
@@ -72,6 +73,8 @@ jobs:
                    LICENSES/FreeType/FTL.TXT; do
             [ -f "$top/$f" ] || { echo "missing: $f" >&2; exit 1; }
           done
+          # The version the launcher's updater compares: the tag's (check-tag.sh: CMakeLists.txt's on a release).
+          [ "$(tr -d '\r' < "$top/kit/VERSION")" = "$VERSION" ] || { echo "kit/VERSION isn't $VERSION" >&2; exit 1; }
           tr -d '\r' < "$top/kit/game.txt" | grep -qx "release_asset_prefix=$PACKAGE-"
           tr -d '\r' < "$top/kit/game.txt" | grep -qx 'release_tag_prefix=v'
           (cd "$top" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > "$RUNNER_TEMP/present.txt"

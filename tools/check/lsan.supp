@@ -1,4 +1,14 @@
-# LeakSanitizer suppressions for CI's sanitizer job (.github/workflows/ci.yml).
-# The Vulkan loader and the CI runner's software driver (Mesa lavapipe) keep a few small allocations from
-# vkEnumeratePhysicalDevices for the life of the process: not ours, and not freed by vkDestroyInstance.
-leak:libvulkan.so
+# LeakSanitizer suppressions for CI's sanitizer job (.github/workflows/ci.yml): only what third-party code keeps until
+# the process ends, never our own (18 Wheeler's list).
+# The graphics stack, loaded at run time: the Vulkan loader, Mesa's lavapipe and the LLVM it JITs shaders with, and
+# what the X server's client libraries and D-Bus hold for the connection. The job preloads lavapipe, so that what it
+# keeps (from vkEnumeratePhysicalDevices and its threads) is named by its library after the loader has unloaded it:
+# without that its frames are an "<unknown module>" no suppression can name.
+leak:libvulkan
+leak:libvulkan_lvp
+leak:libgallium
+leak:libLLVM
+leak:libVkLayer
+leak:libX11
+leak:libxcb
+leak:libdbus

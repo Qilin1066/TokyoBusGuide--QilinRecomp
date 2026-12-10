@@ -13,7 +13,13 @@
 # recompiler starts and answers identify's contract; and the launcher, the
 # recompiler and that program need nothing newer than the given glibc, and
 # no C++ or SDL library from the system.
+# QILIN_ARM64_BASELINE_TEST=1 also runs the compiled program and the stand-in
+# game under QEMU's Cortex-A53 (no SVE, no LSE), so an ARM build runner's
+# extensions cannot hide a CPU target in the player's compile, or in the C++
+# libraries zig builds at link time, that a player's computer lacks (18
+# Wheeler's check).
 set -eu
+[ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: tools/player-kit/smoke-linux.sh <download.tar.gz> [oldest glibc]" >&2; exit 2; }
 tarball=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 floor=${2:-2.35}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,14 +33,22 @@ set -- "$scratch"/unpacked/*
 [ $# -eq 1 ] && [ -d "$1" ] || fail "the download should hold one folder"
 top=$1
 kit="$top/kit"
-title=$(sed -n 's/^title=//p' "$kit/game.txt")
-exe=$(sed -n 's/^exe=//p' "$kit/games/tokyobus1.txt")
+# The kit's text files as the launcher reads them (kit_text.hpp): `name = value`, spaces around '=' allowed, a later
+# line wins.
+setting() {  # <file> <name>
+    [ -f "$1" ] || fail "no ${1#"$top"/}"
+    tr -d '\r' < "$1" | sed -n "s/^$2[[:space:]]*=[[:space:]]*//p" | tail -n 1
+}
+title=$(setting "$kit/game.txt" title)
+exe=$(setting "$kit/games/tokyobus1.txt" exe)
 [ -n "$title" ] && [ -n "$exe" ] || fail "kit/game.txt has no title or kit/games/tokyobus1.txt no exe"
-grep -qx 'games=tokyobus1; tokyobus2' "$kit/game.txt" || fail "game.txt doesn't name both games"
-grep -qx 'exe=tokyobus_tbg2' "$kit/games/tokyobus2.txt" || fail "kit/games/tokyobus2.txt: exe"
+[ "$(setting "$kit/game.txt" games)" = 'tokyobus1; tokyobus2' ] || fail "game.txt doesn't name both games"
+[ "$(setting "$kit/games/tokyobus2.txt" exe)" = tokyobus_tbg2 ] || fail "kit/games/tokyobus2.txt: exe"
 case $exe in *.exe) fail "game.txt's exe is $exe: no .exe on Linux" ;; esac
-grep -qx 'compiler=toolchain/zig/zig' "$kit/game.txt" && grep -qx 'compiler_args=c++' "$kit/game.txt" || fail "game.txt doesn't name zig as the compiler"
-grep -qx 'input=file' "$kit/game.txt" && grep -qx 'input_extensions=iso' "$kit/game.txt" || fail "game.txt's input isn't an .iso file"
+[ "$(setting "$kit/game.txt" compiler)" = toolchain/zig/zig ] && [ "$(setting "$kit/game.txt" compiler_args)" = c++ ] ||
+    fail "game.txt doesn't name zig as the compiler"
+[ "$(setting "$kit/game.txt" input)" = file ] && [ "$(setting "$kit/game.txt" input_extensions)" = iso ] ||
+    fail "game.txt's input isn't an .iso file"
 for f in "Play $title" README.txt kit/qilin kit/build-flags.txt kit/files.txt kit/VERSION kit/icon.png kit/toolchain/zig/zig \
          kit/include/qilin/rt/ee.hpp kit/include/qilin/rt/vu.hpp kit/lib/libtokyobus_libs.a; do
     [ -f "$top/$f" ] || fail "no $f"
@@ -55,7 +69,9 @@ echo "layout: ok ($(wc -l < "$kit/files.txt") files)"
 # zig, with a cache of its own, as on a player's computer the first time.
 export ZIG_GLOBAL_CACHE_DIR="$scratch/zig-cache" ZIG_LOCAL_CACHE_DIR="$scratch/zig-cache"
 zig="$kit/toolchain/zig/zig"
-"$zig" c++ --version | head -1
+# (Not piped straight into head: a zig that doesn't run would pass unnoticed.)
+zig_version=$("$zig" c++ --version) || fail "the bundled zig doesn't run"
+printf '%s\n' "$zig_version" | head -1
 
 # build-flags.txt as the launcher reads it (build.cpp): `name = value`, $kit the kit.
 flag() { sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$kit/build-flags.txt" | sed "s|\\\$kit|$kit|g"; }
@@ -79,6 +95,12 @@ static std::expected<int, std::string> half(int n) {
     return n / 2;
 }
 int main() {
+#if defined(__aarch64__) && defined(__ARM_FEATURE_SVE)
+    // The compiler's target as the build-flags give it, used even where this
+    // small program's loops aren't vectorised: SVE must not reach an ARM64
+    // player whose processor or kernel lacks it (the baseline check below).
+    asm volatile("cntb x9" ::: "x9");
+#endif
     std::vector<std::thread> pool;
     std::atomic<int> sum{0};
     for (int i = 0; i < 4; ++i) pool.emplace_back([&sum, i] { sum += i; });
@@ -95,7 +117,8 @@ cd "$scratch"
 # the stand-in game below links.
 # shellcheck disable=SC2086
 "$zig" c++ $ldflags -o hello hello.o -lpthread
-[ "$(./hello)" = "hello 48 odd" ] || fail "the compiled program said: $(./hello)"
+said=$(./hello) || fail "the compiled program failed (exit $?): $said"
+[ "$said" = "hello 48 odd" ] || fail "the compiled program said: $said"
 echo "compile, link and run: ok"
 
 # The kit's library with empty function tables: the launcher's link. Started
@@ -111,6 +134,33 @@ code=$?
 set -e
 [ "$code" -eq 2 ] && grep -q '^usage: ' run.txt || { cat run.txt; fail "the stand-in game ended with $code, not its usage"; }
 echo "kit link: ok ($(du -h "$exe" | cut -f1))"
+
+if [ "${QILIN_ARM64_BASELINE_TEST:-0}" = 1 ]; then
+    command -v qemu-aarch64 > /dev/null || fail "the ARM64 baseline check needs qemu-aarch64 (qemu-user)"
+    # A negative control: the emulated processor really refuses SVE (running
+    # on a newer ARM build runner alone proves nothing).
+    cat > sve-control.cpp <<'EOF'
+int main() { asm volatile("cntb x9" ::: "x9"); return 0; }
+EOF
+    # shellcheck disable=SC2086
+    "$zig" c++ $cxxflags -mcpu=cortex_x3 -c sve-control.cpp -o sve-control.o
+    # shellcheck disable=SC2086
+    "$zig" c++ $ldflags -o sve-control sve-control.o
+    set +e
+    (ulimit -c 0; qemu-aarch64 -cpu cortex-a53 ./sve-control) > sve-control.txt 2>&1
+    code=$?
+    set -e
+    [ "$code" -eq 132 ] || { cat sve-control.txt; fail "the SVE control ended with $code under QEMU's Cortex-A53, not SIGILL (132)"; }
+    echo "baseline ARM64: QEMU's Cortex-A53 refuses SVE"
+    said=$(qemu-aarch64 -cpu cortex-a53 ./hello) || fail "the compiled program doesn't run on a baseline ARM64 processor"
+    [ "$said" = "hello 48 odd" ] || fail "the compiled program said on a baseline ARM64 processor: $said"
+    set +e
+    qemu-aarch64 -cpu cortex-a53 "./$exe" > baseline-run.txt 2>&1
+    code=$?
+    set -e
+    [ "$code" -eq 2 ] && grep -q '^usage: ' baseline-run.txt || { cat baseline-run.txt; fail "on a baseline ARM64 processor the stand-in game ended with $code, not its usage"; }
+    echo "baseline ARM64: the compiled program and the linked kit run without SVE or LSE"
+fi
 
 # The recompiler starts and answers the launcher's identify contract: JSON
 # on standard output, exit 2 for what isn't a game folder (a file, an empty
@@ -129,9 +179,13 @@ echo "recompiler: ok"
 
 # Nothing newer than the oldest glibc, and only the system's own libraries.
 for f in "$top/Play $title" "$kit/qilin" "$scratch/$exe"; do
-    newest=$(objdump -T "$f" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+    # Each tool's own failure stops the test: piped, an unreadable program would pass as needing nothing.
+    symbols=$(objdump -T "$f") || fail "objdump can't read $(basename "$f")"
+    newest=$(printf '%s\n' "$symbols" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+    [ -n "$newest" ] || fail "$(basename "$f") names no glibc version"
+    dynamic=$(readelf -d "$f") || fail "readelf can't read $(basename "$f")"
     [ "$(printf '%s\n%s\n' "$newest" "$floor" | sort -V | tail -1)" = "$floor" ] || fail "$(basename "$f") needs glibc $newest (newer than $floor)"
-    needed=$(readelf -d "$f" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | tr '\n' ' ')
+    needed=$(printf '%s\n' "$dynamic" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | tr '\n' ' ')
     for n in $needed; do
         case $n in
         libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|ld-linux*.so.*) ;;
