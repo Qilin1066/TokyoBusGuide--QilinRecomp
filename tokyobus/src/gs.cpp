@@ -198,6 +198,13 @@ void Gs::write_register(uint32_t reg, uint64_t v) {
         siglblid_ = (siglblid_ & 0xFFFFFFFFu) | uint64_t((lbl & ~mask) | (id & mask)) << 32;
         return;
     }
+    // A+D padding in tbg2's packets, always with 0: 0x7F (libgraph's SCE_GS_NOP) and 0x0F (the GIF's NOP descriptor
+    // number used as an address). No GS register is at either and the GS ignores such writes; any other value or
+    // unassigned address still stops the game.
+    case 0x0F:
+    case 0x7F:
+        if (v != 0) qilin::rt::fatal("GS: write of 0x%016llx to the unassigned address 0x%02x", static_cast<unsigned long long>(v), reg);
+        return;
     default:
         qilin::rt::fatal("GS: write of 0x%016llx to unknown general register 0x%02x",
                          static_cast<unsigned long long>(v), reg);

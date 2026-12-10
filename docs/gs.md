@@ -137,7 +137,17 @@ narrowed x, so the wider view is clipped at the new edges, not the old ones.
 - Nothing on the EE is patched: the game's own culling of objects near the old edges is untouched. In the shots at
   16:9 the widened streets showed no objects missing at the sides, but that was not checked systematically.
 - The factor follows `aspect_ratio` live (`render_changed`): 16:9 is 4/3, 21:9 16/9.
-- tbg2: not supported (its disc image is truncated; nothing of its VU programs is known).
+- tbg2: not supported; the setting leaves it at 4:3. What was found and tried (SLPM-65982 1.02):
+  - Its five VU1 programs share a layout. Entry 0 (MSCAL 0) multiplies the camera's matrices by the model's into
+    vf1-vf4, the screen matrix (the viewport applied: screen x = sx * clip x + cx * w), and vf13-vf16, the clip
+    matrix CLIPW tests. It saves vf1-vf4 at data memory quadwords 0-3, from which a pass with a second matrix
+    (quadwords 20-23) restores them.
+  - Logged (sx, cx): the full-screen view (320, 2048), the mirror panel (74, 1840) and the boarding view's three
+    panels (199, 2129).
+  - Narrowing both x rows about cx (cx and sx solved from the two matrices) widened the street view correctly at
+    16:9. The panels did not stay in their 2D frames, whether they were widened too, left alone, or placed as 2D
+    (`path1_flat`): the mirror showed a black part inside its frame and the boarding view's panels were offset. Not
+    enabled until the panels are understood.
 
 ## Settings mapping (part A)
 

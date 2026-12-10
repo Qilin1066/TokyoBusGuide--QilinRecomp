@@ -1,6 +1,7 @@
 // The EE's DMA controller (dmac.hpp).
 #include "dmac.hpp"
 
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -28,6 +29,7 @@ struct State {
 std::recursive_mutex g_mutex;
 Regs g_regs[kChannels];
 State g_state[kChannels];
+std::atomic<uint64_t> g_starts[kChannels];
 // D_CTRL as the kernel leaves it for the game: DMAE set (tbg1 starts VIF1 chains without ever writing D_CTRL).
 uint32_t g_ctrl = 1, g_pcr = 0, g_sqwc = 0, g_rbsr = 0, g_rbor = 0, g_stadr = 0, g_enable = 0x1201;
 std::vector<U128> g_gif;  // the GIF channel's quadwords of the transfer under way
@@ -340,6 +342,7 @@ void write(uint32_t a, uint32_t v) {
                 }
                 r.chcr = v;
                 if (start) {
+                    g_starts[ch].fetch_add(1, std::memory_order_relaxed);
                     State& st = g_state[ch];
                     st.started = true;
                     const uint32_t id = (v >> 28) & 7u;
@@ -373,6 +376,8 @@ void path3_unmasked() {
     const std::lock_guard lk(g_mutex);
     if (g_state[kGif].waiting) run(kGif);
 }
+
+uint64_t starts(unsigned ch) { return ch < kChannels ? g_starts[ch].load(std::memory_order_relaxed) : 0; }
 
 bool cpcond0() {
     const std::lock_guard lk(g_mutex);

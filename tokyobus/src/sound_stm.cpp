@@ -28,10 +28,14 @@ StmServer::Stream* StmServer::find(uint32_t handle) {
 
 void StmServer::write_status(const Stream& s, bool open) {
     if (!status_ee_) return;
-    uint8_t word[4] = {};
-    if (open)
-        for (int i = 0; i < 4; ++i) word[i] = static_cast<uint8_t>(s.handle >> (8 * i));
-    sys_.iop().ee_write(status_ee_ + (s.handle & 15) * 64, word);
+    std::array<uint8_t, 64> rec{};
+    if (open) {
+        wr32(rec, 0x00, s.handle);
+        wr32(rec, 0x04, s.size);
+        wr32(rec, 0x08, static_cast<uint32_t>(s.pos));
+        wr32(rec, 0x14, s.request);
+    }
+    sys_.iop().ee_write(status_ee_ + 0x40 + (s.handle & 15) * 64, rec);
 }
 
 int32_t StmServer::open(uint32_t hint, const std::string& name, uint32_t lba, uint32_t size) {
@@ -49,7 +53,7 @@ int32_t StmServer::open(uint32_t hint, const std::string& name, uint32_t lba, ui
         s->handle = (sequence_ << 4) | slot;
         sequence_ = sequence_ == 0xffffff ? 1 : sequence_ + 1;
     }
-    s->lba = lba, s->size = size, s->pos = 0;
+    s->lba = lba, s->size = size, s->pos = 0, s->request = 0;
     write_status(*s, true);
     return static_cast<int32_t>(s->handle);
 }
@@ -106,14 +110,10 @@ void StmServer::call(uint32_t fn, std::span<const uint8_t> send, std::span<uint8
             s->pos = static_cast<uint64_t>(std::clamp<int64_t>(base + off, 0, s->size));
         }
         const int32_t n = read_to_ee(*s, arg(1), arg(2));
-        const uint32_t seq = arg(5);
-        uint8_t w[4];
-        for (int i = 0; i < 4; ++i) w[i] = static_cast<uint8_t>(seq >> (8 * i));
-        if (arg(3)) sys_.iop().ee_write(arg(3), w);
-        if (arg(4)) sys_.iop().ee_write(arg(4), w);
-        wr32(receive, 4, arg(2));
-        wr32(receive, 8, arg(2) - static_cast<uint32_t>(n));
-        return ret(n);
+        s->request = arg(5);
+        write_status(*s, true);
+        std::fill(receive.begin(), receive.end(), uint8_t{0});
+        return ret(n);  // no fix-ups: the data is where it was asked for
     }
     case 0x80: {
         Stream* s = find(arg(0));
@@ -124,10 +124,19 @@ void StmServer::call(uint32_t fn, std::span<const uint8_t> send, std::span<uint8
     case 0xd0: {
         Stream* s = find(arg(0));
         if (!s) return ret(kBadHandle);
-        int32_t total = 0;
-        for (uint32_t i = 0, n = arg(1); i < n; ++i) total += read_to_ee(*s, arg(4 + 2 * i), arg(5 + 2 * i));
+        const uint32_t count = arg(2);
+        if (count > (send.size() - 0x10) / 16) qilin::rt::fatal("LIBSTM: a scatter read of %u entries in %zu bytes", count, send.size());
+        for (uint32_t i = 0; i < count; ++i) {
+            // {EE buffer, size, file offset (0xffffffff: where the last one ended)}: the EE (0x1bc258, mode 1) sorts
+            // the entries by offset and checks all three are 64-byte aligned.
+            const uint32_t ee = arg(4 + 4 * i), size = arg(5 + 4 * i), offset = arg(6 + 4 * i);
+            if (offset != 0xffffffffu) s->pos = std::min<uint64_t>(offset, s->size);
+            read_to_ee(*s, ee, size);
+        }
+        s->request = arg(1);
+        write_status(*s, true);
         std::fill(receive.begin(), receive.end(), uint8_t{0});
-        return ret(total);
+        return;
     }
     case 0xe0: {
         Stream* s = find(arg(0));

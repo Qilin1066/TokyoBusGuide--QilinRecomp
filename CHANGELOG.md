@@ -4,6 +4,17 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+
+- tbg2 (1.02, on a complete disc): its sound formats read from the disc's 33 banks and its modules. The HD Head chunk's fields were 4 bytes off (the boot stopped at "HD bank: no Smpl chunk at 0x50"); SQ sequences follow MODMIDI (one-byte note-offs, no delta after a data byte with bit 7 set, the Midi chunk's offset, the NRPN loops); LIBSTM's per-stream status records, read answers and scatter reads follow the module (the game spun waiting for its reads). A bank whose HD and BD sizes disagree stops the game.
+- The GS takes A+D writes of zero to 0x0F and 0x7F (the SDK's NOP padding) instead of stopping.
+
+### Changed
+
+- The VU float core's add, sub, mul and pack (`vu_float.hpp`) are forced inline in the translated VU programs (not in the lifted EE code: MSVC failed on the EE tests' program with that), and the VU's upper ops compute only the components their mask writes: tbg2's street view 13% faster (still about 7 game frames a second; docs/machine.md).
+- `TOKYOBUS_FPS` also logs the VIF1 chains started (tbg2's frames: it never changes DISPFB).
+- `tools/check/run_smoke.ps1`: modes `Tbg2Title` and `Tbg2Drive`.
+
 ## [0.1.0] - unreleased
 
 The project's start: a static recompilation of Tokyo Bus Guide (SLPM-65032) and Tokyo Bus Guide 2 (SLPM-65982), Japanese PlayStation 2 discs, seeded from RidgeRacer7--QilinRecomp (PS3). Neither game runs yet.

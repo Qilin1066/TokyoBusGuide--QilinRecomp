@@ -36,9 +36,9 @@ QILIN_ALWAYS_INLINE R flags(vuf::Res r) {
                      ((r.flags & vuf::kO) ? 8u : 0u)};
 }
 
-QILIN_ALWAYS_INLINE R add(uint32_t a, uint32_t b) { return flags(vuf::add(a, b)); }
-QILIN_ALWAYS_INLINE R sub(uint32_t a, uint32_t b) { return flags(vuf::sub(a, b)); }
-QILIN_ALWAYS_INLINE R mul(uint32_t a, uint32_t b) { return flags(vuf::mul(a, b)); }
+QILIN_ALWAYS_INLINE R add(uint32_t a, uint32_t b) { return flags(vuf::add_inline(a, b)); }
+QILIN_ALWAYS_INLINE R sub(uint32_t a, uint32_t b) { return flags(vuf::sub_inline(a, b)); }
+QILIN_ALWAYS_INLINE R mul(uint32_t a, uint32_t b) { return flags(vuf::mul_inline(a, b)); }
 
 // The value as a double (exact: exponent 255 included). For the EFU only.
 QILIN_ALWAYS_INLINE double to_double(uint32_t a) {
@@ -113,8 +113,9 @@ QILIN_ALWAYS_INLINE void set_flags(Vu& vu, const fp::R (&r)[4]) {
 #define QILIN_VU_BINARY(name, expr)                                                   \
     template <unsigned D>                                                             \
     QILIN_ALWAYS_INLINE void name(Vu& vu, Vf& d, const Vf& a, const Vf& b) {          \
-        fp::R r[4];                                                                   \
+        fp::R r[4] = {};                                                              \
         for (unsigned c = 0; c < 4; ++c) {                                            \
+            if (((D >> (3 - c)) & 1) == 0) continue; /* a component D leaves alone */ \
             const uint32_t x = a.u[c], y = b.u[c];                                    \
             r[c] = (expr);                                                            \
         }                                                                             \
@@ -129,8 +130,9 @@ QILIN_VU_BINARY(mul, fp::mul(x, y))
 // madd: d = acc + a*b; msub: d = acc - a*b (the product rounded first).
 template <unsigned D>
 QILIN_ALWAYS_INLINE void madd(Vu& vu, Vf& d, const Vf& acc, const Vf& a, const Vf& b) {
-    fp::R r[4];
+    fp::R r[4] = {};
     for (unsigned c = 0; c < 4; ++c) {
+        if (((D >> (3 - c)) & 1) == 0) continue;  // a component D leaves alone: neither written nor flagged
         const fp::R p = fp::mul(a.u[c], b.u[c]);
         r[c] = fp::add(acc.u[c], p.v);
         r[c].f |= p.f & 8u;  // an overflowing product overflows the sum
@@ -140,8 +142,9 @@ QILIN_ALWAYS_INLINE void madd(Vu& vu, Vf& d, const Vf& acc, const Vf& a, const V
 }
 template <unsigned D>
 QILIN_ALWAYS_INLINE void msub(Vu& vu, Vf& d, const Vf& acc, const Vf& a, const Vf& b) {
-    fp::R r[4];
+    fp::R r[4] = {};
     for (unsigned c = 0; c < 4; ++c) {
+        if (((D >> (3 - c)) & 1) == 0) continue;  // a component D leaves alone: neither written nor flagged
         const fp::R p = fp::mul(a.u[c], b.u[c]);
         r[c] = fp::sub(acc.u[c], p.v);
         r[c].f |= p.f & 8u;

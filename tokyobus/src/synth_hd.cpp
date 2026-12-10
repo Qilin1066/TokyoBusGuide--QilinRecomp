@@ -60,8 +60,11 @@ HdBank HdBank::parse(std::span<const uint8_t> hd) {
     const uint32_t head = r.u32(8);  // the Vers chunk's size: the Head chunk follows it
     if (!scei_chunk_is(hd, head, "Head")) qilin::rt::fatal("HD bank: no SCEI Head chunk at 0x%x", head);
     HdBank b;
-    b.body_size = r.u32(head + 0x14);
-    const uint32_t prog = r.u32(head + 0x18), sset = r.u32(head + 0x1c), smpl = r.u32(head + 0x20), vagi = r.u32(head + 0x24);
+    // Head: +0xc the HD's size, +0x10 the BD's, +0x14.. the program, sample set, sample and VAG info chunks.
+    const uint32_t hd_size = r.u32(head + 0xc);
+    if (hd_size > hd.size()) qilin::rt::fatal("HD bank: the Head chunk says 0x%x bytes, the HD has 0x%zx", hd_size, hd.size());
+    b.body_size = r.u32(head + 0x10);
+    const uint32_t prog = r.u32(head + 0x14), sset = r.u32(head + 0x18), smpl = r.u32(head + 0x1c), vagi = r.u32(head + 0x20);
 
     for (uint32_t o : table(r, vagi, "Vagi")) {
         Vag v;

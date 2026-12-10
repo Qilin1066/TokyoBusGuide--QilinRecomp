@@ -15,7 +15,10 @@ time, for any of the PS2's processors.
 **Tokyo Bus Guide (tbg1, SLPM-65032) plays** in the window on the GPU renderer: from the boot through the menus to
 driving a practice course, at 60 frames a second presented with the game's own 30 a second while driving (on a
 GTX 1080 Ti, at 1x, 2x and 4x), with its music and sounds, the F1 menu, and widescreen (the streets seen wider, the
-HUD kept in shape). **Tokyo Bus Guide 2 (tbg2)** stops early: the disc image tried here is truncated. What exists:
+HUD kept in shape). **Tokyo Bus Guide 2 (tbg2, 1.02)** boots to its title, goes through its menus to driving a
+course (the first stop's boarding and the street), with its menu music and sounds and the F1 menu, but slowly: its
+VU1 work makes the street run at about 7 game frames a second instead of 30 (docs/machine.md, "tbg2"); widescreen
+stays 4:3 for it, and its memory card saves and wheels are not checked yet. What exists:
 
 - the scaffold, the host layer (window, Vulkan, sound output, controllers), the settings file and the F1 settings menu,
   the players' launcher and downloads, and CI;

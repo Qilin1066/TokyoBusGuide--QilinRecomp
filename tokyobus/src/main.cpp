@@ -659,7 +659,7 @@ int run(int argc, char** argv) {
             return e ? std::atof(e) : 0.0;
         }();
         double fps_next = fps_every;
-        uint64_t frames_logged = 0;
+        uint64_t frames_logged = 0, vif1_logged = 0, vblanks_logged = 0;
         auto last = std::chrono::steady_clock::now();
         std::vector<std::string> unknown;
         ControlTable controls = control_table(settings, [&](const std::string& k) { return display.key_code(k.c_str()); }, unknown);
@@ -704,6 +704,13 @@ int run(int argc, char** argv) {
                 qilin::rt::log("fps:   the game's flips over the period, by vertical blanks since the last: 1: %llu, 2: %llu, 3: %llu, 4+: %llu",
                                static_cast<unsigned long long>(gaps[0]), static_cast<unsigned long long>(gaps[1]),
                                static_cast<unsigned long long>(gaps[2]), static_cast<unsigned long long>(gaps[3]));
+                {  // tbg2 never changes DISPFB: its frames are its VIF1 chains (one a frame).
+                    const uint64_t vif1 = dmac::starts(dmac::kVif1), vb = kernel::stats().vblanks;
+                    qilin::rt::log("fps:   VIF1 chains started over the period: %llu (%.1f a second), in %llu vertical blanks",
+                                   static_cast<unsigned long long>(vif1 - vif1_logged), (vif1 - vif1_logged) / fps_every,
+                                   static_cast<unsigned long long>(vb - vblanks_logged));
+                    vif1_logged = vif1, vblanks_logged = vb;
+                }
                 qilin::rt::log("fps:   GPU GS over the period: %llu batches, %llu draws, %llu shader-blend copies, %llu target uploads, %llu write-backs, %llu texture uploads (%llu found unchanged), %llu pipelines",
                                static_cast<unsigned long long>(vs.batches), static_cast<unsigned long long>(vs.draws),
                                static_cast<unsigned long long>(vs.copies), static_cast<unsigned long long>(vs.target_uploads),

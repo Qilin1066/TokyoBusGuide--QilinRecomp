@@ -373,7 +373,11 @@ void Snd2Server::load_bank(unsigned slot, bool toggle, uint32_t lsn) {
             default: qilin::rt::fatal("LIBSND2: bank at LSN %u has a chunk tagged 0x%08x", lsn, tag);
             }
         }
-        if (!result && !bank->hd_bytes.empty()) bank->hd = HdBank::parse(bank->hd_bytes);
+        if (!result && !bank->hd_bytes.empty()) {
+            bank->hd = HdBank::parse(bank->hd_bytes);
+            if (bank->hd->body_size != bank->bd.size())
+                qilin::rt::fatal("LIBSND2: bank at LSN %u: its HD says 0x%x bytes of BD, the BD chunk has 0x%zx", lsn, bank->hd->body_size, bank->bd.size());
+        }
         if (!result && !bank->sq.empty()) bank->sequences = parse_sq(bank->sq);
         {
             std::lock_guard g(sys_.lock());

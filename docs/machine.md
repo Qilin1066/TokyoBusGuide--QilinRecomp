@@ -156,7 +156,9 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   TOKYOBUS_SHOTS's prefix as `_1<time in sixtieths>.bmp`; `Display::read_window_next`, the swapchain image only).
 - `TOKYOBUS_FPS=<s>` (window): every s seconds the presented frame rate and frame times, the pictures composed, the
   game's flips and how many vertical blanks lay between them (1, 2, 3, 4+), and GsVk's counters (batches, draws,
-  shader-blend copies, target uploads, write-backs, texture uploads and those found unchanged, new pipelines).
+  shader-blend copies, target uploads, write-backs, texture uploads and those found unchanged, new pipelines), and
+  the VIF1 chains started (`dmac::starts`): tbg2 never changes DISPFB, so its frames are counted by those (one a
+  frame) and `TOKYOBUS_CLOCK=frames` falls back to the host's clock with it.
 - `TOKYOBUS_WAV=<file>` (window): the mixer's output (48 kHz stereo) also written to a WAV file.
 - `TOKYOBUS_RAM_AT_EXIT=<file>`: RDRAM written to the file when the game exits or the run ends.
 - `TOKYOBUS_VU_DUMP=<file>`: VU micro memory written to the file when no translation matches it.
@@ -214,6 +216,35 @@ the game's pictures, `window_shot` for the window with the menu):
   (the mixer's thread held at the pause point and joined) and then crashed (the game's thread drawing through the
   Vulkan renderer after it was destroyed: it goes back to the software one first).
 
-**tbg2**: crt0, the libkernel patches (SetSyscall 0x83/0x5A/0x54/0x08/0xFC-0xFF; the kernel-mode stubs' eret), the
-IOP reboot with IOPRP300, loadfile "3000" and the modules up to USBD. It stops at the disc image's end: a read of
-sector 1999560 in an image of 1012224 sectors (the owner's image is truncated).
+**tbg2** (SLPM-65982 1.02, a complete image): boots, shows the card check, SUCCESS, VOLTEX and the title, and goes
+through the menus by scripted input (`tools/check/run_smoke.ps1 -Mode Tbg2Title` / `Tbg2Drive`): Start at about
+picture 1300, then Circle through the game select (a new game), the mascot's words, the mode select, Driver Mode's
+departure, the course (反96 五反田駅行き) and the bus, "Now Loading" (about picture 3400), the first stop with its
+three-panel boarding view, and out on the street behind the bus with traffic, the HUD and the clock running. No
+stop in runs of up to 8400 pictures. Measured (TOKYOBUS_FPS, window, GPU renderer):
+- The window presents 59-60 pictures a second throughout. tbg2 never changes DISPFB (it draws into one frame buffer
+  and the GS shows it), so the flip counter stays at 1; its frames are counted by its VIF1 chains instead (one a
+  frame, logged as "VIF1 chains started").
+- The game asks for 60 (menus) or 30 (driving) frames a second: its main loop (EE `0x1c38f0`) resets timer 1
+  (HBLANK), runs the frame, and waits for `table[n] - 30` lines (`0x12faf0`, n at `0x1e54740` = 1 or 2). Menus run
+  at 40-60 game frames a second; the boarding view at about 20; on the street about 6.7 (34 VIF1 chains in 5 s).
+- Why: the game's own CPU work is about 2 ms a frame (timer 1 read 33 lines after the reset); VU1 is the cost. On
+  the street VU1 runs 4.3 million cycles a frame (146 million in 5 s; one VU1 program, `vu1_25a0bef16c1964a2`,
+  about 60% of the guest thread's time with the GIF/GS next): the real VU1 at 150 MHz does that in 29 ms, inside
+  the game's 33 ms. The translated VU code runs about 3x slower than the hardware with the bit-exact integer
+  float model (vu_float.hpp), and it runs on the game's thread when the DMA starts. Forcing the float core
+  inline in the VU programs and skipping the components an op's mask leaves alone gave 13% (29 -> 33 chains in 5 s); a
+  branch-free add was bit-identical over 400 million operand pairs but no faster under MSVC and was dropped.
+  Reaching 30 frames a second on the street needs VU1 about 3x faster (a SIMD float core, or flags only computed
+  where read): not done.
+- Sound: the title is silent until Start; then music and SEs in the menus (RMS 2,200-2,500 in the WAV) and the
+  boarding view's (400-1,300). On the street the WAV is silent: the game starts SEs on port 3 (likely the engine) at op 8
+  volume 0 and sends no volume change in the 25 s it stood at the stop with no accelerator. Whether the real game
+  is silent there was not checked.
+- The F1 menu opens over tbg2 and pauses it (no VIF1 chain while open); the window shot shows "Tokyo Bus Guide 2 -
+  settings (the game is paused)".
+- The attract demo (from about picture 5600 when the title is left alone) shows a caption strip in the middle of
+  the screen as unreadable noise: a texture drawn wrongly. Not investigated.
+- Widescreen: not supported for tbg2 (docs/gs.md).
+- Not checked: the memory card's save and load (a new game writes nothing up to the street), wheels (LGDEV) with
+  the game, the software renderer.

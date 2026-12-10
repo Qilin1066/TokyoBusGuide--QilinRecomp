@@ -15,6 +15,11 @@
 #   Save      as Practice, then driven until the course ends and the game writes the memory card (a new file each
 #             run): checked that the card has it, and, with -DataFolder kept from an earlier run, that the card was
 #             copied into save-backups/card0 before it changed (docs/settings.md, "The saves' history").
+# Modes (tbg2, SLPM-65982 1.02):
+#   Tbg2Title  SUCCESS, VOLTEX and the title screen.
+#   Tbg2Drive  Start, then Circle through the game select (a new game), the mascot's words, the mode select, Driver
+#              Mode's departure, the course and the bus, to the first stop (the passengers boarding), then Circle on
+#              to the doors closed and the bus at the stop's kerb, out on the street.
 # With a window (the GPU renderer: about 60 pictures a second) unless -Headless (the software renderer: slow, a few a
 # second). ASCII and Windows PowerShell 5.1.
 [CmdletBinding()]
@@ -22,7 +27,7 @@ param(
     [Parameter(Mandatory)] [string] $Runtime,
     [Parameter(Mandatory)] [string] $Disc,
     [Parameter(Mandatory)] [string] $OutputDirectory,
-    [ValidateSet('Title', 'Practice', 'Wheel', 'Save')] [string] $Mode = 'Title',
+    [ValidateSet('Title', 'Practice', 'Wheel', 'Save', 'Tbg2Title', 'Tbg2Drive')] [string] $Mode = 'Title',
     [ValidateRange(1, 7200)] [int] $TimeoutSeconds = 1500,
     [string] $DataFolder = '',
     [switch] $Headless,
@@ -60,6 +65,17 @@ switch ($Mode) {
         # writes the memory card (it saves after a course): with -DataFolder kept between runs, save-backups/ fills.
         $presses = "$menus,circle@3200-90000/40+30,triangle@3200-90000/2220,start@3200-90000/9000"
         $frames = @(3300, 6000, 9600)
+    }
+    Tbg2Title {
+        # SUCCESS, VOLTEX, the title screen (pictures by tbg2 1.02 in the window).
+        $presses = ''
+        $frames = @(300, 1000, 1500)
+    }
+    Tbg2Drive {
+        # The title's Start, Circle through the menus to "Now Loading" (about picture 3400), the first stop's boarding,
+        # then Circle again: the doors close and the view goes out to the street behind the bus.
+        $presses = 'start@1300-1500/40,circle@1600-3300/60,circle@4200-5400/60'
+        $frames = @(1600, 3300, 4300, 6000)
     }
 }
 

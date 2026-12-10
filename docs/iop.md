@@ -229,7 +229,11 @@ lseek/read/close, the 0x80000011 completion); cdvd 0x8000059C, 0x80000596, ReadC
 sound hooks (DMA watch, async EE write landing at the next poll, async IOP memory, a later write, a command with
 writes); the wheel as the DualShock 2 through padman.
 
-Not yet verified against the running games (the machine isn't up yet). Open:
+Running games: tbg1 plays (docs/machine.md). tbg2 1.02 on a complete image boots through the IOPRP300 reboot, its
+modules (LIBSD, the MOD* sound libraries, SDHD, LIBSTM, LIBPCM, LIBSND2, pad, mc, USBD, LGDEV) and the card check to
+the menus and driving (docs/machine.md, "tbg2") with no IOP call left unanswered: its sound servers' protocols were
+corrected on the way (LIBSTM's status records and scatter reads; docs/sound.md). Not exercised with tbg2: the card's
+save and load, and LGDEV with a wheel connected. Open:
 - Results whose meaning was inferred: mc "no card" -10, mkdir of an existing directory -4, mcserv 0x15 = slot count,
   padman 0x14, mcxserv's "no device", cdvd 0x80000596/0x8000059C, ROMVER's text, the LGDEV descriptor's flags and
   the paddle bits, the sign of LGDEV's forces (docs/wheels.md).

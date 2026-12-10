@@ -330,7 +330,7 @@ static void test_reverb() {
     CHECK(tail > 0);
 }
 
-// ---- HD/BD and SQ, built by hand from the format's description ----
+// ---- HD/BD and SQ, built by hand in the layouts of the game's banks (synth_hd.hpp, synth_sq.hpp) ----
 static void chunk_head(std::vector<uint8_t>& v, size_t o, const char* type, uint32_t size) {
     std::memcpy(&v[o], "IECS", 4);
     for (int i = 0; i < 4; ++i) v[o + 4 + i] = static_cast<uint8_t>(type[3 - i]);
@@ -341,8 +341,8 @@ static std::vector<uint8_t> make_hd() {
     std::vector<uint8_t> hd(0x118, 0);
     chunk_head(hd, 0, "Vers", 0x10);
     chunk_head(hd, 0x10, "Head", 0x40);
-    put_le(hd, 0x20, 0x118), put_le(hd, 0x24, 48);
-    put_le(hd, 0x28, 0xd8), put_le(hd, 0x2c, 0xb8), put_le(hd, 0x30, 0x70), put_le(hd, 0x34, 0x50), put_le(hd, 0x38, 0xffffffff);
+    put_le(hd, 0x1c, 0x118), put_le(hd, 0x20, 48);
+    put_le(hd, 0x24, 0xd8), put_le(hd, 0x28, 0xb8), put_le(hd, 0x2c, 0x70), put_le(hd, 0x30, 0x50), put_le(hd, 0x34, 0xffffffff);
     chunk_head(hd, 0x50, "Vagi", 0x20), put_le(hd, 0x5c, 0), put_le(hd, 0x60, 0x18);
     put_le(hd, 0x68, 0), put16(hd, 0x6c, 48000);
     chunk_head(hd, 0x70, "Smpl", 0x48), put_le(hd, 0x7c, 0), put_le(hd, 0x80, 0x18);
@@ -356,16 +356,24 @@ static std::vector<uint8_t> make_hd() {
     return hd;
 }
 
+// A program change with bit 7 set (no delta after it), a loop start (NRPN 0, id 1), notes on channels 0 and 1 for a
+// quarter note at 120 bpm, one-byte note-offs, and a loop end that goes back twice more (NRPN 1, id 1, count 2).
 static std::vector<uint8_t> make_sq() {
-    const uint8_t ev[] = {0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20, 0x00, 0xc0, 0x00, 0x00, 0x90, 60, 100,
-                          0x83, 0x60, 0x80, 60, 0x00, 0x00, 0xff, 0x2f, 0x00};
-    std::vector<uint8_t> sq(0x40 + sizeof ev, 0);
+    const uint8_t ev[] = {0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20, 0x00, 0xc0, 0x80,
+                          0xb0, 0x63, 0x00, 0x00, 0x06, 0x01, 0x00,
+                          0x90, 60, 100 | 0x80, 0x91, 62, 100, 0x83, 0x60,
+                          0x80, 60, 0x00, 0x81, 62, 0x00,
+                          0xb0, 0x63, 0x01, 0x00, 0x06, 0x01, 0x00, 0x26, 0x02, 0x00,
+                          0xff, 0x2f, 0x00};
+    std::vector<uint8_t> sq(0x56 + sizeof ev, 0);
     chunk_head(sq, 0, "Vers", 0x10);
-    chunk_head(sq, 0x10, "Sequ", 0x10);
-    chunk_head(sq, 0x20, "Midi", static_cast<uint32_t>(sq.size() - 0x20));
-    put_le(sq, 0x2c, 0), put_le(sq, 0x30, 0x18);
-    put_le(sq, 0x38, 8), put16(sq, 0x3c, 480);
-    std::memcpy(&sq[0x40], ev, sizeof ev);
+    chunk_head(sq, 0x10, "Sequ", 0x20);
+    put_le(sq, 0x1c, static_cast<uint32_t>(sq.size())), put_le(sq, 0x20, 0xffffffff), put_le(sq, 0x24, 0x30);
+    put_le(sq, 0x28, 0xffffffff), put_le(sq, 0x2c, 0xffffffff);
+    chunk_head(sq, 0x30, "Midi", static_cast<uint32_t>(sq.size() - 0x30));
+    put_le(sq, 0x3c, 0), put_le(sq, 0x40, 0x14);
+    put_le(sq, 0x44, 6), put16(sq, 0x48, 480);
+    std::memcpy(&sq[0x4a], ev, sizeof ev);
     return sq;
 }
 
@@ -388,18 +396,20 @@ static void test_hd_sq() {
 
     const auto sq = make_sq();
     const auto seqs = parse_sq(sq);
-    CHECK(seqs.size() == 1 && seqs[0].start == 0x40 && seqs[0].division == 480);
+    CHECK(seqs.size() == 1 && seqs[0].start == 0x4a && seqs[0].division == 480);
     struct Rec : SqPlayer::Sink {
-        int on = 0, off = 0, prog = -1;
-        void note_on(unsigned, unsigned n, unsigned) override { on += n == 60; }
+        int on = 0, off = 0, prog = -1, on1 = 0;
+        void note_on(unsigned ch, unsigned n, unsigned v) override { on += n == 60 && v == 100; on1 += ch == 1 && n == 62; }
         void note_off(unsigned, unsigned n) override { off += n == 60; }
         void program(unsigned, unsigned p) override { prog = static_cast<int>(p); }
         void control(unsigned, unsigned, unsigned) override {}
         void bend(unsigned, int) override {}
     } rec;
     SqPlayer pl(sq, seqs[0]);
-    CHECK(pl.advance(0.25, rec) && rec.on == 1 && rec.off == 0 && rec.prog == 0);  // a quarter at 120 bpm is 0.5 s
-    CHECK(!pl.advance(0.3, rec) && rec.off == 1);
+    CHECK(pl.advance(0.25, rec) && rec.on == 1 && rec.on1 == 1 && rec.off == 0 && rec.prog == 0);  // a quarter at 120 bpm is 0.5 s
+    CHECK(pl.advance(0.3, rec) && rec.on == 2 && rec.off == 1);  // looped back
+    CHECK(pl.advance(0.5, rec) && rec.on == 3 && rec.off == 2);
+    CHECK(!pl.advance(0.5, rec) && rec.on == 3 && rec.off == 3 && rec.on1 == 3);  // the third time it goes on to the end
 }
 
 // ---- LIBSND2 end to end on a fake disc and IOP ----
@@ -463,7 +473,7 @@ static void test_snd2() {
     send({7u << 28 | 5u << 14});
     sys.render(out.data(), 4000);
     CHECK(iop.ee[st + 2] == 0 && snd.instance_state(5) == 0);
-    // SE 1: the sequence (a quarter note at 120 bpm), handle 6.
+    // SE 1: the sequence (a quarter note at 120 bpm, played three times), handle 6.
     send({6u << 28 | 3u << 24 | 1u << 15 | 127u << 8 | 64u, 6u << 21});
     sys.render(out.data(), 12000);
     CHECK(snd.instance_state(6) == 1);
@@ -471,6 +481,8 @@ static void test_snd2() {
         std::lock_guard g(sys.lock());
         CHECK(sys.spu().voice_on(0, 0) || sys.spu().voice_on(0, 1));
     }
+    sys.render(out.data(), 48000);
+    CHECK(snd.instance_state(6) == 1);
     sys.render(out.data(), 48000);
     CHECK(snd.instance_state(6) == 0);
     // The effect command: libsd mode 2 on core 1.
@@ -542,21 +554,36 @@ static void test_stm() {
     std::fill(send.begin(), send.end(), uint8_t{0});
     std::strcpy(reinterpret_cast<char*>(&send[8]), "cdrom0:\\DATA\\X.BIN;1");
     const uint32_t h = rpc(0x40);
-    CHECK(static_cast<int32_t>(h) > 0 && iop.ee32(0x1e51400 + (h & 15) * 64) == h);
+    const uint32_t rec = 0x1e51440 + (h & 15) * 64;  // the stream's record, after the module's 64 bytes
+    CHECK(static_cast<int32_t>(h) > 0 && iop.ee32(rec) == h && iop.ee32(rec + 4) == 5000);
     std::fill(send.begin(), send.end(), uint8_t{0});
-    put_le(send, 0, h), put_le(send, 4, 0x200000), put_le(send, 8, 100), put_le(send, 12, 0x300000), put_le(send, 20, 7);
-    CHECK(rpc(0x70) == 100 && std::memcmp(&iop.ee[0x200000], f.data(), 100) == 0 && iop.ee32(0x300000) == 7);
+    put_le(send, 0, h), put_le(send, 4, 0x200000), put_le(send, 8, 100), put_le(send, 12, 0x300000), put_le(send, 20, 6);
+    CHECK(rpc(0x70) == 100 && std::memcmp(&iop.ee[0x200000], f.data(), 100) == 0 && get_le(recv, 4) == 0);
+    CHECK(iop.ee32(rec + 0x14) == 6 && iop.ee32(rec + 8) == 100 && iop.ee32(0x300000) == 0);
     std::fill(send.begin(), send.end(), uint8_t{0});
     put_le(send, 0, h), put_le(send, 4, 4990), put_le(send, 8, 0);
     CHECK(rpc(0x60) == 4990);
     put_le(send, 4, 0x200000), put_le(send, 8, 100), put_le(send, 12, 0), put_le(send, 20, 8);
     CHECK(rpc(0x70) == 10 && iop.ee[0x200000] == f[4990]);
+    // A scatter read: {handle, number, count, 0, {buffer, size, -1, 0} x count} from the position (0 again).
+    std::fill(send.begin(), send.end(), uint8_t{0});
+    put_le(send, 0, h), put_le(send, 8, 0);
+    rpc(0x60);
+    put_le(send, 4, 10), put_le(send, 8, 2);
+    put_le(send, 0x10, 0x200000), put_le(send, 0x14, 64), put_le(send, 0x18, 0xffffffff);
+    put_le(send, 0x20, 0x200400), put_le(send, 0x24, 128), put_le(send, 0x28, 0xffffffff);
+    CHECK(rpc(0xd0) == 0 && iop.ee32(rec + 0x14) == 10 && iop.ee32(rec + 8) == 192);
+    CHECK(std::memcmp(&iop.ee[0x200000], f.data(), 64) == 0 && std::memcmp(&iop.ee[0x200400], f.data() + 64, 128) == 0);
+    // With file offsets (the EE's mode 1).
+    put_le(send, 4, 12), put_le(send, 8, 1);
+    put_le(send, 0x10, 0x200800), put_le(send, 0x14, 64), put_le(send, 0x18, 0x1000);
+    CHECK(rpc(0xd0) == 0 && iop.ee32(rec + 0x14) == 12 && std::memcmp(&iop.ee[0x200800], f.data() + 0x1000, 64) == 0);
     std::fill(send.begin(), send.end(), uint8_t{0});
     put_le(send, 0, 0x10000);
     CHECK(rpc(0x20) != 0);
     put_le(send, 0, h);
     rpc(0x30);
-    CHECK(stm.stream(h) == nullptr && iop.ee32(0x1e51400 + (h & 15) * 64) == 0);
+    CHECK(stm.stream(h) == nullptr && iop.ee32(rec) == 0);
 }
 
 // ---- The mixer thread on a null device ----

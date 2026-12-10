@@ -8,7 +8,9 @@
 // clipping, the divide and the viewport all see a wider view, unstretched once the picture is shown widescreen.
 // The HUD and menus go through the same program with a parallel (screen-space) matrix: left alone, and their
 // primitives placed by the GS as 2D (vu1_flat, RendererOptions::path1_flat).
-// tbg2: none yet (its disc image here is truncated): widescreen stays 4:3.
+// tbg2: not supported, widescreen stays 4:3 (docs/gs.md, "tbg2"): its main view could be widened (entry 0 of its
+// five VU1 programs builds the screen matrix vf1-vf4 and the clip matrix vf13-vf16; both x rows narrowed about the
+// viewport's centre worked), but its panels (the mirror, the boarding view's three) did not stay in their 2D frames.
 //
 // Runtime code: no std::format.
 #pragma once

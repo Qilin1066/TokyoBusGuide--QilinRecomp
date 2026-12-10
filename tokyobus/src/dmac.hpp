@@ -35,6 +35,10 @@ void finish(unsigned ch);
 void vif_resumed(unsigned unit);
 void path3_unmasked();
 
+// Transfers started on a channel since the start (TOKYOBUS_FPS: tbg2 never changes DISPFB, so its frames are counted
+// by its VIF1 chains, one a frame). Any thread.
+uint64_t starts(unsigned ch);
+
 // COP0's CPCOND0 (bc0f/bc0t): true when every channel D_PCR's CPC bits name is idle (not started or done).
 bool cpcond0();
 

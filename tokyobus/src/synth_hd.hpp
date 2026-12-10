@@ -1,26 +1,31 @@
 // Sony's "HD/BD" sound banks (the hard synth's header and body), natively: what MODHSYN / SDHD read for tbg2's
 // LIBSND2 (docs/sound.md, "tbg2").
 //
-// The layout is written from the format's public description (the PS2 sound tools' .hd files), not from any bank of
-// the game: tbg2's SOUND.FPD is not readable on the image at hand, so no real bank has been parsed yet. What is not
-// certain is marked "unverified" here and in docs/sound.md.
+// The layout was first written from the format's public description and then checked against all 33 banks in
+// tbg2's SOUND.FPD (entries 0xf7-0x111, 0x19a-0x19f; docs/sound.md, "tbg2's banks"): the chunk order, the Head
+// chunk's fields and every table below parse, every reference resolves, and the values read are plausible (base
+// notes, pans 0/64/127, ADSR pairs like 0x80ff/0x5fce). Fields this reader does not use are named for orientation only.
 //
 // An HD file is a list of chunks, each { "IECS" (SCEI, little-endian), a 4-character type stored reversed ("sreV" is
 // Vers), u32 chunk size, ... }:
-//   Vers  { u16 reserved, u8 major, u8 minor }
-//   Head  { u32 header size, u32 body size, u32 program chunk, sample set chunk, sample chunk, VAG info chunk,
-//           SE timbre chunk (offsets from the file's start; 0xffffffff where there is none) }
+//   Vers  { u16 reserved, u8 major, u8 minor }                                (the game's: 0.0, 2.0)
+//   Head  { u32 header (HD) size, u32 body (BD) size, u32 program chunk, sample set chunk, sample chunk, VAG info
+//           chunk, then seven more chunk words (SE timbre and others; 0xffffffff in every bank of the game) }
+//           (chunk offsets are from the file's start)
 //   Prog / Sset / Smpl / Vagi  { u32 max index, u32 offset[max + 1] (from the chunk's start; 0xffffffff: empty) }
-//     VAG info   { u32 offset in BD, u16 sample rate, u8 attribute (bit 0: loops), u8 reserved }
-//     sample set { u8 velocity curve, u8 velocity low, u8 velocity high, u8 count, u16 sample[count] }
-//     sample     { u16 VAG, u8 vel low, u8 vel cross-fade, u8 vel high, s8 vel->pitch, u8 centre, u8 curve,
-//                  s8 vel->amp, u8 centre, u8 curve, u8 base note, s8 detune, s8 pan, u8 group, u8 priority,
-//                  u8 volume, u8 reserved, u16 ADSR1, u16 ADSR2, ... }
-//     program    { u32 split block offset (from the program), u8 splits, u8 split block size, u8 volume,
-//                  s8 pan, s8 transpose, s8 detune, ... }
-//     split      { u16 sample set, u8 note low, u8 cross-fade, u8 note high, u8 number, u16 bend low, u16 bend high,
-//                  s8/u8 key-follow pitch, amp, pan (each with a centre), u8 volume, s8 pan, s8 transpose, s8 detune }
+//     VAG info   (8 bytes)  { u32 offset in BD, u16 sample rate, u8 attribute (bit 0: loops), u8 0xff }
+//     sample set (4 + 2n)   { u8 velocity curve, u8 velocity low, u8 velocity high, u8 count n, u16 sample[n] }
+//     sample     (42 bytes) { u16 VAG, u8 vel low, u8 vel cross-fade, u8 vel high, s8 vel->pitch, u8 centre,
+//                  u8 curve, s8 vel->amp, u8 centre, u8 curve, u8 base note (+11), s8 detune, u8 pan (+13, 64
+//                  centre), u8 group, u8 priority, u8 volume (+16), u8 reserved, u16 ADSR1 (+18), u16 ADSR2 (+20),
+//                  key-follow pairs ... }
+//     program    (0x24 + splits) { u32 split block offset (from the program; 0x24), u8 splits, u8 split block size
+//                  (20), u8 volume, u8 pan (64 centre), s8 transpose, s8 detune, ... }
+//     split      (20 bytes) { u16 sample set, u8 note low, u8 cross-fade, u8 note high, u8 number, u16 bend
+//                  low/high, key-follow pitch/amp/pan pairs (+10..+15), u8 volume (+16), u8 pan (+17), s8 transpose,
+//                  s8 detune }
 // BD is the VAG ADPCM data, uploaded to sound memory whole; a voice plays from BD's address + the VAG's offset.
+// How MODHSYN turns these into volumes and pitches (note_on) is this file's reading, not the module's (unverified).
 #pragma once
 
 #include <cstdint>

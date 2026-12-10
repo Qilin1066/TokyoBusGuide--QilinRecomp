@@ -1,15 +1,21 @@
-// Sony's "SQ" sequences (the PS2 sound tools' MIDI-like format, played on the IOP by MODMIDI/MODSESQ for tbg2's
-// LIBSND2), natively: a reader and a player that turns the events into note-on/off and controller calls.
+// Sony's "SQ" sequences (the PS2 sound tools' MIDI-like format, played on the IOP by MODMIDI for tbg2's LIBSND2),
+// natively: a reader and a player that turns the events into note-on/off and controller calls.
 //
-// Written from the format's public description, not from any of the game's files (tbg2's SOUND.FPD is not readable
-// on the image at hand). Unverified parts are marked here and in docs/sound.md.
+// Checked against the 27 SQ chunks in tbg2's SOUND.FPD (docs/sound.md, "tbg2's banks") and MODMIDI.IRX's code:
+// every sequence parses to its end-of-track event at the chunk's end with the rules below.
 //
-// An SQ file is SCEI chunks like an HD file (synth_hd.hpp): Vers, then the sequence header, then
-//   Midi { u32 max index, u32 offset[max + 1] (from the chunk; 0xffffffff: none) }, each block
-//        { u32 event data offset (from the block), u16 division (ticks per quarter note), ... }
-// and the event data is a single standard-MIDI track: delta times as variable-length numbers, running status,
-// meta events (0xff 0x51 tempo, 0xff 0x2f end), SysEx skipped. Loops (unverified): the NRPN number written with
-// controller 99 marks them, 20 the loop start and 30 the loop end (jump back to the start, for ever).
+// An SQ file is SCEI chunks like an HD file (synth_hd.hpp):
+//   Vers  { u16 reserved, u8 major, u8 minor }
+//   Sequ  { u32 SQ size, u32 0xffffffff, u32 Midi chunk (from the file's start), u32 0xffffffff, u32 0xffffffff }
+//   Midi  { u32 max index, u32 offset[max + 1] (from the chunk; 0xffffffff: none) }, each block
+//         { u32 event data offset (from the block; 6), u16 division (ticks per quarter note; the game's 480) }
+// The event data is one MIDI track, delta time first, with Sony's two space savers:
+//   - a note-off (0x8n) has one data byte (the note), no velocity;
+//   - when an event's last data byte has bit 7 set, no delta time follows: the next event comes at once. The data
+//     bytes are their low 7 bits.
+// Running status, meta events (0xff type, variable length; 0x51 tempo, 0x2f end; a delta always follows).
+// Loops are NRPNs (MODMIDI 0x7c4): controller 99 = 0 then data entry (6) = id marks a loop start just after it;
+// 99 = 1, 6 = id, 38 = count jumps back to that loop's start: count 0 for ever, else count more times.
 #pragma once
 
 #include <array>
@@ -46,7 +52,9 @@ public:
 private:
     uint32_t number();
     uint8_t byte();
+    uint8_t data_byte();  // a data byte: its low 7 bits; bit 7 says no delta time follows
     void event(Sink& sink);
+    void nrpn(unsigned controller, unsigned value);
 
     std::span<const uint8_t> d_;
     size_t pos_ = 0;
@@ -54,10 +62,17 @@ private:
     double us_per_quarter_ = 500000;
     double ticks_to_next_ = 0;  // ticks still to wait before the event at pos_
     uint8_t status_ = 0;
+    bool no_delta_ = false;     // the last data byte had bit 7 set
     bool ended_ = false;
-    uint8_t nrpn_ = 0;
-    size_t loop_pos_ = 0;
-    bool have_loop_ = false;
+    // NRPN state (MODMIDI's: 0xff = not set).
+    uint8_t nrpn_msb_ = 0xff, nrpn_lsb_ = 0xff, entry_msb_ = 0xff, entry_lsb_ = 0xff;
+    struct Loop {
+        uint8_t id = 0xff, count = 0xff;  // count 0xff: not yet counting
+        size_t pos = 0;
+        uint8_t status = 0;
+        bool no_delta = false;
+    };
+    std::array<Loop, 8> loops_{};
 };
 
 }  // namespace tokyobus::sound

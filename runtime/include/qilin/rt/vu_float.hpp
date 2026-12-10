@@ -16,6 +16,16 @@
 #include <cmath>
 #include <cstdint>
 
+// add_inline/sub_inline/mul_inline (and pack) are forced inline, for the translated VU programs (vu_ops.hpp): each
+// is one function of thousands of lines, where MSVC otherwise stops inlining and calls them out of line for every
+// component. add/sub/mul are the same operations left to the compiler (the lifted EE code: forcing them into its
+// functions made MSVC fail on the EE tests' lifted program).
+#if defined(_MSC_VER) && !defined(__clang__)
+#define QILIN_VUF_INLINE __forceinline constexpr
+#else
+#define QILIN_VUF_INLINE inline constexpr __attribute__((always_inline))
+#endif
+
 namespace qilin::rt::vuf {
 
 inline constexpr uint32_t kSign = 0x80000000u;
@@ -39,13 +49,13 @@ inline constexpr int expo(uint32_t x) { return static_cast<int>((x >> 23) & 255u
 inline constexpr uint32_t mant(uint32_t x) { return (x & 0x7FFFFFu) | 0x800000u; }
 
 // A sign, a biased exponent and a 24-bit mantissa (hidden bit set) to bits, clamping out-of-range exponents.
-inline constexpr Res pack(uint32_t s, int e, uint32_t m) {
+QILIN_VUF_INLINE Res pack(uint32_t s, int e, uint32_t m) {
     if (e > 255) return {s | kMax, kO};
     if (e < 1) return {s, kU};
     return {s | (static_cast<uint32_t>(e) << 23) | (m & 0x7FFFFFu), 0};
 }
 
-inline constexpr Res add(uint32_t a, uint32_t b) {
+QILIN_VUF_INLINE Res add_inline(uint32_t a, uint32_t b) {
     a = flush(a);
     b = flush(b);
     if (is_zero(a)) return {is_zero(b) ? (a & b) : b, 0};  // +0 unless both are -0
@@ -74,9 +84,11 @@ inline constexpr Res add(uint32_t a, uint32_t b) {
     return pack(s, e - shift, m << shift);
 }
 
-inline constexpr Res sub(uint32_t a, uint32_t b) { return add(a, b ^ kSign); }
+QILIN_VUF_INLINE Res sub_inline(uint32_t a, uint32_t b) { return add_inline(a, b ^ kSign); }
+inline constexpr Res add(uint32_t a, uint32_t b) { return add_inline(a, b); }
+inline constexpr Res sub(uint32_t a, uint32_t b) { return add_inline(a, b ^ kSign); }
 
-inline constexpr Res mul(uint32_t a, uint32_t b) {
+QILIN_VUF_INLINE Res mul_inline(uint32_t a, uint32_t b) {
     a = flush(a);
     b = flush(b);
     const uint32_t s = (a ^ b) & kSign;
@@ -91,6 +103,8 @@ inline constexpr Res mul(uint32_t a, uint32_t b) {
     }
     return pack(s, e, static_cast<uint32_t>(m));
 }
+
+inline constexpr Res mul(uint32_t a, uint32_t b) { return mul_inline(a, b); }
 
 inline constexpr Res div(uint32_t a, uint32_t b) {
     a = flush(a);
