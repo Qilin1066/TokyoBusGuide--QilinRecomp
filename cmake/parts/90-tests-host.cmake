@@ -30,6 +30,13 @@ if(TARGET qilin_host)
     add_executable(qilin_paths_test ${qilin_src}/host/tests/paths_test.cpp)
     target_link_libraries(qilin_paths_test PRIVATE qilin_host qilin_warnings)
     add_test(NAME qilin_paths_test COMMAND qilin_paths_test)
+    if(WIN32)
+        # The data folder without TOKYOBUS_SAVE_DIR or QILIN_SAVE_DIR, from each layout of a download or a build.
+        add_test(NAME qilin_portable_paths_test COMMAND ${CMAKE_COMMAND}
+                 "-DPROGRAM=$<TARGET_FILE:qilin_paths_test>" -DGAME=tokyobus1 -DEXE=tokyobus_tbg1 -DBESIDE=OFF
+                 "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/portable-paths-check/$<CONFIG>"
+                 -P "${qilin_src}/host/tests/portable_paths_test.cmake")
+    endif()
     # One copy of the game to a data folder (paths.hpp's lock).
     add_executable(qilin_folder_lock_test ${qilin_src}/host/tests/folder_lock_test.cpp)
     target_link_libraries(qilin_folder_lock_test PRIVATE qilin_host qilin_warnings)
@@ -76,6 +83,24 @@ target_include_directories(tokyobus_texture_shutdown_test PRIVATE ${qilin_src}/t
 target_link_libraries(tokyobus_texture_shutdown_test PRIVATE qilin_report qilin_paths qilin_warnings Threads::Threads)
 add_test(NAME tokyobus_texture_shutdown_test COMMAND tokyobus_texture_shutdown_test "${CMAKE_CURRENT_BINARY_DIR}/packs-shutdown-tbg-$<CONFIG>")
 set_tests_properties(tokyobus_texture_shutdown_test PROPERTIES TIMEOUT 15)
+# Their bounds: three reads at once, the replacements kept within a budget (the least recently drawn let go first), the
+# device's largest side handed to the PNG reader.
+add_executable(tokyobus_texture_cache_test ${qilin_src}/tokyobus/tests/texture_cache_test.cpp ${qilin_src}/tokyobus/src/texture_packs.cpp)
+target_include_directories(tokyobus_texture_cache_test PRIVATE ${qilin_src}/tokyobus/src ${qilin_src}/host/include)
+target_link_libraries(tokyobus_texture_cache_test PRIVATE qilin_report qilin_paths qilin_warnings Threads::Threads)
+add_test(NAME tokyobus_texture_cache_test COMMAND tokyobus_texture_cache_test "${CMAKE_CURRENT_BINARY_DIR}/packs-cache-tbg-$<CONFIG>")
+set_tests_properties(tokyobus_texture_cache_test PROPERTIES TIMEOUT 15)
+# The saves' history (a copy of the memory card's folder before it changes, five kept, a restore at the next start) and
+# the run's scripting by picture (TOKYOBUS_PRESS's events, TOKYOBUS_SHOT_AT).
+add_executable(tokyobus_save_history_test ${qilin_src}/tokyobus/tests/save_history_test.cpp ${qilin_src}/tokyobus/src/save_history.cpp)
+target_include_directories(tokyobus_save_history_test PRIVATE ${qilin_src}/tokyobus/src)
+target_link_libraries(tokyobus_save_history_test PRIVATE qilin_report qilin_paths qilin_warnings)
+add_test(NAME tokyobus_save_history_test COMMAND tokyobus_save_history_test "${CMAKE_CURRENT_BINARY_DIR}/save-history-tbg-$<CONFIG>")
+set_tests_properties(tokyobus_save_history_test PROPERTIES TIMEOUT 30)
+add_executable(tokyobus_frame_tools_test ${qilin_src}/tokyobus/tests/frame_tools_test.cpp ${qilin_src}/tokyobus/src/frame_tools.cpp)
+target_include_directories(tokyobus_frame_tools_test PRIVATE ${qilin_src}/tokyobus/src)
+target_link_libraries(tokyobus_frame_tools_test PRIVATE qilin_warnings)
+add_test(NAME tokyobus_frame_tools_test COMMAND tokyobus_frame_tools_test)
 
 # ---- The PowerShell scripts players start parse (no game files), on every machine that has PowerShell ----
 find_program(QILIN_POWERSHELL NAMES pwsh powershell)

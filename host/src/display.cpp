@@ -169,7 +169,9 @@ struct Display::Impl {
         SDL_JoystickID id = 0;
         bool gyro = false;     // it has a gyroscope, and it is on
         bool pressed = false;  // a button seen since it was opened (said once)
+        bool excluded = false; // the game reads it as its steering wheel (set_pad_excluded), as of the last poll
     };
+    std::function<bool(uint32_t)> pad_excluded;  // set_pad_excluded's
     std::vector<Pad> pads;  // every controller, as opened
     bool rumbling = false;
     uint16_t rumble_low = 0, rumble_high = 0;  // the strengths last asked of the pads
@@ -178,10 +180,21 @@ struct Display::Impl {
     uint32_t logged = 0;
 
     // Every controller is played with (the game has one player: they are read as one): the first SDL lists can be a
-    // virtual pad or a wheel's base, which would leave the real controller doing nothing.
+    // virtual pad, which would leave the real controller doing nothing. But not a steering wheel, pedals or a
+    // throttle, even one SDL has a gamepad mapping for: the game reads those as its wheel (its own SDL joystick
+    // reading), and as a pad too they would steer the stick and press the triggers a second time.
+    static bool wheel_like(SDL_JoystickID id) {
+        const SDL_JoystickType type = SDL_GetJoystickTypeForID(id);
+        return type == SDL_JOYSTICK_TYPE_WHEEL || type == SDL_JOYSTICK_TYPE_THROTTLE;
+    }
     void open_pad(SDL_JoystickID id) {
         for (const Pad& p : pads)
             if (p.id == id) return;
+        if (wheel_like(id)) {
+            const char* name = SDL_GetJoystickNameForID(id);
+            say("controllers: \"%s\" is a steering wheel (or pedals): read as the wheel, not as a pad", name ? name : "a controller");
+            return;
+        }
         SDL_Gamepad* pad = SDL_OpenGamepad(id);
         if (!pad) {
             say("controllers: can't open \"%s\": %s", SDL_GetGamepadNameForID(id) ? SDL_GetGamepadNameForID(id) : "?", SDL_GetError());
@@ -388,6 +401,16 @@ struct Display::Impl {
     std::mutex* queue_lock = nullptr;
     std::unique_lock<std::mutex> lock_queue() { return queue_lock ? std::unique_lock<std::mutex>(*queue_lock) : std::unique_lock<std::mutex>(); }
 
+    void destroy_swapchain() {
+        destroy_views();
+        if (swapchain) vkDestroySwapchainKHR(gpu.device, swapchain, nullptr);
+        swapchain = VK_NULL_HANDLE;
+        swap_images.clear();
+        for (VkSemaphore s : rendered) vkDestroySemaphore(gpu.device, s, nullptr);
+        rendered.clear();
+        waitable_id = 0;  // ids belong to a swapchain
+    }
+
     // The window's surface is gone (the display driver restarted, the window
     // moved to a display another adapter drives): a new one, and a swapchain
     // on it at the next present.
@@ -397,9 +420,7 @@ struct Display::Impl {
             const auto q = lock_queue();
             vkDeviceWaitIdle(gpu.device);
         }
-        destroy_views();
-        if (swapchain) vkDestroySwapchainKHR(gpu.device, swapchain, nullptr);
-        swapchain = VK_NULL_HANDLE;
+        destroy_swapchain();
         vkDestroySurfaceKHR(gpu.instance, surface, nullptr);
 #if defined(QILIN_IOS)
         surface = make_metal_surface(gpu.instance, window);
@@ -407,7 +428,7 @@ struct Display::Impl {
         surface = make_sdl_surface(gpu.instance, window);
 #endif
         VkBool32 can = VK_FALSE;
-        vkGetPhysicalDeviceSurfaceSupportKHR(gpu.physical, gpu.family, surface, &can);
+        check(vkGetPhysicalDeviceSurfaceSupportKHR(gpu.physical, gpu.family, surface, &can), "vkGetPhysicalDeviceSurfaceSupportKHR");
         if (!can) die("%s can't show the window any more (it is on a display another graphics adapter drives?)", gpu.name.c_str());
         need_rebuild = true;
         waitable_id = 0;
@@ -425,36 +446,80 @@ struct Display::Impl {
         std::this_thread::sleep_until(hidden_next);
     }
 
-    void build_swapchain() {
-        {
-            const auto q = lock_queue();
-            vkDeviceWaitIdle(gpu.device);
+    // A surface query's or swapchain call's result: true if it went through. A lost surface is made again, and an
+    // out-of-date one asks for a rebuild, both at the next present (the swapchain isn't there meanwhile); anything
+    // else stops with the call's name. (From 18 Wheeler's host.)
+    bool surface_ready(VkResult result, const char* operation) {
+        if (result == VK_ERROR_SURFACE_LOST_KHR) {
+            recreate_surface();
+            return false;
         }
-        VkSurfaceCapabilitiesKHR caps;
-        check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu.physical, surface, &caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
-        if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) die("the window's surface can't be drawn into");
-        int w = 0, h = 0;
-        SDL_GetWindowSizeInPixels(window, &w, &h);
-        extent = caps.currentExtent.width != 0xFFFFFFFFu ? caps.currentExtent
-                                                          : VkExtent2D{static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
-        if (extent.width == 0 || extent.height == 0) return;  // minimised
+        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_INCOMPLETE) {
+            need_rebuild = true;
+            return false;
+        }
+        check(result, operation);
+        return true;
+    }
+
+    // The window's pixel format. It doesn't depend on the window's size, so it is chosen even while the window is
+    // minimised: the settings menu makes its pipeline for it at start-up (Display::swap_format), which a minimised
+    // start used to leave VK_FORMAT_UNDEFINED. A surface that offers no format at all can't be drawn to: stop rather
+    // than wait for one for ever.
+    bool choose_format(VkSurfaceFormatKHR& chosen) {
         uint32_t n = 0;
-        vkGetPhysicalDeviceSurfaceFormatsKHR(gpu.physical, surface, &n, nullptr);
+        if (!surface_ready(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu.physical, surface, &n, nullptr), "vkGetPhysicalDeviceSurfaceFormatsKHR"))
+            return false;
+        if (!n) die("the window's surface offers no pixel format (the graphics driver's fault: update it)");
         std::vector<VkSurfaceFormatKHR> formats(n);
-        vkGetPhysicalDeviceSurfaceFormatsKHR(gpu.physical, surface, &n, formats.data());
-        if (formats.empty()) die("the window's surface offers no pixel format (the graphics driver's fault: update it)");
-        VkSurfaceFormatKHR chosen = formats.front();
+        if (!surface_ready(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu.physical, surface, &n, formats.data()),
+                           "vkGetPhysicalDeviceSurfaceFormatsKHR"))
+            return false;
+        if (!n) die("the window's surface offers no pixel format (the graphics driver's fault: update it)");
+        formats.resize(n);
+        chosen = formats.front();
         for (const auto& f : formats)
             if ((f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) &&
                 f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
                 chosen = f;
+        // The overlay (the settings menu) was made for the first format: drawing it into another is undefined, so a
+        // surface that changes format under it (the window moved to another adapter's display) stops with the reason.
+        if (overlay && swap_format != VK_FORMAT_UNDEFINED && chosen.format != swap_format)
+            die("the window's pixel format changed (%d to %d) after the settings menu was made for it", static_cast<int>(swap_format),
+                static_cast<int>(chosen.format));
         swap_format = chosen.format;
         need_format(gpu, swap_format, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, "the window's pixel format");
+        return true;
+    }
+
+    // False if there is no swapchain to present to for now: minimised (the format is chosen all the same), or the
+    // surface lost or out of date while building (made again or rebuilt at the next present).
+    bool build_swapchain() {
+        need_rebuild = true;
+        extent = {};
+        VkSurfaceFormatKHR chosen{};
+        if (!choose_format(chosen)) return false;
+        int w = 0, h = 0;
+        if (!SDL_GetWindowSizeInPixels(window, &w, &h) || w <= 0 || h <= 0) return false;  // minimised
+        VkSurfaceCapabilitiesKHR caps;
+        if (!surface_ready(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu.physical, surface, &caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))
+            return false;
+        if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) die("the window's surface can't be drawn into");
+        VkExtent2D size = caps.currentExtent;
+        if (size.width == 0xFFFFFFFFu)
+            size = {std::clamp(static_cast<uint32_t>(w), caps.minImageExtent.width, caps.maxImageExtent.width),
+                    std::clamp(static_cast<uint32_t>(h), caps.minImageExtent.height, caps.maxImageExtent.height)};
+        if (size.width == 0 || size.height == 0) return false;  // minimised
         // vsync: FIFO (every driver has it). Off: mailbox, else immediate, else FIFO after all.
         uint32_t mn = 0;
-        vkGetPhysicalDeviceSurfacePresentModesKHR(gpu.physical, surface, &mn, nullptr);
+        if (!surface_ready(vkGetPhysicalDeviceSurfacePresentModesKHR(gpu.physical, surface, &mn, nullptr),
+                           "vkGetPhysicalDeviceSurfacePresentModesKHR"))
+            return false;
         std::vector<VkPresentModeKHR> modes(mn);
-        vkGetPhysicalDeviceSurfacePresentModesKHR(gpu.physical, surface, &mn, modes.data());
+        if (mn && !surface_ready(vkGetPhysicalDeviceSurfacePresentModesKHR(gpu.physical, surface, &mn, modes.data()),
+                                 "vkGetPhysicalDeviceSurfacePresentModesKHR"))
+            return false;
+        modes.resize(mn);
         const auto has = [&](VkPresentModeKHR m) { return std::find(modes.begin(), modes.end(), m) != modes.end(); };
         VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
         if (!picture.vsync) mode = has(VK_PRESENT_MODE_MAILBOX_KHR)     ? VK_PRESENT_MODE_MAILBOX_KHR
@@ -466,23 +531,34 @@ struct Display::Impl {
         sci.minImageCount = std::min(caps.minImageCount + 1, caps.maxImageCount ? caps.maxImageCount : 8u);
         sci.imageFormat = chosen.format;
         sci.imageColorSpace = chosen.colorSpace;
-        sci.imageExtent = extent;
+        sci.imageExtent = size;
         sci.imageArrayLayers = 1;
         swap_copyable = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
         sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (swap_copyable ? VkImageUsageFlags{VK_IMAGE_USAGE_TRANSFER_SRC_BIT} : 0u);
         sci.preTransform = caps.currentTransform;
-        sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        // Opaque where the surface has it (every desktop one), else the first it offers.
+        const uint32_t alpha = caps.supportedCompositeAlpha;
+        if (!alpha) die("the window's surface supports no composite alpha mode");
+        sci.compositeAlpha = (alpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+                                                                         : static_cast<VkCompositeAlphaFlagBitsKHR>(alpha & (0u - alpha));
         sci.presentMode = mode;
         sci.clipped = VK_TRUE;
         sci.oldSwapchain = swapchain;
-        VkSwapchainKHR next;
-        check(vkCreateSwapchainKHR(gpu.device, &sci, nullptr, &next), "vkCreateSwapchainKHR");
-        destroy_views();
-        if (swapchain) vkDestroySwapchainKHR(gpu.device, swapchain, nullptr);
+        {
+            const auto q = lock_queue();
+            check(vkDeviceWaitIdle(gpu.device), "vkDeviceWaitIdle");
+        }
+        VkSwapchainKHR next = VK_NULL_HANDLE;
+        const VkResult created = vkCreateSwapchainKHR(gpu.device, &sci, nullptr, &next);
+        destroy_swapchain();  // (oldSwapchain is retired even if the creation failed)
+        if (!surface_ready(created, "vkCreateSwapchainKHR")) return false;
         swapchain = next;
-        vkGetSwapchainImagesKHR(gpu.device, swapchain, &n, nullptr);
+        uint32_t n = 0;
+        if (!surface_ready(vkGetSwapchainImagesKHR(gpu.device, swapchain, &n, nullptr), "vkGetSwapchainImagesKHR") || !n) return false;
         swap_images.resize(n);
-        vkGetSwapchainImagesKHR(gpu.device, swapchain, &n, swap_images.data());
+        if (!surface_ready(vkGetSwapchainImagesKHR(gpu.device, swapchain, &n, swap_images.data()), "vkGetSwapchainImagesKHR") || !n)
+            return false;
+        swap_images.resize(n);
         for (VkImage im : swap_images) {
             VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             vci.image = im;
@@ -493,13 +569,14 @@ struct Display::Impl {
             check(vkCreateImageView(gpu.device, &vci, nullptr, &v), "vkCreateImageView");
             swap_views.push_back(v);
         }
-        for (VkSemaphore s : rendered) vkDestroySemaphore(gpu.device, s, nullptr);
         rendered.resize(n);
         VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         for (auto& s : rendered) check(vkCreateSemaphore(gpu.device, &si, nullptr, &s), "vkCreateSemaphore");
         make_pipelines(swap_format);
+        extent = size;
         need_rebuild = false;
         waitable_id = 0;  // ids belong to a swapchain
+        return true;
     }
 
     // The picture's place in a target this size: see Scaling.
@@ -768,6 +845,17 @@ bool Display::poll() {
     bool gyro_read = false;
     for (Impl::Pad& pad : d.pads) {
         SDL_Gamepad* const p = pad.pad;
+        const bool excluded = d.pad_excluded && d.pad_excluded(static_cast<uint32_t>(pad.id));
+        if (excluded != pad.excluded) {
+            pad.excluded = excluded;
+            const char* name = SDL_GetGamepadName(p);
+            say(excluded ? "controllers: \"%s\" is the game's steering wheel now: not read as a pad"
+                         : "controllers: \"%s\" is read as a pad again",
+                name ? name : "the controller");
+            if (excluded) SDL_RumbleGamepad(p, 0, 0, 0);
+            else d.rumble_until = 0;  // (rumble that is on reaches it at the next call)
+        }
+        if (excluded) continue;
         uint32_t held = 0;
         struct Map {
             SDL_GamepadButton sdl;
@@ -888,7 +976,8 @@ void Display::rumble(float low, float high) {
     const bool active = on && focused();
     const uint64_t now = SDL_GetTicks();
     if (active == d.rumbling && !(active && changed) && (!active || now < d.rumble_until)) return;
-    for (const Impl::Pad& p : d.pads) SDL_RumbleGamepad(p.pad, active ? lo : 0, active ? hi : 0, active ? 250 : 0);
+    for (const Impl::Pad& p : d.pads)
+        if (!p.excluded) SDL_RumbleGamepad(p.pad, active ? lo : 0, active ? hi : 0, active ? 250 : 0);
     d.rumble_low = active ? lo : 0, d.rumble_high = active ? hi : 0;
     d.rumbling = active;
     d.rumble_until = now + 100;
@@ -907,8 +996,8 @@ void Display::Impl::show(const Src& main, const Src* second) {
     uint32_t index = 0;
     if (d.window) {
         if (d.background) return;  // iPadOS: nothing drawn in the background
-        if (d.need_rebuild || d.vsync_built != d.picture.vsync || !d.swapchain) d.build_swapchain();
-        if (d.extent.width == 0 || !d.swapchain) {  // minimised
+        // (Minimised, or the surface lost or out of date while building: nothing to show this time.)
+        if ((d.need_rebuild || d.vsync_built != d.picture.vsync || !d.swapchain) && !d.build_swapchain()) {
             d.wait_hidden();
             return;
         }
@@ -1255,6 +1344,7 @@ VkFormat Display::swap_format() const { return impl_->window ? impl_->swap_forma
 uint32_t Display::swap_image_count() const { return static_cast<uint32_t>(impl_->swap_images.size()); }
 void Display::set_event_hook(std::function<bool(const void*)> hook) { impl_->hook = std::move(hook); }
 void Display::set_overlay(std::function<void(VkCommandBuffer)> overlay) { impl_->overlay = std::move(overlay); }
+void Display::set_pad_excluded(std::function<bool(uint32_t)> excluded) { impl_->pad_excluded = std::move(excluded); }
 
 void Display::read_window_next(std::function<void(std::vector<uint8_t> rgba, uint32_t width, uint32_t height)> done) {
     impl_->window_read = std::move(done);

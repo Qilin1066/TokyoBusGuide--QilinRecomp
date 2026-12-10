@@ -422,12 +422,12 @@ void boot(const BootImage& image, const std::vector<std::string>& argv) {
 }
 
 void request_exit(int code) {
-    {
-        const std::lock_guard lk(g_exit_mutex);
-        if (g_exited) return;
-        g_exited = true;
-        g_exit_code = code;
-    }
+    // Told under the lock: wait_exit can't return (and the host end the process, destroying g_exit_cv) while this
+    // thread is still notifying it.
+    const std::lock_guard lk(g_exit_mutex);
+    if (g_exited) return;
+    g_exited = true;
+    g_exit_code = code;
     g_exit_cv.notify_all();
 }
 

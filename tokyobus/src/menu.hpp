@@ -25,6 +25,7 @@
 #include <string>
 
 #include "qilin/host/display.hpp"
+#include "save_history.hpp"
 #include "settings.hpp"
 
 namespace tokyobus {
@@ -74,7 +75,9 @@ public:
     void request_capture();
     // TOKYOBUS_MENU (a development aid, main.cpp): the menu driven as a player would. "open", "close", "page=<Picture|
     // Performance|Play|Wheel>", "set=<section>.<key>=<value>" (as tokyobus.ini has it, applied as the page's control
-    // would apply it), "capture" (F9). False: no such action (or a setting that can't be read).
+    // would apply it), "capture" (F9), "restore=<n>" (the Play page's "Restore and restart" for the n'th newest copy of
+    // the memory card, without the restart: done at the next start). False: no such action (or a setting that can't be
+    // read, or no such copy).
     bool script(const std::string& action);
 
 private:
@@ -121,6 +124,10 @@ private:
     bool wait_release_ = false;  // after a pad button was taken: gamepad navigation back once it's let go
     std::string note_;           // said under the table (what moved where)
     std::string select_page_;    // script(): the tab to bring forward at the next drawing
+    // The Play page's save recovery (save_history.hpp): the copies listed, and why a restore wasn't done.
+    std::vector<SaveBackup> save_history_;
+    bool history_loaded_ = false;
+    std::string restore_note_;
 };
 
 }  // namespace tokyobus

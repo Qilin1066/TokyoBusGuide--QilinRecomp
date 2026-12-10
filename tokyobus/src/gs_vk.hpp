@@ -12,9 +12,11 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "gs.hpp"
@@ -25,7 +27,11 @@ namespace tokyobus {
 class GsVk final : public GsRenderer {
 public:
     // `gpu`: the display's (host::Display::gpu()), or a headless one. `mem`: the GS's local memory.
-    GsVk(qilin::host::Gpu& gpu, gs::LocalMemory& mem);
+    // `pipeline_file`: where the pipelines made are kept between runs (Vulkan's pipeline cache, host::PipelineCache:
+    // read now, written by a thread of its own 2 s after the last new pipeline, and when this goes); by default
+    // pipelines.bin in the game's data folder (qilin::host::user_folder(): tokyobus1 and tokyobus2 each their own);
+    // an empty path: none kept.
+    GsVk(qilin::host::Gpu& gpu, gs::LocalMemory& mem, std::optional<std::filesystem::path> pipeline_file = std::nullopt);
     ~GsVk() override;
     GsVk(const GsVk&) = delete;
     GsVk& operator=(const GsVk&) = delete;
@@ -63,7 +69,14 @@ public:
     struct Stats {
         uint64_t batches = 0, draws = 0, accurate_draws = 0, copies = 0, target_uploads = 0, writebacks = 0,
                  tex_uploads = 0, tex_reused = 0, pipelines = 0;
+        // Microseconds spent making those pipelines (on the GS's thread: each one is a stall), and the longest one.
+        uint64_t pipeline_us = 0, pipeline_worst_us = 0;
+        // Microseconds the write-backs took, the GPU's wait and the CPU's copy into local memory.
+        uint64_t writeback_us = 0;
     } stats;
+    // The bytes of the pipeline cache given back from the file at the start (0: none: a first run, another GPU or
+    // driver, a damaged file).
+    size_t pipelines_loaded() const;
 
     struct Impl;
 

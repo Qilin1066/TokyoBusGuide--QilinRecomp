@@ -14,8 +14,10 @@ Commander's master copy, launcher 18, unchanged (checked with `diff -r`).
 
 In the per-user folder `qilin/<game>` (`%LOCALAPPDATA%`, `$XDG_DATA_HOME` or `~/.local/share`,
 `~/Library/Application Support`), where `<game>` is `tokyobus1` or `tokyobus2` (`qilin::host::set_app_name`; default
-`tokyobus`). `TOKYOBUS_SAVE_DIR` overrides the folder, then the launcher's `QILIN_SAVE_DIR`. One instance per folder
-(`tokyobus.lock`). A bad line is reported and left at its default; the rest is kept (`parse_settings_keeping_going`).
+`tokyobus`). `TOKYOBUS_SAVE_DIR` overrides the folder, then the launcher's `QILIN_SAVE_DIR`. One instance per folder:
+`main` takes `qilin::host::lock_user_folder` (`tokyobus.lock`) before it writes anything there (the log first); a second
+copy on the same folder waits five seconds (a restart's new copy waits for the old one to end), then says "already
+running with this data folder" on stderr and in a message box (none with `TOKYOBUS_HEADLESS`) and exits with 3. A bad line is reported and left at its default; the rest is kept (`parse_settings_keeping_going`).
 
 | Section | Keys (default) |
 |---|---|
@@ -52,11 +54,27 @@ CRT look) are the display's and apply from the next picture. Checked in the wind
 
 `Menu(Display&, Settings&, folder, std::mutex& queue, title, Hooks)`: Dear ImGui drawn as the display's overlay, with
 no knowledge of the renderer. `Hooks{render_changed(RenderSettings), reload_texture_packs(), capture_info()}` are the
-game's (part I). Pages: Picture, Performance, Play, Wheel (controllers and bindings, rumble, dead zone, sound, the time zone,
-About). `Menu::script(action)` runs a menu action by name for the scripted runs (`TOKYOBUS_MENU`):
-`open`, `close`, `page=<name>`, `set=<section>.<key>=<value>`, `capture`. Opening it pauses the game through `pause.*`: the hold points `vertical_blank` (the game's frames stop) and
+game's (part I). Pages: Picture, Performance, Play, Wheel (controllers and bindings, rumble, dead zone, sound, save recovery, the time
+zone, About). `Menu::script(action)` runs a menu action by name for the scripted runs (`TOKYOBUS_MENU`):
+`open`, `close`, `page=<name>`, `set=<section>.<key>=<value>`, `capture`, `restore=<n>` (the n'th newest copy of the
+memory card asked for, as "Restore and restart" asks, without the restart). Opening it pauses the game through `pause.*`: the hold points `vertical_blank` (the game's frames stop) and
 `sound` (the mixer goes silent); `frames_held()` is true while the vertical blank is held. Captures (a problem report)
 name the settings and log files `tokyobus.ini` and `tokyobus.log`.
+
+## The saves' history (`save_history.*`)
+
+As Toy Commander's and 18 Wheeler's, for a memory card that is a folder tree written in place (`memcards/card0` in the
+data folder, docs/iop.md). Before the card's first change in a run (`MemoryCards::set_before_change`), the whole folder
+is copied, each file flushed to the disk, into `save-backups/card0/<microseconds>-<sequence>/` (through a `.tmp` name,
+renamed when complete; a copy cut short is removed at the next); an empty or missing card isn't copied. The five newest
+are kept. The Play page's "Save recovery" lists them ("Refresh previous saves"); "Restore and restart" saves the
+settings, writes `restore-save.txt` (one line, `card0/<name>`) and starts the game again with its command line. At the
+next start, before the card is read, the copy is staged beside the card, the present card is copied into the history
+(so the restore can be undone; staged first, as keeping it may remove the oldest copy, which may be the one asked
+for), and the card is swapped for it (`card0.old` aside, then removed; a swap cut short by a crash is put right at the
+next start). A copy is only taken from `save-backups/card0/` by its name, reached through no link, holding only
+folders and files and no more than 8 MiB; anything else, a request that isn't one line or over 1024 bytes, is refused
+and the request kept (said in the log). Checked by `tokyobus_save_history_test`.
 
 ## Diagnostics
 
@@ -68,7 +86,12 @@ name the settings and log files `tokyobus.ini` and `tokyobus.log`.
 - `host_profile.*`: `TOKYOBUS_PROFILE` samples host threads and reports the busiest places
   (`TOKYOBUS_PROFILE_LINES`).
 - `texture_packs.*`: `pack_key(bytes_hash, psm, clut_hash)` names a GS texture by its contents, its pixel format and
-  its palette.
+  its palette. Bounded as 18 Wheeler's and Toy Commander's: at most three replacements being read at once (one asked
+  for beyond that is asked again the next time its texture is drawn), the ones read kept within 256 MiB with the least
+  recently drawn let go first (read again if drawn again), and a replacement no larger than
+  `pack_max_dimension(maxImageDimension2D)` (4096, or the device's limit if smaller) on a side, which `load_png` is
+  given (`TexturePacks::set_device_limit`: the renderer's to call with its device's limit; a larger file stops the game
+  naming it). `tokyobus_texture_cache_test`.
 
 ## Verified
 
@@ -81,7 +104,18 @@ name the settings and log files `tokyobus.ini` and `tokyobus.log`.
   (part B).
 - Workflows parse as YAML; the scripts are ASCII.
 
+- tbg1 in the window, 2026-12-10 (build-game2, MSVC Release): a second copy on the same data folder stops with exit 3
+  and the "already running" message, the first copy's log untouched; the first save of a run on a card that had one
+  copied it into `save-backups/card0/` (the copy equal to the card, file times kept) before the game made its new file;
+  `TOKYOBUS_MENU=4:restore=0` wrote the request and the next start restored that copy, the card it replaced kept as
+  the newest copy. `tools/check/run_smoke.ps1` Title, Practice, Wheel and Save (twice on one data folder) pass.
+
 ## Open
+
+- "Restore and restart"'s restart (`restart_program`, then the new copy waiting on the folder's lock) is the sister
+  projects' code and hasn't been clicked through here (the scripted `restore=<n>` stops short of it).
+- `TexturePacks` isn't used by the GPU renderer yet; when it is, the renderer gives it its device's
+  `maxImageDimension2D` (`set_device_limit`).
 
 - `qilin identify <iso> --json --build <name>` (part B) for the launcher: the build names are "Tokyo Bus Guide
   (Japan)" and "Tokyo Bus Guide 2 (Japan)" (`games.sh`).

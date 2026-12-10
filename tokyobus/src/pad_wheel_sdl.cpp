@@ -109,6 +109,15 @@ WheelBinding WheelInput::steering_binding() const {
     return {};
 }
 
+bool WheelInput::uses(SDL_JoystickID id) const {
+    if (!settings_.enabled) return false;
+    const auto it = std::ranges::find_if(devices_, [&](const auto& d) { return d->id == id; });
+    if (it == devices_.end()) return false;
+    const std::string& guid = (*it)->guid;
+    return steering_binding().device == guid || settings_.accelerator.axis.device == guid ||
+           (!settings_.combined_pedals && settings_.brake.axis.device == guid);
+}
+
 float WheelInput::read(const WheelBinding& b) const {
     const Device* d = b.empty() ? nullptr : find(b.device);
     if (!d) return 0.0f;

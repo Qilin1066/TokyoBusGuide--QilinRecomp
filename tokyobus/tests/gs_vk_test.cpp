@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <vector>
 
@@ -277,12 +278,14 @@ int differing(const LocalMemory& a, const LocalMemory& b, uint32_t psm, uint32_t
     return bad;
 }
 
-int run(qilin::host::Gpu& gpu, unsigned resolution) {
+// `pipelines`: the pipeline cache's file (empty: none); `loaded`: the bytes it gave back.
+int run(qilin::host::Gpu& gpu, unsigned resolution, const std::filesystem::path& pipelines = {}, size_t* loaded = nullptr) {
     auto soft = std::make_unique<Gs>();
     auto hard = std::make_unique<Gs>();
     soft->options.backend = RendererBackend::software;
     hard->options.resolution = resolution;
-    GsVk vk(gpu, hard->local_memory());
+    GsVk vk(gpu, hard->local_memory(), pipelines);
+    if (loaded) *loaded = vk.pipelines_loaded();
     hard->renderer = &vk;
     std::vector<uint8_t> rb_soft, rb_hard;
     scenes(*soft, rb_soft);
@@ -335,11 +338,12 @@ int run(qilin::host::Gpu& gpu, unsigned resolution) {
         CHECK(bad <= kEdgePixels && drawn > 0, "%ux: %s differs in %d pixels", resolution, r.what, bad);
     }
     std::printf("gs_vk_test %ux: batches %llu, draws %llu (shader blending %llu), copies %llu, target uploads %llu, "
-                "write-backs %llu, textures %llu, pipelines %llu\n", resolution,
+                "write-backs %llu (%llu us), textures %llu, pipelines %llu (%llu us)\n", resolution,
                 (unsigned long long)vk.stats.batches, (unsigned long long)vk.stats.draws,
                 (unsigned long long)vk.stats.accurate_draws, (unsigned long long)vk.stats.copies,
                 (unsigned long long)vk.stats.target_uploads, (unsigned long long)vk.stats.writebacks,
-                (unsigned long long)vk.stats.tex_uploads, (unsigned long long)vk.stats.pipelines);
+                (unsigned long long)vk.stats.writeback_us, (unsigned long long)vk.stats.tex_uploads,
+                (unsigned long long)vk.stats.pipelines, (unsigned long long)vk.stats.pipeline_us);
     hard->renderer = nullptr;
     return 0;
 }
@@ -355,6 +359,21 @@ int main() {
     std::printf("gs_vk_test: %s\n", gpu.name.c_str());
     run(gpu, 1);
     run(gpu, 2);
+    // The pipeline cache kept in a file: written when the renderer goes, given back to the next on the same device,
+    // and the same pictures drawn from it.
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "tokyobus_gs_vk_test_pipelines";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    size_t first = 1, second = 0;
+    run(gpu, 1, dir / "pipelines.bin", &first);
+    CHECK(first == 0, "pipelines: %zu bytes given back on the first run", first);
+    CHECK(fs::is_regular_file(dir / "pipelines.bin"), "pipelines: the file written when the renderer went");
+    run(gpu, 1, dir / "pipelines.bin", &second);
+    CHECK(second > 0, "pipelines: nothing given back from the file on the second run");
+    std::printf("gs_vk_test: pipeline cache: %zu bytes given back\n", second);
+    fs::remove_all(dir, ec);
     gpu.destroy();
     if (failures) { std::printf("gs_vk_test: %d failures\n", failures); return 1; }
     std::printf("gs_vk_test: ok\n");

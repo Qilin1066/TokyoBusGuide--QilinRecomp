@@ -1,0 +1,163 @@
+# A scripted run of a game to a known screen (18 Wheeler's tools/check/run_smoke.ps1, for Tokyo Bus Guide): the inputs
+# by the game's pictures (TOKYOBUS_PRESS's events, docs/machine.md), the game's own frames saved at given pictures
+# (TOKYOBUS_SHOT_AT: the renderer's picture, never the window or the desktop), the run ended at the last of them
+# (TOKYOBUS_PICTURES), in a data folder of its own. Exits non-zero, saying why, if the game fails, hangs or misses a
+# picture.
+#
+#   powershell -File tools/check/run_smoke.ps1 -Runtime build/Release/tokyobus_tbg1.exe -Disc <tbg1.iso> `
+#       -OutputDirectory smoke-title -Mode Title
+#
+# Modes (tbg1 1.04):
+#   Title     the logos and the title screen.
+#   Practice  Start and Circle through the card's slot select, a new file, the mode select and the practice menu, to
+#             the bus on its practice course, then the accelerator held (circle, pressure-sensitive).
+#   Wheel     as Practice, driven by a scripted steering wheel (steer, accel: pad_wheel's DualShock mapping).
+#   Save      as Practice, then driven until the course ends and the game writes the memory card (a new file each
+#             run): checked that the card has it, and, with -DataFolder kept from an earlier run, that the card was
+#             copied into save-backups/card0 before it changed (docs/settings.md, "The saves' history").
+# With a window (the GPU renderer: about 60 pictures a second) unless -Headless (the software renderer: slow, a few a
+# second). ASCII and Windows PowerShell 5.1.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string] $Runtime,
+    [Parameter(Mandatory)] [string] $Disc,
+    [Parameter(Mandatory)] [string] $OutputDirectory,
+    [ValidateSet('Title', 'Practice', 'Wheel', 'Save')] [string] $Mode = 'Title',
+    [ValidateRange(1, 7200)] [int] $TimeoutSeconds = 1500,
+    [string] $DataFolder = '',
+    [switch] $Headless,
+    [switch] $CaptureAudio
+)
+
+$ErrorActionPreference = 'Stop'
+$runtimePath = (Resolve-Path -LiteralPath $Runtime).ProviderPath
+$discPath = (Resolve-Path -LiteralPath $Disc).ProviderPath
+$outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+if (Test-Path -LiteralPath $outputPath) { throw "The output directory already exists: $outputPath" }
+
+# The title's Start (tapped ten pictures in every 40), then Circle through the card's slot select (slot 1), FILE SELECT
+# (a new file), MODE SELECT and the instructor's words to the practice course (pictures by tbg1 1.04 in the window).
+$menus = 'start@1500-1700/40,circle@1800-3100/40'
+switch ($Mode) {
+    Title {
+        # SUCCESS, FORTYFIVE, the title screen.
+        $presses = ''
+        $frames = @(150, 450, 1200)
+    }
+    Practice {
+        # The slot select, FILE SELECT, MODE SELECT, the menu, the bus at its first stop, then Circle held (pressure).
+        $presses = "$menus,circle@3200+600"
+        $frames = @(1800, 1900, 2000, 2100, 3300, 3800)
+    }
+    Wheel {
+        # As Practice, with a scripted wheel connected from the start (pad_wheel's mapping: the pedals on Circle and
+        # Cross, the steering on the left stick).
+        $presses = "$menus,accel=80@3200+600,steer=-40@3300+200"
+        $frames = @(2100, 3300, 3800)
+    }
+    Save {
+        # The menus, then the practice course driven (Circle tapped, Triangle and Start now and then) until the game
+        # writes the memory card (it saves after a course): with -DataFolder kept between runs, save-backups/ fills.
+        $presses = "$menus,circle@3200-90000/40+30,triangle@3200-90000/2220,start@3200-90000/9000"
+        $frames = @(3300, 6000, 9600)
+    }
+}
+
+$endPicture = $frames[-1]
+$profilePath = if ($DataFolder) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataFolder) } else { Join-Path $outputPath 'profile' }
+$framesPath = Join-Path $outputPath 'frames'
+$info = New-Object System.Diagnostics.ProcessStartInfo
+$info.FileName = $runtimePath
+$info.Arguments = '"' + $discPath + '"'
+$info.UseShellExecute = $false
+$info.CreateNoWindow = $true
+$info.RedirectStandardOutput = $true
+$info.RedirectStandardError = $true
+$info.WorkingDirectory = $outputPath
+
+# Every TOKYOBUS_ switch the calling shell has set (traces, clocks, shots) would change the run: only the ones set
+# below reach the game. (QILIN_SAVE_DIR, the launcher's, too: the run has its own data folder.)
+foreach ($name in @($info.EnvironmentVariables.Keys)) {
+    if ($name -like 'TOKYOBUS_*' -or $name -eq 'QILIN_SAVE_DIR') { $info.EnvironmentVariables.Remove($name) }
+}
+if ($Headless) { $info.EnvironmentVariables['TOKYOBUS_HEADLESS'] = '1' }
+$info.EnvironmentVariables['TOKYOBUS_SAVE_DIR'] = $profilePath
+$info.EnvironmentVariables['TOKYOBUS_SHOTS'] = Join-Path $framesPath 'frame'
+$info.EnvironmentVariables['TOKYOBUS_SHOT_AT'] = $frames -join ','
+$info.EnvironmentVariables['TOKYOBUS_PICTURES'] = [string]$endPicture
+if ($presses) { $info.EnvironmentVariables['TOKYOBUS_PRESS'] = $presses }
+$wavPath = Join-Path $outputPath 'mix.wav'
+if ($CaptureAudio) {
+    if ($Headless) { throw '-CaptureAudio needs the window (the mixer runs with it).' }
+    $info.EnvironmentVariables['TOKYOBUS_WAV'] = $wavPath
+}
+
+$cardPath = Join-Path $profilePath 'memcards\card0'
+$historyPath = Join-Path $profilePath 'save-backups\card0'
+$hadSave = (Test-Path -LiteralPath $cardPath) -and @(Get-ChildItem -LiteralPath $cardPath).Count -gt 0
+$copiesBefore = if (Test-Path -LiteralPath $historyPath) { @(Get-ChildItem -LiteralPath $historyPath -Directory).Count } else { 0 }
+[void][IO.Directory]::CreateDirectory($outputPath)
+[void][IO.Directory]::CreateDirectory($framesPath)
+[void][IO.Directory]::CreateDirectory($profilePath)
+$errorLog = Join-Path $outputPath 'stderr.log'
+$stdout = [IO.File]::Open((Join-Path $outputPath 'stdout.log'), 'CreateNew', 'Write', 'Read')
+try {
+    $stderr = [IO.File]::Open($errorLog, 'CreateNew', 'Write', 'Read')
+    try {
+        $game = [Diagnostics.Process]::Start($info)
+        try {
+            $stdoutCopy = $game.StandardOutput.BaseStream.CopyToAsync($stdout)
+            $stderrCopy = $game.StandardError.BaseStream.CopyToAsync($stderr)
+            $finished = $game.WaitForExit(1000 * $TimeoutSeconds)
+            if (-not $finished) {
+                try { $game.Kill() }
+                catch [InvalidOperationException] { if (-not $game.HasExited) { throw } }
+                $game.WaitForExit()
+            }
+            [Threading.Tasks.Task]::WaitAll(@($stdoutCopy, $stderrCopy))
+            if (-not $finished) { throw "The game exceeded $TimeoutSeconds seconds. See $errorLog." }
+            if ($game.ExitCode -ne 0) { throw "The game exited with code $($game.ExitCode). See $errorLog." }
+        } finally {
+            $game.Dispose()
+        }
+    } finally {
+        $stderr.Dispose()
+    }
+} finally {
+    $stdout.Dispose()
+}
+
+if (-not (Select-String -LiteralPath $errorLog -Pattern "^TOKYOBUS_PICTURES: reached $endPicture$" -Quiet)) {
+    throw "The game exited before reaching picture $endPicture. See $errorLog."
+}
+foreach ($frame in $frames) {
+    $file = Join-Path $framesPath ('frame_{0:D5}.bmp' -f $frame)
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing capture: $file" }
+}
+if ($Mode -eq 'Save') {
+    $saves = if (Test-Path -LiteralPath $cardPath) { @(Get-ChildItem -LiteralPath $cardPath -Directory).Count } else { 0 }
+    if ($saves -eq 0) { throw "The game wrote no save to $cardPath." }
+    $copies = if (Test-Path -LiteralPath $historyPath) { @(Get-ChildItem -LiteralPath $historyPath -Directory).Count } else { 0 }
+    if ($hadSave -and $copies -le $copiesBefore -and $copiesBefore -lt 5) { throw "The card wasn't copied into $historyPath before it changed." }
+    Write-Output "Save: $saves save(s) on the card, $copies copies in the saves' history."
+}
+if ($CaptureAudio) {
+    $wav = [IO.File]::OpenRead($wavPath)
+    try {
+        $header = New-Object byte[] 44
+        if ($wav.Read($header, 0, $header.Length) -ne $header.Length -or
+            [Text.Encoding]::ASCII.GetString($header, 0, 4) -ne 'RIFF' -or
+            [Text.Encoding]::ASCII.GetString($header, 8, 4) -ne 'WAVE' -or
+            [Text.Encoding]::ASCII.GetString($header, 36, 4) -ne 'data' -or
+            [BitConverter]::ToUInt16($header, 22) -ne 2 -or
+            [BitConverter]::ToUInt32($header, 24) -ne 48000 -or
+            [BitConverter]::ToUInt16($header, 34) -ne 16 -or
+            [BitConverter]::ToUInt32($header, 4) -ne ($wav.Length - 8) -or
+            [BitConverter]::ToUInt32($header, 40) -ne ($wav.Length - 44) -or $wav.Length -le 44) {
+            throw "Invalid audio capture: $wavPath"
+        }
+    } finally {
+        $wav.Dispose()
+    }
+}
+Write-Output "$Mode reached picture $endPicture. Captures and logs are in $outputPath."

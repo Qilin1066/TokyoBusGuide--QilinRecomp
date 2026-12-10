@@ -98,11 +98,11 @@ void start() {
     // the Simulator's app container.)
     // (Not freopen: failing, it would close stderr all the same, and every
     // later message would write to a closed stream. Opened first, then put
-    // under stderr's descriptor; stderr is unbuffered already.)
+    // under stderr's descriptor, and kept unbuffered only once it is there.)
     const int fd = open((data / "log.txt").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return;
     std::fflush(stderr);
-    (void)dup2(fd, STDERR_FILENO);
+    if (dup2(fd, STDERR_FILENO) >= 0) std::setvbuf(stderr, nullptr, _IONBF, 0);
     close(fd);
 }
 

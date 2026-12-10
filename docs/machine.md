@@ -126,8 +126,26 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
 - `TOKYOBUS_TRACE_GIF=1`: every transfer to the GS (path, size, first quadword).
 - `TOKYOBUS_SHOTS=<prefix>`: every `TOKYOBUS_SHOT_EVERY`th picture (default 120) to `<prefix>_<n>.bmp`; with a
   window, the GPU renderer's picture (`GsVk::read_picture`, the game's frame only, no menu).
-- `TOKYOBUS_PRESS=<from>-<to>:<buttons>[/<period>][,...]` (headless: a pad in port 1; with a window: added to the
-  player's input): buttons (Ps2Button bits, hex) held between two times in seconds, or tapped once per period.
+- `TOKYOBUS_PRESS` (headless: a pad in port 1; with a window: added to the player's input; `frame_tools.hpp`,
+  18 Wheeler's design): events by picture, `<control>[=<value>]@<when>[,...]`, all valid or the run stops naming the
+  bad one. Controls: the DualShock 2's `cross circle square triangle l1 r1 l2 r2 l3 r3 start select up down left right`
+  (bare: pressed all the way; the pressure-sensitive ones take `=<0-255>`), its sticks `lx ly rx ry=<0-255>` (128 the
+  middle), and a steering wheel (`WheelState`, to pad_wheel's DualShock mapping or tbg2's LGDEV as `[wheel]` says):
+  `steer=<-100-100>` (percent of lock), `accel`, `brake` (bare: floored; `=<0-100>`), `wheel-<button>`,
+  `wheel-extra1`, `wheel-extra2`. `<when>`: `<first>` (ten pictures), `<first>+<length>`, or
+  `<first>-<last>/<every>[+<length>]` (every at least 20). Pictures are the picture clock: the game's flips, and 60 a
+  second after a second without one (the clock TOKYOBUS_CLOCK=frames uses, counted whichever clock is chosen). Buttons
+  add to the player's, active values replace theirs. Without an `@` the older form still works:
+  `<from>-<to>:<buttons hex>[/<period>][,...]`, Ps2Button bits held between two times in seconds, or tapped a quarter
+  second each period. E.g. `start@1500-1700/40,circle@1800-2600/40,accel=80@3200+900,steer=-40@3700+200`.
+- `TOKYOBUS_SHOT_AT=<picture>[,...]` (with TOKYOBUS_SHOTS): the game's own picture at each of those pictures (the
+  renderer's: never the window or the desktop) to `<prefix>_<picture>.bmp`, instead of every SHOT_EVERY'th.
+- `TOKYOBUS_PICTURES=<n>`: the run ends (exit 0) once the picture clock reaches n and the shots asked for are taken
+  (five seconds at most), logging `TOKYOBUS_PICTURES: reached <n>`.
+- `tools/check/run_smoke.ps1 -Runtime <exe> -Disc <iso> -OutputDirectory <new folder> -Mode Title|Practice|Wheel|Save
+  [-Headless] [-DataFolder <folder>] [-CaptureAudio]`: a scripted run in a data folder of its own with these switches
+  (and no other TOKYOBUS_ one from the shell), failing if the game fails, hangs or misses a picture; the frames in
+  `<out>/frames`, the logs beside them.
 - `TOKYOBUS_CLOCK=frames`: TOKYOBUS_PRESS, TOKYOBUS_MENU and the shots timed by the game's flips (DISPFB changes, 60 to
   a second; host time added while no flip comes for over a second) instead of the host's clock, so a slow software run
   and a fast GPU run reach the same screens at the same "times".

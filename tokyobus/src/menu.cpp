@@ -15,10 +15,12 @@
 #include <iterator>
 #include <bit>
 #include <cstdio>
+#include <cstdlib>
 #include <system_error>
 #include <ctime>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "menu_wheel.hpp"
@@ -27,6 +29,7 @@
 #include "qilin/host/audio.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
+#include "save_history.hpp"
 
 #ifndef TOKYOBUS_VERSION
 #define TOKYOBUS_VERSION "?"
@@ -439,6 +442,23 @@ bool Menu::script(const std::string& action) {
         controls_changed_ = true;
         return true;
     }
+    if (action.rfind("restore=", 0) == 0) {
+        // The n'th newest copy (0: the newest) asked for as "Restore and restart" asks for it, without the restart.
+        const std::vector<SaveBackup> list = save_backups(folder_);
+        char* end = nullptr;
+        const unsigned long n = std::strtoul(action.c_str() + 8, &end, 10);
+        if (end == action.c_str() + 8 || *end || n >= list.size()) {
+            qilin::rt::log("TOKYOBUS_MENU: %s: %zu copies in the saves' history", action.c_str(), list.size());
+            return false;
+        }
+        std::string error;
+        if (!request_save_restore(folder_, list[n].dir, error)) {
+            qilin::rt::log("TOKYOBUS_MENU: %s: %s", action.c_str(), error.c_str());
+            return false;
+        }
+        qilin::rt::log("TOKYOBUS_MENU: %s (%s) asked for at the next start", action.c_str(), list[n].label.c_str());
+        return true;
+    }
     return false;
 }
 
@@ -456,7 +476,9 @@ void Menu::frame_shown() {
 void Menu::take_capture_frame() {
     std::vector<uint8_t> rgba;
     uint32_t w = 0, h = 0;
-    if (frame_source_ && frame_source_(rgba, w, h) && !rgba.empty()) frames_.push_back(qilin::host::png_rgb(rgba.data(), w, h));
+    if (!frame_source_ || !frame_source_(rgba, w, h)) return;
+    std::vector<uint8_t> png = qilin::host::png_rgb(rgba, w, h);  // (empty if the picture doesn't match its size)
+    if (!png.empty()) frames_.push_back(std::move(png));
 }
 
 // captures/capture-<date>-<time>.tar in the data folder: the pictures, the log so far, the settings, and what the
@@ -470,7 +492,8 @@ void Menu::finish_capture() {
     const std::filesystem::path dir = folder_ / "captures";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    const std::string name = std::string("capture-") + stamp;
+    // (The milliseconds too: the archive is never written over, so two captures in one second need two names.)
+    const std::string name = std::string("capture-") + stamp + "-" + std::to_string(SDL_GetTicks() % 1000000);
     const std::filesystem::path file = dir / (name + ".tar");
     qilin::host::TarWriter tar(file);
     for (size_t i = 0; i < frames_.size(); ++i) tar.add(name + "/frame_" + std::to_string(i + 1) + ".png", frames_[i].data(), frames_[i].size());
@@ -850,6 +873,28 @@ void Menu::play_page() {
             ImGui::EndCombo();
         }
     }
+
+    ImGui::SeparatorText("Save recovery");
+    ImGui::TextWrapped("The memory card is copied before the game first changes it each time it runs; the five latest copies are "
+                       "kept. Restoring one restarts the game; the present card is kept as a copy first, so a restore can be undone.");
+    if (ImGui::TreeNode("Previous saves")) {
+        // (The button drawn every frame, the first included: it isn't cut short by the first load.)
+        if (ImGui::Button("Refresh previous saves") || !history_loaded_) save_history_ = save_backups(folder_), history_loaded_ = true;
+        if (save_history_.empty()) ImGui::TextDisabled("No previous saves yet.");
+        for (size_t i = 0; i < save_history_.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::TextWrapped("%s", save_history_[i].label.c_str());
+            ImGui::SameLine();
+            if (ImGui::Button("Restore and restart")) {
+                s_.fullscreen = display_.fullscreen();
+                if (!save_settings(folder_, s_)) restore_note_ = "The settings couldn't be saved: the restore wasn't asked for.";
+                else if (request_save_restore(folder_, save_history_[i].dir, restore_note_)) restart_program();
+            }
+            ImGui::PopID();
+        }
+        ImGui::TreePop();
+    }
+    if (!restore_note_.empty()) ImGui::TextWrapped("%s", restore_note_.c_str());
 
     ImGui::SeparatorText("The console's clock (from the next start)");
     int zone = s_.time_zone;

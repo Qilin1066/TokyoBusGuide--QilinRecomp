@@ -18,7 +18,7 @@ std::string first_name, barrier_name;
 }
 
 namespace qilin::host {
-bool load_png(const std::filesystem::path& file, uint32_t& width, uint32_t& height, std::vector<uint32_t>& pixels, std::string&) {
+bool load_png(const std::filesystem::path& file, uint32_t& width, uint32_t& height, std::vector<uint32_t>& pixels, std::string&, uint32_t) {
     std::unique_lock lock(mutex);
     ++reads;
     if (file.filename().string() == first_name) {

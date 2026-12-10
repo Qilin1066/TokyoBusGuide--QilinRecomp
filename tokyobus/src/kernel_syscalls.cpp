@@ -199,6 +199,19 @@ void release(Scheduler& s, Thread* t, int32_t result) {
     throw ThreadExit{};
 }
 
+// Exit and ExecOSD: the game ends. The calling thread leaves the core first and the end is asked for last: once
+// wait_exit returns, the host may end the process (its statics with it, the clock's and the end's condition variables
+// among them), so after request_exit this host thread touches nothing of the kernel's; it only unwinds and ends.
+[[noreturn]] void end_game(Scheduler& s, Thread* self, int32_t code) {
+    if (self) {
+        std::unique_lock lk(s.m);
+        self->state = ThreadState::Dormant;
+        s.leave(lk, self);  // the core goes to another thread (or the clock is told it's idle)
+    }
+    request_exit(code);
+    throw ThreadExit{};
+}
+
 }  // namespace
 
 void set_boot_args(const std::vector<std::string>& argv) { g_argv = argv; }
@@ -241,12 +254,7 @@ void syscall(Cpu& c, uint32_t pc) {
                     std::fclose(f);
                 }
             }
-            request_exit(static_cast<int32_t>(a0));
-            for (;;) {
-                std::unique_lock lk(s.m);
-                if (!self) throw ThreadExit{};
-                exit_self(lk, s, self, false);
-            }
+            end_game(s, self, static_cast<int32_t>(a0));
         case 0x06:  // LoadExecPS2(file, argc, argv)
             qilin::rt::fatal("LoadExecPS2(\"%s\"): running another executable is not implemented", m.guest_string(a0));
         case 0x07:
@@ -363,12 +371,7 @@ void syscall(Cpu& c, uint32_t pc) {
             return;
         case 0x7B:  // ExecOSD: back to the console's menu: the game ends
             qilin::rt::log("kernel: the game called ExecOSD");
-            request_exit(0);
-            for (;;) {
-                std::unique_lock lk(s.m);
-                if (!self) throw ThreadExit{};
-                exit_self(lk, s, self, false);
-            }
+            end_game(s, self, 0);
         case 0x7C:  // Deci2Call: no debugger
             ret32(c, -1);
             return;

@@ -3,6 +3,9 @@
 // TOKYOBUS_SAVE_DIR set to such a folder is the one used, created, and a file in
 // it is written and read back. The game has no UTF-8 manifest: a narrow getenv
 // would give the name in the ANSI code page, with '?' for what it lacks.
+// With `--portable <game>` (Windows, portable_paths_test.cmake): the folder
+// found without TOKYOBUS_SAVE_DIR or QILIN_SAVE_DIR, from where the program
+// is, must be QILIN_EXPECT_DATA_DIR, and a file is written there.
 #include "qilin/host/paths.hpp"
 
 #include <chrono>
@@ -15,8 +18,30 @@
 
 #include "qilin/path.hpp"
 
-int main() {
+namespace {
+int portable([[maybe_unused]] const char* game) {
+#if defined(_WIN32)
     namespace fs = std::filesystem;
+    const fs::path want = qilin::env_path("QILIN_EXPECT_DATA_DIR");
+    if (want.empty() || _wputenv_s(L"TOKYOBUS_SAVE_DIR", L"") != 0 || _wputenv_s(L"QILIN_SAVE_DIR", L"") != 0) return 2;
+    qilin::host::set_app_name(game);
+    const fs::path got = qilin::host::user_folder();
+    if (got != want) {
+        std::fprintf(stderr, "FAIL: the data folder is %s, not %s\n", qilin::utf8_path(got).c_str(), qilin::utf8_path(want).c_str());
+        return 1;
+    }
+    FILE* f = qilin::open_file(got / "portable.txt", "wb");
+    if (!f || std::fputs("saved\n", f) < 0 || std::fclose(f) != 0) return 1;
+    return 0;
+#else
+    return 2;
+#endif
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    namespace fs = std::filesystem;
+    if (argc == 3 && std::string(argv[1]) == "--portable") return portable(argv[2]);
     fs::path want = fs::temp_directory_path() / u8"qilin-paths-データ-Ærøskøbing-";
     want += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
 #if defined(_WIN32)

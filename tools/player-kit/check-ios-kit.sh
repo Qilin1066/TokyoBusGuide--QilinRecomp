@@ -7,10 +7,8 @@
 # the lifted code: compiled with build-flags.txt, archived, and linked by the
 # kit's Xcode project for a device, unsigned. With a Simulator kit, the same
 # for the Simulator, and the app installed on an iPad Simulator and started
-# in its self test (QILIN_IOS_SELFTEST=1): it must reserve the guest's 4 GiB
-# of address space and back memory in it, reach the "no game" message (it has
-# no game folder), then open its window and draw with MoltenVK, on the stack
-# the game's window thread runs on.
+# in its self test (QILIN_IOS_SELFTEST=1): with no disc it must reach the
+# "no disc" message, then open its window and draw with MoltenVK.
 set -eu
 kit=$(cd "$1" && pwd)
 sim=
@@ -158,8 +156,7 @@ PY
     done
     xcrun simctl spawn "$udid" log show --last 5m --style compact --predicate "process == \"$EXE\"" 2>/dev/null | tail -60 || true
 fi
-grep -q '^QILIN_IOS_SELFTEST: the guest.s 4 GiB of address space: reserved, memory backed in it' "$scratch/run.txt" || fail "the self test couldn't reserve the guest's address space and back memory in it"
-grep -q '^QILIN_IOS_SELFTEST: no game: No game here yet' "$scratch/run.txt" || fail "the self test didn't reach the no-game message"
+grep -q '^QILIN_IOS_SELFTEST: no disc: No disc image here yet' "$scratch/run.txt" || fail "the self test didn't reach the no-disc message"
 grep -q '^QILIN_IOS_SELFTEST: drawing with ' "$scratch/run.txt" || fail "the self test didn't make a Vulkan device (MoltenVK)"
 grep -q '^QILIN_IOS_SELFTEST: passed' "$scratch/run.txt" || fail "the self test didn't finish"
 echo "check-ios-kit: $kit and $sim are good; the Simulator ran the self test"

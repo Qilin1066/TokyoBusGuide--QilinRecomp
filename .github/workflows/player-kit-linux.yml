@@ -72,7 +72,7 @@ jobs:
           tar xJf zig.tar.xz
           echo "ZIG_DIR=$PWD/$name" >> "$GITHUB_ENV"
           "$PWD/$name/zig" version
-          ldd --version | head -1
+          ldd --version | sed -n 1p   # (sed reads it all: head would leave ldd writing into a closed pipe)
       - name: Package
         env:
           ARCH: ${{ matrix.target.arch }}

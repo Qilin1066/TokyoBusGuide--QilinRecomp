@@ -80,7 +80,23 @@ struct Buffer {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     void* mapped = nullptr;
     VkDeviceSize size = 0;
-    static Buffer host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage);
+    VkDeviceSize allocated = 0;  // the memory's size (at least `size`)
+    // The memory's: writes and reads seen by both sides without flushes (false: invalidate before reading), and
+    // cached for the CPU (reads at memory speed; uncached memory reads slowly, a load at a time).
+    bool coherent = true, cached = false;
+    // Mapped, coherent; of the types with `preferred` too where the device has one (HOST_CACHED_BIT: for the CPU
+    // to read).
+    static Buffer host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage,
+                               VkMemoryPropertyFlags preferred = 0);
+    // In the GPU's own memory (mapped only if it happens to be host visible), preferring `preferred` likewise.
+    static Buffer device_local(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage,
+                               VkMemoryPropertyFlags preferred = 0);
+    // For the GPU to write and the CPU to read back: mapped, host-cached where the device has it (coherent if it can
+    // be, else not: invalidate), else plain coherent memory.
+    static Buffer readback(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage);
+    // [offset, offset + bytes) made visible to the CPU after the GPU wrote it and the CPU waited for that (with a
+    // HOST_READ barrier): nothing for coherent memory; whole nonCoherentAtomSize atoms otherwise.
+    void invalidate(const Gpu& gpu, VkDeviceSize offset, VkDeviceSize bytes) const;
     void destroy(const Gpu& gpu);
 };
 struct Image {

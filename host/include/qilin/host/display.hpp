@@ -47,8 +47,9 @@ public:
     bool in_background() const;
     // The pads' buttons and the mouse's left button held now (PadButton bits),
     // as of the last poll. Every controller connected is read, as one (the
-    // sticks and triggers are whichever is pushed furthest). Nothing is held
-    // while another window has the keyboard's focus.
+    // sticks and triggers are whichever is pushed furthest), but steering
+    // wheels (set_pad_excluded). Nothing is held while another window has the
+    // keyboard's focus.
     uint32_t buttons() const;
     // A key by its SDL name ("X", "Space", "Left Shift"): a code for key_down,
     // or -1 if there's no such key. Whether it's held, as of the last poll
@@ -84,6 +85,11 @@ public:
     // The same with the two motors' strengths, 0 (off) to 1: `low` the large, slow motor (a DualShock 2's right
     // one, 0-255 in the game's terms), `high` the small, fast one (its on/off left motor). Both 0: off.
     void rumble(float low, float high);
+    // Controllers the game reads some other way (its steering wheel: an SDL_JoystickID, which `excluded` says true
+    // for) aren't read as pads, nor rumbled, from the next poll; asked at every poll, so a binding changed in the
+    // menu takes effect at once. Wheels, pedals and throttles (SDL's joystick types) are never pads anyway. Empty:
+    // none beyond those.
+    void set_pad_excluded(std::function<bool(uint32_t)> excluded);
     // Show a frame of RGBA8 pixels, at `aspect` (displayed width / height);
     // `lines`: the console picture's height in its own pixels (whole
     // multiples and the CRT's raster go by it). Black around it.

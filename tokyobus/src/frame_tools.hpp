@@ -1,0 +1,72 @@
+// The development switches that script a run by the game's pictures (18 Wheeler's dreamcast/src/frame_tools.hpp design,
+// for the DualShock 2 and the steering wheel): TOKYOBUS_PRESS's events, TOKYOBUS_SHOT_AT's pictures and
+// TOKYOBUS_PICTURES's end. main.cpp counts the pictures: the game's own (its flips, a new DISPFB1/2), and 60 a second
+// while the screen doesn't change for over a second (a menu waiting for a button), so a press waiting for that screen
+// still comes (docs/machine.md).
+//
+// Runtime code: no std::format.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "pad_state.hpp"
+#include "pad_wheel.hpp"
+
+namespace tokyobus::frame_tools {
+
+// A whole decimal number, nothing before or after it (a sign only for signed_number).
+bool number(std::string_view text, uint64_t& value);
+bool signed_number(std::string_view text, int64_t& value);
+
+// TOKYOBUS_PRESS with events (any '@' in it): comma-separated <control>[=<value>]@<when>, all valid or none taken.
+//   DualShock 2: cross circle square triangle l1 r1 l2 r2 l3 r3 start select up down left right. A bare button is
+//     pressed all the way (255); a pressure-sensitive one (the D-pad, the face buttons, L1 R1 L2 R2) takes =<0-255> for
+//     part way (pressed from 1). Sticks: lx ly rx ry =<0-255> (128 the middle; x to the right, y down).
+//   Steering wheel (pad_wheel.hpp's WheelState, as pad_wheel's DualShock mapping or tbg2's LGDEV takes it): steer=<-100-100>
+//     (percent of full lock, right positive), accel and brake (bare: floored; =<0-100> percent), wheel-<button> (the
+//     DualShock's names: wheel-cross, wheel-up...) and wheel-extra1, wheel-extra2 (the two buttons past them). Any wheel
+//     event connects the wheel for the whole run.
+//   <when>: <first> (ten pictures), <first>+<length>, or <first>-<last>/<every>[+<length>]: a press every <every>
+//     pictures (at least 20) from <first> while <last> isn't passed, each <length> long (10 if not given).
+// Buttons add to the player's; an active value replaces the player's (a later event over an earlier one).
+class InputScript {
+public:
+    // Replaces the script only when the whole text is valid; else an error message (the script kept).
+    std::string load(std::string_view text);
+    bool empty() const { return presses_.empty(); }
+    bool drives_wheel() const { return wheel_; }
+    void apply(uint64_t picture, PadState& pad) const;
+    void apply(uint64_t picture, WheelState& wheel) const;
+
+private:
+    enum class Target : uint8_t { button, left_x, left_y, right_x, right_y, steer, accel, brake, wheel_button, wheel_extra };
+    struct Press {
+        uint64_t first = 0, last = 0, interval = 0, length = 10;
+        Target target = Target::button;
+        uint16_t bits = 0;      // Ps2Button bits (button, wheel_button), extra bits (wheel_extra)
+        int pressure = -1;      // Ps2Pressure index for a pressure-sensitive button
+        int32_t value = 255;    // 0-255 (button pressure, sticks); -100-100 (steer); 0-100 (accel, brake)
+    };
+    bool active(const Press& p, uint64_t picture) const;
+    std::vector<Press> presses_;
+    bool wheel_ = false;
+};
+
+// TOKYOBUS_PRESS as it was (no '@'): <from>-<to>:<buttons hex>[/<period>][,...], Ps2Button bits held between two times
+// in seconds (main.cpp's clock), or with a period pressed for a quarter second at the start of each period. Kept so
+// that older scripts run; events by picture are the way to write new ones.
+struct TimedPress {
+    double from = 0, to = 0;
+    uint16_t buttons = 0;
+    double period = 0;
+};
+std::string parse_timed_presses(std::string_view text, std::vector<TimedPress>& out);
+void apply_timed_presses(const std::vector<TimedPress>& presses, double seconds, PadState& pad);
+
+// TOKYOBUS_SHOT_AT=<picture>[,...]: the pictures to save, sorted, each once. False for anything else.
+bool parse_pictures(std::string_view text, std::vector<uint64_t>& out);
+
+}  // namespace tokyobus::frame_tools

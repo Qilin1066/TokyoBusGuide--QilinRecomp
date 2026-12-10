@@ -1,0 +1,108 @@
+// TOKYOBUS_PRESS's events by picture, the old timed presses and TOKYOBUS_SHOT_AT's list (frame_tools.hpp).
+#include "frame_tools.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <string_view>
+#include <vector>
+
+namespace {
+int failures = 0;
+void check(bool value, const char* message) {
+    if (value) return;
+    std::fprintf(stderr, "FAIL %s\n", message);
+    ++failures;
+}
+bool near(float a, float b) { return std::fabs(a - b) < 1e-6f; }
+}  // namespace
+
+int main() {
+    using namespace tokyobus;
+    using namespace tokyobus::frame_tools;
+    InputScript script;
+    check(script.load("cross@10,circle@15+2,r2@14,l2=85@16+2,lx=220@15-76/20,ly=4@15,start@20").empty(),
+          "buttons, pressures and sticks accepted");
+    check(!script.drives_wheel(), "no wheel event: the wheel isn't touched");
+    const auto pad_at = [&](uint64_t picture) {
+        PadState pad;
+        script.apply(picture, pad);
+        return pad;
+    };
+    check(pad_at(9).buttons == 0 && pad_at(10).buttons == kPs2Cross, "a press starts at its picture");
+    check((pad_at(19).buttons & kPs2Cross) && !(pad_at(20).buttons & kPs2Cross), "a press lasts ten pictures");
+    check(pad_at(15).buttons == (kPs2Cross | kPs2Circle | kPs2R2) && pad_at(17).buttons == (kPs2Cross | kPs2R2 | kPs2L2),
+          "held buttons combine and end");
+    check(pad_at(10).pressure[kPressCross] == 255 && pad_at(14).pressure[kPressR2] == 255, "a bare pressure button is pressed all the way");
+    check(pad_at(16).pressure[kPressL2] == 85 && (pad_at(16).buttons & kPs2L2) && pad_at(18).pressure[kPressL2] == 0,
+          "a pressure part way, and pressed");
+    check(pad_at(15).left_x == 220 && pad_at(15).left_y == 4 && pad_at(25).left_x == 128 && pad_at(25).left_y == 128,
+          "the sticks' axes apart, back to the middle");
+    check(pad_at(34).left_x == 128 && pad_at(35).left_x == 220 && pad_at(84).left_x == 220 && pad_at(85).left_x == 128,
+          "repeats start no later than <last>, the last one held to its end");
+    PadState live;
+    live.buttons = kPs2Triangle, live.left_x = 30, live.pressure[kPressTriangle] = 200;
+    script.apply(16, live);
+    check(live.buttons == (kPs2Triangle | kPs2Cross | kPs2Circle | kPs2R2 | kPs2L2) && live.left_x == 220 &&
+              live.pressure[kPressTriangle] == 200,
+          "added to the player's buttons, active values over theirs");
+    script.apply(1000, live);
+    check(live.left_x == 220, "an inactive script leaves the player's values");
+    check(script.load("l1=40@0,l1=0@0").empty() && pad_at(0).pressure[kPressL1] == 0, "a later event over an earlier one, zero too");
+
+    // The wheel.
+    check(script.load("steer=-50@10+5,accel@12,brake=30@20,wheel-cross@30,wheel-extra2@40,cross@40").empty() && script.drives_wheel(),
+          "wheel events accepted");
+    const auto wheel_at = [&](uint64_t picture) {
+        WheelState w;
+        script.apply(picture, w);
+        return w;
+    };
+    check(wheel_at(0).connected && wheel_at(0) == WheelState{true, 0, 0, 0, 0, 0}, "a scripted wheel is connected from the start, centred");
+    check(near(wheel_at(10).steering, -0.5f) && near(wheel_at(15).steering, 0.0f), "steering by percent of lock");
+    check(near(wheel_at(12).accelerator, 1.0f) && near(wheel_at(20).brake, 0.3f), "pedals floored or part way");
+    check(wheel_at(30).buttons == kPs2Cross && wheel_at(40).extra == 2 && wheel_at(40).buttons == 0, "the wheel's buttons apart from the pad's");
+    check(pad_at(40).buttons == kPs2Cross, "the pad's still the pad's");
+
+    constexpr std::string_view invalid[] = {"q@1",          "cross",        "cross@",        "cross@-1",     "cross@+1",
+                                            "cross@1oops",  "cross@1+0",    "cross@1+",      "cross@40-20/20", "cross@1-20/19",
+                                            "cross@1-20/",  "cross@18446744073709551616", "cross@1,", ",cross@1", "lx@1",
+                                            "lx=256@1",     "l2=@1",        "start=100@1",   "l3=5@1",       "steer@1",
+                                            "steer=101@1",  "steer=+5@1",   "accel=101@1",   "brake=-1@1",   "wheel-extra1=1@1",
+                                            "wheel-x@1",    "wheel-cross=3@1", "1:cross@1"};
+    check(script.load("cross@7").empty(), "a valid script");
+    for (const auto value : invalid) check(!script.load(value).empty(), "invalid input refused");
+    check(pad_at(7).buttons == kPs2Cross && !script.drives_wheel(), "a refused script leaves the one before");
+    check(script.load("cross@0-18446744073709551615/20,circle@18446744073709551614+10").empty() &&
+              pad_at(UINT64_MAX).buttons == kPs2Circle,
+          "long repeats and holds at the counter's end don't overflow");
+    check(script.load("cross@100-200/40+5").empty() && pad_at(99).buttons == 0 && pad_at(104).buttons == kPs2Cross &&
+              pad_at(105).buttons == 0 && pad_at(180).buttons == kPs2Cross && pad_at(185).buttons == 0 && pad_at(220).buttons == 0,
+          "repeats with a hold");
+    check(script.load("").empty() && script.empty(), "an empty text clears the script");
+
+    // The old timed presses.
+    std::vector<TimedPress> timed;
+    check(parse_timed_presses("1-2:4000,3.5-10:8/1", timed).empty() && timed.size() == 2, "timed presses read");
+    PadState p;
+    apply_timed_presses(timed, 1.5, p);
+    check(p.buttons == kPs2Cross && p.pressure[kPressCross] == 255, "held between two times, all the way");
+    p = {};
+    apply_timed_presses(timed, 4.8, p);
+    check(p.buttons == 0, "a period's press is a quarter second");
+    p = {};
+    apply_timed_presses(timed, 5.6, p);
+    check(p.buttons == kPs2Start, "pressed at the start of each period");
+    check(!parse_timed_presses("1-2", timed).empty() && !parse_timed_presses("1-2:8/0.1", timed).empty() &&
+              !parse_timed_presses("1-2:8x", timed).empty() && timed.size() == 2,
+          "bad timed presses refused, the list kept");
+
+    // The pictures to save.
+    std::vector<uint64_t> pictures;
+    check(parse_pictures("600,120,600,2400", pictures) && pictures == std::vector<uint64_t>{120, 600, 2400}, "pictures sorted, once each");
+    check(!parse_pictures("", pictures) && !parse_pictures("1,,2", pictures) && !parse_pictures("1,x", pictures) &&
+              pictures.size() == 3,
+          "bad lists refused");
+    if (failures) return 1;
+    std::printf("frame tools: ok\n");
+    return 0;
+}

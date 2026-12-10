@@ -7,12 +7,16 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <map>
 #include <unordered_map>
+#include <utility>
 
 #include "gs_shaders.inc"
+#include "qilin/host/paths.hpp"
+#include "qilin/host/pipeline_cache.hpp"
 #include "qilin/rt/report.hpp"
 
 namespace tokyobus {
@@ -208,6 +212,12 @@ struct GsVk::Impl {
     VkSampler hw[4] = {};
     unsigned hw_aniso = 0;
     std::map<std::array<int32_t, 33>, VkPipeline> pipes;
+    std::filesystem::path pipeline_file;
+    std::unique_ptr<qilin::host::PipelineCache> pipeline_cache;  // (made in init, before the first pipeline)
+    uint64_t pipelines_made = 0, pipeline_us = 0, pipeline_worst_us = 0;  // the whole run's (stats are reset)
+    // Readbacks (write-backs, read_picture): host-cached memory where the device has it, as the CPU reads every byte
+    // of it (uncached memory reads a load at a time). Each use is waited for before the next, so one is enough.
+    Buffer readback;
     uint64_t clut_hashed_gen = 0, clut_hash = 0;  // the CLUT's hash, for its generation
 
     Slot slots[kSlots];
@@ -234,7 +244,8 @@ struct GsVk::Impl {
     std::vector<GpuVertex> verts;
     Rect area;  // the batch's pixels (1x)
 
-    Impl(Gpu& g, LocalMemory& m, GsVk& s) : gpu(g), mem(m), self(s) {}
+    Impl(Gpu& g, LocalMemory& m, GsVk& s, std::filesystem::path file)
+        : gpu(g), mem(m), self(s), pipeline_file(std::move(file)) {}
 
     // ---- Commands -------------------------------------------------------------------------------------------
 
@@ -325,6 +336,25 @@ struct GsVk::Impl {
         return off;
     }
     uint8_t* staging_at(VkDeviceSize off) { return static_cast<uint8_t*>(slots[cur].staging.mapped) + off; }
+
+    // The readback buffer with room for `size` bytes (its last use was waited for: it can be replaced).
+    void readback_room(VkDeviceSize size) {
+        if (readback.size >= size) return;
+        readback.destroy(gpu);
+        readback = Buffer::readback(gpu, std::max(size, VkDeviceSize(4) << 20), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    }
+    // After copies into the readback buffer: their writes made visible to the host once the fence is waited for.
+    void readback_barrier() {
+        VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+        b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        b.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+        b.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+        VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        d.memoryBarrierCount = 1;
+        d.pMemoryBarriers = &b;
+        vkCmdPipelineBarrier2(cb(), &d);
+    }
 
     Image new_image(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage) {
         flush();
@@ -452,6 +482,10 @@ struct GsVk::Impl {
                                                                 VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
         }
+        pipeline_cache = std::make_unique<qilin::host::PipelineCache>(gpu, pipeline_file);
+        if (!pipeline_file.empty())
+            qilin::rt::log("GS (Vulkan): pipeline cache %s: %zu bytes given back to the driver", pipeline_file.string().c_str(),
+                           pipeline_cache->loaded());
         prim_dsl = set_layout(3);
         comp_dsl = set_layout(2);
         prim_layout = pipe_layout(prim_dsl, sizeof(Push), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
@@ -489,6 +523,12 @@ struct GsVk::Impl {
         for (Image& i : out) i.destroy(gpu);
         for (auto& [k, p] : pipes) vkDestroyPipeline(gpu.device, p, nullptr);
         vkDestroyPipeline(gpu.device, comp_pipe, nullptr);
+        if (!pipeline_file.empty())
+            qilin::rt::log("GS (Vulkan): %llu pipelines made in %.1f ms in all, the slowest %.1f ms",
+                           static_cast<unsigned long long>(pipelines_made), double(pipeline_us) / 1000.0,
+                           double(pipeline_worst_us) / 1000.0);
+        pipeline_cache.reset();  // (what is pending written)
+        readback.destroy(gpu);
         for (Slot& s : slots) {
             retire_slot(s);
             s.staging.destroy(gpu);
@@ -584,8 +624,17 @@ struct GsVk::Impl {
         ci.pDynamicState = &dy;
         ci.layout = layout;
         VkPipeline p;
-        check(vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, 1, &ci, nullptr, &p), "vkCreateGraphicsPipelines");
+        const auto start = std::chrono::steady_clock::now();
+        check(vkCreateGraphicsPipelines(gpu.device, pipeline_cache->handle(), 1, &ci, nullptr, &p), "vkCreateGraphicsPipelines");
+        const auto us = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+        pipeline_cache->created();
         ++self.stats.pipelines;
+        self.stats.pipeline_us += us;
+        self.stats.pipeline_worst_us = std::max(self.stats.pipeline_worst_us, us);
+        ++pipelines_made;
+        pipeline_us += us;
+        pipeline_worst_us = std::max(pipeline_worst_us, us);
         return p;
     }
 
@@ -671,6 +720,7 @@ struct GsVk::Impl {
 
     void write_back(Target& t, const std::vector<uint32_t>& pages) {
         if (pages.empty()) return;
+        const auto start = std::chrono::steady_clock::now();
         flush();
         end_rendering();
         const uint32_t s = scale;
@@ -679,10 +729,10 @@ struct GsVk::Impl {
             Rect r = t.page_rect(i);
             total += VkDeviceSize(r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1) * s * s * 4;
         }
-        VkDeviceSize base = alloc(total);
+        readback_room(total);
         barrier();
         std::vector<VkBufferImageCopy> regions;
-        VkDeviceSize off = base;
+        VkDeviceSize off = 0;
         for (uint32_t i : pages) {
             Rect r = t.page_rect(i);
             VkBufferImageCopy c{};
@@ -694,11 +744,12 @@ struct GsVk::Impl {
             regions.push_back(c);
             off += VkDeviceSize(c.imageExtent.width) * c.imageExtent.height * 4;
         }
-        vkCmdCopyImageToBuffer(cb(), t.img.image, VK_IMAGE_LAYOUT_GENERAL, slots[cur].staging.buffer,
+        vkCmdCopyImageToBuffer(cb(), t.img.image, VK_IMAGE_LAYOUT_GENERAL, readback.buffer,
                                static_cast<uint32_t>(regions.size()), regions.data());
-        const unsigned slot = cur;  // the slot submitted here keeps its staging until it comes round again
+        readback_barrier();
         submit(true);
-        const uint8_t* data = static_cast<const uint8_t*>(slots[slot].staging.mapped);
+        readback.invalidate(gpu, 0, total);
+        const uint8_t* data = static_cast<const uint8_t*>(readback.mapped);
         ++mem.stamp;
         for (size_t n = 0; n < pages.size(); ++n) {
             Rect r = t.page_rect(pages[n]);
@@ -729,6 +780,8 @@ struct GsVk::Impl {
         }
         ++mem.stamp;
         ++self.stats.writebacks;
+        self.stats.writeback_us += static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
     }
 
     // Bring a target up to date with what was written to local memory since it last was.
@@ -1610,22 +1663,28 @@ struct GsVk::Impl {
         if (!im.image || !out_presented[out_idx]) { w = h = 0; return px; }
         flush();
         end_rendering();
-        VkDeviceSize off = alloc(VkDeviceSize(w) * h * 4);
+        const VkDeviceSize bytes = VkDeviceSize(w) * h * 4;
+        readback_room(bytes);
         VkBufferImageCopy c{};
-        c.bufferOffset = off;
         c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         c.imageExtent = {w, h, 1};
         barrier();
-        vkCmdCopyImageToBuffer(cb(), im.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, slots[cur].staging.buffer, 1, &c);
-        unsigned slot = cur;
+        vkCmdCopyImageToBuffer(cb(), im.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1, &c);
+        readback_barrier();
         submit(true);
-        const uint8_t* src = static_cast<const uint8_t*>(slots[slot].staging.mapped) + off;
+        readback.invalidate(gpu, 0, bytes);
+        const uint8_t* src = static_cast<const uint8_t*>(readback.mapped);
         px.assign(src, src + size_t(w) * h * 4);
         return px;
     }
 };
 
-GsVk::GsVk(Gpu& gpu, LocalMemory& mem) : d_(std::make_unique<Impl>(gpu, mem, *this)) { d_->init(); }
+GsVk::GsVk(Gpu& gpu, LocalMemory& mem, std::optional<std::filesystem::path> pipeline_file)
+    : d_(std::make_unique<Impl>(gpu, mem, *this,
+                                pipeline_file ? std::move(*pipeline_file) : qilin::host::user_folder() / "pipelines.bin")) {
+    d_->init();
+}
+size_t GsVk::pipelines_loaded() const { return d_->pipeline_cache->loaded(); }
 GsVk::~GsVk() { d_->destroy(); }
 
 void GsVk::draw(const Gs::DrawCall& call, const RendererOptions& options) { d_->draw(call, options); }

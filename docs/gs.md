@@ -228,6 +228,19 @@ constants, cached in a map:
 The fixed state in each pipeline is the topology, depth op and write, blend factors, op and colour write mask.
 Viewport, scissor and blend constants are dynamic.
 
+Every pipeline is made through Vulkan's pipeline cache, kept between runs in `pipelines.bin` in the game's data folder
+(`qilin::host::user_folder()`: `tokyobus1` and `tokyobus2` each have their own) by `host::PipelineCache`
+(`host/src/pipeline_cache.cpp`, Toy Commander's renderer's cache made a host helper):
+- the file is a header of ours (magic, version, the device's vendor, device and driver version, its
+  `pipelineCacheUUID`, the data's length and FNV-1a hash), then the driver's data. Another device's or driver's, or a
+  damaged or cut-short file, is not given to the driver; a good one is merged in (`vkMergePipelineCaches`) at the start.
+- it is written by a thread of its own at a background priority, 2 s after the last new pipeline (a new scene's come
+  together and are written once), never on the GS's thread, and when the renderer goes. Written whole or not at all
+  (`cache_file::write`: a synced temporary, then replaced); a failed write stays pending and is tried again 2 s later.
+- `GsVk`'s third argument names another file (an empty path: none kept; the tests use their own). The log says how
+  many bytes the file gave back, and at the end how many pipelines were made and how long that took (each one is a
+  stall of the GS's thread).
+
 - Pixel centres: vertices are placed at `x*s + 0.5`, so the GS's sample point x.0 is the scaled pixel's centre.
   Vulkan's top-left rule matches the GS's.
 - Flat shading is resolved on the CPU (the GS uses the last vertex's colour). Sprites become two triangles. STQ is
@@ -261,7 +274,12 @@ two images, which are left in TRANSFER_SRC_OPTIMAL for `present_image`. SMAA/FSR
 ### Command flow
 
 - There are two frame slots, each with its command buffer, fence, descriptor pool and 32 MiB host-visible staging
-  buffer for vertices, uploads and readbacks.
+  buffer for vertices and uploads.
+- Readbacks (write-backs and `read_picture`) go through a buffer of their own (`host::Buffer::readback`), in
+  host-cached memory where the device has it: coherent if it can be, otherwise invalidated
+  (`Buffer::invalidate`, whole `nonCoherentAtomSize` atoms) after the wait. The CPU reads every byte back, and
+  uncached (write-combined) memory reads a load at a time. The copy is followed by a TRANSFER -> HOST_READ barrier.
+  Each readback is waited for before the next, so one buffer serves them all (grown when a larger one comes).
 - Every image stays in GENERAL layout. A full memory barrier is placed before each rendering scope and around each
   copy or upload. This is simple and obviously correct; it is not yet tuned.
 - Primitives with identical state go into one draw.
@@ -278,6 +296,11 @@ two images, which are left in TRANSFER_SRC_OPTIMAL for `present_image`. SMAA/FSR
 - a bilinear, perspective, fogged triangle
 - render-to-texture, lines and points
 - a local->host readback of drawn pixels
+
+It then runs 1x twice more with a pipeline cache file: nothing is given back the first time, the file is written when
+the renderer goes, and the second run is given it back and draws the same. `qilin_pipeline_cache_test` checks the file's
+header (another device's, driver's or cache UUID's, damaged and cut-short files refused) and, on a device, the saver
+thread, a failed write kept pending and done again, and the write at the end.
 
 The test then compares:
 - the readback bytes
@@ -333,6 +356,20 @@ Where it started (the first windowed runs, the same scenes): menus 13 flips a se
 | `host_to_local` a block's width at a time (`gs::inner_table`) | `Gs::host_to_local` + `LocalMemory::write` + `addr8` 35% of the guest's thread to 0 in the driving profile |
 | texture decode of T8/T4/CT32 a block's width at a time; per-page hash cache; a hash index of the cache | the texture lookups and decodes about 10% of the guest's thread |
 | result | driving 26 -> 30 flips a second (the game's cap), steady; the guest's thread spends ~38% of its time in the game's own waits |
+
+Pipeline cache and readbacks (GTX 1080 Ti, 2026-12-10; the same scripted 100 s from boot to driving, 1x, the NVIDIA
+driver's own shader cache off with `__GL_SHADER_DISK_CACHE=0` so that only ours counts):
+
+| | first run (no `pipelines.bin`) | second run (253 KB given back) |
+|---|---|---|
+| pipelines made (on the GS's thread) | 13, 28.3 ms in all, the slowest 3.9 ms | 12, 2.3 ms in all, the slowest 0.7 ms |
+
+The pictures (`TOKYOBUS_SHOTS`, every 300th) are pixel for pixel those of the build before. `gs_vk_test` alone: 24
+pipelines, 47.6 ms, then 3.0 ms from the file. Readbacks from host-cached memory (`HOST_VISIBLE | HOST_COHERENT |
+HOST_CACHED` on this card) instead of the staging buffer's uncached memory: the CPU's side of `gs_vk_test`'s 36
+write-backs (1.13 million scaled pixels read and written into local memory) 82-120 ms -> 9-10 ms. tbg1 itself hardly
+reads back: 0-4 write-backs in its first 10 s (the logos) and none after, at 1x and 4x, so `TOKYOBUS_PROFILE` over
+driving shows no difference either way; the gain is for scenes and games that read targets back.
 
 What is left on the guest's thread while driving (`TOKYOBUS_PROFILE=6600-9000`): the VU1 program 26% (+7% in
 `vuf::mul/add` calls; forcing those inline made MSVC's code generator crash on the EE test program, so they stay

@@ -60,6 +60,9 @@ public:
     const std::vector<std::unique_ptr<Device>>& devices() const { return devices_; }
     float read(const WheelBinding& b) const;   // an axis -1..1, a button or hat 0/1; 0 for a device not there
     WheelBinding steering_binding() const;     // the settings' or, empty, the first wheel's axis 0
+    // The joystick is the wheel in use (the steering device, or a pedal's), so not to be read as a pad as well
+    // (qilin::host::Display::set_pad_excluded). False while the wheel is off.
+    bool uses(SDL_JoystickID id) const;
     float angle() const { return angle_; }     // the wheel's last angle (degrees from the centre)
     const WheelState& last() const { return last_; }
     const std::string& force_status() const { return force_status_; }

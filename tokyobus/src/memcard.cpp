@@ -28,6 +28,12 @@ static std::string utf8_of(const fs::path& p) {
 
 MemoryCards::MemoryCards(Iop& iop) : iop_(iop) {}
 
+bool MemoryCards::changing() {
+    if (changed_) return true;
+    if (before_change_ && !before_change_()) return false;
+    return changed_ = true;
+}
+
 void MemoryCards::reset() {
     handles_.clear();
     next_fd_ = 1;
@@ -101,12 +107,14 @@ int32_t MemoryCards::open(unsigned port, const std::string& name, uint32_t flags
     if (flags & kMcMkdir) {
         if (fs::exists(host, ec)) return kMcNoEntry;
         if (free_clusters(port) < 1) return kMcFull;
+        if (!changing()) return kMcDenied;
         return fs::create_directory(host, ec) ? kMcOk : kMcDenied;
     }
     if (fs::is_directory(host, ec)) return kMcDenied;
     if (!fs::exists(host, ec)) {
         if (!(flags & kMcCreate)) return kMcNoEntry;
         if (free_clusters(port) < 1) return kMcFull;
+        if (!changing()) return kMcDenied;
         std::ofstream create(host, std::ios::binary);
         if (!create) return kMcDenied;
     }
@@ -277,6 +285,7 @@ void MemoryCards::mcserv(RpcCall& c) {
         const uint64_t old = fs::file_size(h->host, ec);
         const uint64_t grow = h->pos + data.size() > old ? h->pos + data.size() - old : 0;
         if ((grow + 1023) / 1024 > free_clusters(h->port)) { result(kMcFull); return; }
+        if (!changing()) { result(kMcDenied); return; }
         std::fstream out(h->host, std::ios::binary | std::ios::in | std::ios::out);
         out.seekp(h->pos);
         out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
@@ -317,6 +326,7 @@ void MemoryCards::mcserv(RpcCall& c) {
             for (unsigned k = 0; k < 32 && t[0x20 + k]; ++k) name.push_back(static_cast<char>(t[0x20 + k]));
             const fs::path to = host_of(port, path).parent_path() / from_utf8(name);
             if (fs::exists(to, ec)) { result(kMcNoEntry); return; }
+            if (!changing()) { result(kMcDenied); return; }
             fs::rename(host_of(port, path), to, ec);
             if (ec) { result(kMcDenied); return; }
         }
@@ -333,12 +343,14 @@ void MemoryCards::mcserv(RpcCall& c) {
         if (fs::is_directory(host, ec) && !fs::is_empty(host, ec)) { result(kMcNotEmpty); return; }
         for (const auto& [fd, h] : handles_)
             if (h.host == host) { result(kMcDenied); return; }
+        if (!changing()) { result(kMcDenied); return; }
         result(fs::remove(host, ec) ? kMcOk : kMcDenied);
         return;
     }
     case 0x10: case 0x11: {  // sceMcFormat, sceMcUnformat: desc {-, port, slot}: the card is emptied
         const unsigned port = c.arg(4);
         if (!inserted(port)) { result(kMcNoCard); return; }
+        if (!changing()) { result(kMcDenied); return; }
         rt::log("IOP: memory card %u %s", port + 1, c.fn == 0x10 ? "formatted" : "unformatted (emptied)");
         fs::remove_all(card_folder(port), ec);
         fs::create_directories(card_folder(port), ec);

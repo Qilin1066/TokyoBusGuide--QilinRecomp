@@ -21,4 +21,5 @@ extern const uint32_t kEePatchedEntries[][2] = {{0, 0}};
 extern const size_t kEePatchedEntryCount = 0;
 extern const qilin::rt::vu::ProgramEntry kVuPrograms[] = {{}};
 extern const size_t kVuProgramCount = 0;
-extern const char kTokyobusGameKey[] = "";
+// A real key, so that the program gets as far as its usage line (exit 2) rather than stopping at "unknown game key".
+extern const char kTokyobusGameKey[] = "tbg1";

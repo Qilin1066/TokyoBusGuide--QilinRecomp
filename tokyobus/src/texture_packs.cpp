@@ -59,7 +59,7 @@ void mip_chain(std::vector<uint32_t>& px, uint32_t width, uint32_t height, uint3
     }
 }
 
-TexturePacks::TexturePacks() : thread_([this] { run(); }) {}
+TexturePacks::TexturePacks(size_t cache_bytes) : cache_bytes_(cache_bytes), thread_([this] { run(); }) {}
 
 TexturePacks::~TexturePacks() {
     {
@@ -95,10 +95,11 @@ bool TexturePacks::update() {
             // but stop spending I/O and decode time on the old load generation.
             {
                 const std::lock_guard jobs(m_);
-                std::erase_if(queue_, [generation = generation_](const Job& job) { return !job.save && job.generation != generation; });
+                loads_ -= std::erase_if(queue_, [generation = generation_](const Job& job) { return !job.save && job.generation != generation; });
             }
 
-            index_.clear(), ready_.clear(), requested_.clear();
+            index_.clear(), ready_.clear(), use_order_.clear(), requested_.clear();
+            cached_bytes_ = 0;
             // The load folder's files named as pack_name names them, in it or in folders in it. (Two for one texture stop
             // the game, naming both: which was meant can't be known.)
             std::error_code ec;
@@ -130,20 +131,45 @@ bool TexturePacks::update() {
     {
         const std::lock_guard lock(m_);
         done.swap(done_), generations.swap(done_generation_);
+        loads_ -= done.size();
     }
-    for (size_t i = 0; i < done.size(); ++i)
-        if (generations[i] == generation_) ready_[done[i].first] = std::move(done[i].second);
+    for (size_t i = 0; i < done.size(); ++i) {
+        if (generations[i] != generation_) continue;
+        auto& [name, image] = done[i];
+        if (const auto old = ready_.find(name); old != ready_.end()) {  // (read again after it was let go, and raced)
+            cached_bytes_ -= old->second.image->pixels.size() * sizeof(uint32_t);
+            use_order_.erase(old->second.use);
+            ready_.erase(old);
+        }
+        cached_bytes_ += image->pixels.size() * sizeof(uint32_t);
+        use_order_.push_front(name);
+        ready_.emplace(name, Ready{std::move(image), use_order_.begin()});
+    }
+    // Over the bound: the least recently used let go (asked for again if drawn again), all but the newest.
+    while (cached_bytes_ > cache_bytes_ && use_order_.size() > 1) {
+        const auto oldest = ready_.find(use_order_.back());
+        cached_bytes_ -= oldest->second.image->pixels.size() * sizeof(uint32_t);
+        requested_.erase(oldest->first);
+        ready_.erase(oldest);
+        use_order_.pop_back();
+    }
     return false;
 }
 
 const PackImage* TexturePacks::replacement(const std::string& name, bool mipmapped) {
-    if (const auto it = ready_.find(name); it != ready_.end()) return ++replaced_, it->second.get();
+    if (const auto it = ready_.find(name); it != ready_.end()) {
+        use_order_.splice(use_order_.begin(), use_order_, it->second.use);
+        return ++replaced_, it->second.image.get();
+    }
     const auto file = index_.find(name);
-    if (file == index_.end() || !requested_.insert(name).second) return nullptr;
+    if (file == index_.end() || requested_.contains(name)) return nullptr;
     {
         const std::lock_guard lock(m_);
+        if (loads_ >= kPackPendingLoads) return nullptr;  // (no room: asked for again when next drawn)
         queue_.push_back(Job{generation_, name, file->second, mipmapped, false, 0, 0, {}});
+        ++loads_;
     }
+    requested_.insert(name);
     work_.notify_one();
     return nullptr;
 }
@@ -176,8 +202,10 @@ void TexturePacks::run() {
             continue;
         }
         auto image = std::make_unique<PackImage>();
-        if (!qilin::host::load_png(job.file, image->width, image->height, image->pixels, error))
-            qilin::rt::fatal("the texture pack's %s can't be read: %s", qilin::utf8_path(job.file).c_str(), error.c_str());
+        const uint32_t largest = max_dimension_.load();
+        if (!qilin::host::load_png(job.file, image->width, image->height, image->pixels, error, largest))
+            qilin::rt::fatal("the texture pack's %s can't be read: %s (a replacement may be at most %u pixels a side here)",
+                             qilin::utf8_path(job.file).c_str(), error.c_str(), largest);
         const bool halves = !(image->width & (image->width - 1)) && !(image->height & (image->height - 1));
         image->levels = job.mipmapped && halves ? static_cast<uint32_t>(std::bit_width(std::max(image->width, image->height))) : 1u;
         mip_chain(image->pixels, image->width, image->height, image->levels);

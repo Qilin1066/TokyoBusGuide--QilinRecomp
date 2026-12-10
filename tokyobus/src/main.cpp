@@ -10,7 +10,12 @@
 // controller.
 //
 // Environment (development aids): TOKYOBUS_HEADLESS=1 no window; TOKYOBUS_SECONDS=<n> end after n seconds (exit 0,
-// with a line of counts); TOKYOBUS_TRACE_HW=1 every hardware access logged (bus.cpp).
+// with a line of counts); TOKYOBUS_TRACE_HW=1 every hardware access logged (bus.cpp); TOKYOBUS_PRESS, TOKYOBUS_SHOT_AT
+// and TOKYOBUS_PICTURES script a run by the game's pictures (frame_tools.hpp, docs/machine.md).
+//
+// One copy of the game to a data folder (paths.hpp's lock, taken before anything in it is written), and the saves'
+// history (save_history.hpp): a restore asked for is done before the memory card is read, and the card is copied before
+// its first change in a run.
 //
 // Runtime code: no std::format.
 #include <algorithm>
@@ -25,37 +30,46 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 #include "dmac.hpp"
 #include "fault.hpp"
+#include "frame_tools.hpp"
 #include "gs.hpp"
 #include "host_profile.hpp"
 #include "intc.hpp"
 #include "iop.hpp"
+#include "iop_lgdev.hpp"
 #include "kernel.hpp"
 #include "machine.hpp"
+#include "memcard.hpp"
 #include "pad.hpp"
+#include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 #include "qilin/rt/vu.hpp"
+#include "save_history.hpp"
 #include "settings.hpp"
 #include "timer.hpp"
 #include "vif.hpp"
 #include "vu_programs.hpp"
 #include "widescreen.hpp"
+#if defined(QILIN_IOS)
+#include "qilin/host/ios.hpp"
+#endif
 
 #include "pause.hpp"
 #include "sound_iop.hpp"
 
 #if defined(TOKYOBUS_WINDOW)
 #include "gs_vk.hpp"
-#include "iop_lgdev.hpp"
 #include "menu.hpp"
 #include "pad_wheel_sdl.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/display.hpp"
 #include "sound_output.hpp"
+#include <SDL3/SDL_messagebox.h>
 #include <SDL3/SDL_video.h>
 #endif
 
@@ -119,12 +133,12 @@ const bool g_frame_clock = [] {
     return c && std::strcmp(c, "frames") == 0;
 }();
 // A screen that doesn't change isn't flipped (a menu waiting for a button): after a second without a flip the clock
-// goes on with the host's, so that a press waiting for that screen comes. (The main loop's thread only; g_clock_ticks
-// is the result in sixtieths, for the shots.)
+// goes on with the host's, so that a press waiting for that screen comes. (The main loop's thread only.) g_clock_ticks
+// is this clock in sixtieths, kept whichever clock TOKYOBUS_CLOCK picks: the "pictures" TOKYOBUS_PRESS's events,
+// TOKYOBUS_SHOT_AT and TOKYOBUS_PICTURES count (frame_tools.hpp).
 std::atomic<uint64_t> g_clock_ticks{0};
 double clock_seconds(std::chrono::steady_clock::time_point start) {
     const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    if (!g_frame_clock) return wall;
     static uint64_t last_flips = 0;
     static double last_flip_wall = 0, last_call = 0, idle = 0;
     const uint64_t flips = g_flips.load(std::memory_order_relaxed);
@@ -137,7 +151,7 @@ double clock_seconds(std::chrono::steady_clock::time_point start) {
     last_call = wall;
     const double t = static_cast<double>(flips) / 60.0 + idle;
     g_clock_ticks.store(static_cast<uint64_t>(t * 60.0), std::memory_order_relaxed);
-    return t;
+    return g_frame_clock ? t : wall;
 }
 
 // TOKYOBUS_SHOTS=<prefix> (a development aid): every TOKYOBUS_SHOT_EVERY'th (120) picture presented, or with
@@ -150,9 +164,24 @@ const uint64_t g_shot_every = [] {
     return static_cast<uint64_t>(v > 0 ? v : 120);
 }();
 uint64_t g_last_shot = 0;
+// TOKYOBUS_SHOT_AT=<picture>[,...] (with TOKYOBUS_SHOTS): instead, the game's picture shown when the picture clock
+// reaches each of these, to <prefix>_<picture>.bmp (the game's own frame: the software renderer's headless, the GPU
+// renderer's with a window; never the window or the desktop). g_shot_next: how many are taken.
+std::vector<uint64_t> g_shot_at;
+std::atomic<size_t> g_shot_next{0};
+// TOKYOBUS_PICTURES=<n>: the run ends (exit 0) once the picture clock reaches n and the shots asked for are taken, with
+// "TOKYOBUS_PICTURES: reached <n>" in the log (tools/check/run_smoke.ps1 looks for it).
+uint64_t g_end_picture = 0;
 // Whether a shot is due at the n'th picture presented; `key` names it.
 bool shot_due(uint64_t presented, uint64_t& key) {
     if (!g_shots) return false;
+    if (!g_shot_at.empty()) {
+        const size_t next = g_shot_next.load(std::memory_order_relaxed);
+        if (next >= g_shot_at.size() || g_clock_ticks.load(std::memory_order_relaxed) < g_shot_at[next]) return false;
+        key = g_shot_at[next];
+        g_shot_next.store(next + 1, std::memory_order_relaxed);
+        return true;
+    }
     key = g_frame_clock ? g_clock_ticks.load(std::memory_order_relaxed) : presented;
     const uint64_t slot = key / g_shot_every;
     if (slot == 0 || slot == g_last_shot) return false;
@@ -185,47 +214,38 @@ void save_shot(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t n)
     std::fclose(out);
 }
 
-// TOKYOBUS_PRESS=<from>-<to>:<buttons>[/<period>][,...] (a development aid, for reaching a screen unattended; with a
-// window too, added to the player's input): Ps2Button bits in hex held between two times in seconds (see
-// TOKYOBUS_CLOCK), or with a period pressed for a quarter second at the start of each period between them.
-struct Press {
-    double from, to;
-    uint16_t buttons;
-    double period;
+// TOKYOBUS_PRESS (frame_tools.hpp; headless: a pad in port 1; with a window too, added to the player's input): events
+// by picture when it has an '@' (the DualShock 2's buttons, pressures and sticks, and the steering wheel), else the
+// older buttons held between two times in seconds (see TOKYOBUS_CLOCK).
+struct Script {
+    frame_tools::InputScript events;
+    std::vector<frame_tools::TimedPress> timed;
 };
-std::vector<Press> read_presses() {
-    std::vector<Press> presses;
-    const char* list = std::getenv("TOKYOBUS_PRESS");
-    if (!list) return presses;
-    while (*list) {
-        Press pr{};
-        unsigned buttons = 0;
-        int used = 0;
-        if (std::sscanf(list, "%lf-%lf:%x%n", &pr.from, &pr.to, &buttons, &used) != 3)
-            qilin::rt::fatal("TOKYOBUS_PRESS: can't read \"%s\" (<from>-<to>:<buttons hex>[,...])", list);
-        pr.buttons = static_cast<uint16_t>(buttons);
-        list += used;
-        if (*list == '/') {
-            char* end = nullptr;
-            pr.period = std::strtod(list + 1, &end);
-            if (end == list + 1 || pr.period < 0.5) qilin::rt::fatal("TOKYOBUS_PRESS: a period of at least 0.5 s after '/'");
-            list = end;
-        }
-        presses.push_back(pr);
-        if (*list == ',') ++list;
-    }
-    return presses;
+Script read_script() {
+    Script script;
+    const char* text = std::getenv("TOKYOBUS_PRESS");
+    if (!text) return script;
+    const std::string_view t = text;
+    const std::string error = t.find('@') != t.npos ? script.events.load(t) : frame_tools::parse_timed_presses(t, script.timed);
+    if (!error.empty()) qilin::rt::fatal("%s", error.c_str());
+    return script;
 }
-// The buttons the list holds at time t, into `pad` (pressure-sensitive ones pressed all the way).
-void apply_presses(const std::vector<Press>& presses, double t, PadState& pad) {
-    uint16_t held = 0;
-    for (const Press& pr : presses)
-        if (t >= pr.from && t < pr.to && (pr.period == 0 || std::fmod(t - pr.from, pr.period) < 0.25)) held |= pr.buttons;
-    pad.buttons |= held;
-    // Ps2Pressure's order: Right, Left, Up, Down, Triangle, Circle, Cross, Square, L1, R1, L2, R2 (their button bits).
-    static constexpr unsigned kPressureBit[12] = {5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
-    for (size_t i = 0; i < 12; ++i)
-        if (held & (1u << kPressureBit[i])) pad.pressure[i] = 255;
+void apply_script(const Script& script, double seconds, PadState& pad) {
+    frame_tools::apply_timed_presses(script.timed, seconds, pad);
+    script.events.apply(g_clock_ticks.load(std::memory_order_relaxed), pad);
+}
+// TOKYOBUS_PICTURES's end: true once (the run is to end now).
+bool end_reached(double wall) {
+    static double reached_at = -1;
+    if (!g_end_picture || g_clock_ticks.load(std::memory_order_relaxed) < g_end_picture) return false;
+    if (reached_at < 0) reached_at = wall;
+    // (The shots asked for first: a picture or two after the clock reaches them; five seconds at most.)
+    if (g_shot_next.load(std::memory_order_relaxed) < g_shot_at.size() && wall - reached_at < 5.0) return false;
+    static bool said = false;
+    if (said) return false;
+    said = true;
+    qilin::rt::log("TOKYOBUS_PICTURES: reached %llu", static_cast<unsigned long long>(g_end_picture));
+    return true;
 }
 
 // TOKYOBUS_TRACE_GIF=1: every transfer to the GS (path, size, first qword) in the log (a development aid).
@@ -294,21 +314,35 @@ std::string boot_name(const std::string& cnf) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int run(int argc, char** argv) {
     report_uncaught();
     const GameInfo& game = this_game();
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <disc image (.iso)>\n", argv[0]);
         return 2;
     }
+    set_command_line(argc, argv);  // (the menu's "Restore and restart")
 #if defined(TOKYOBUS_WINDOW)
     qilin::host::set_app_name(game.game == iop::Game::kTbg1 ? "tokyobus1" : "tokyobus2");
     const std::filesystem::path folder = qilin::host::user_folder();
+    // One copy to a folder, before anything in it is written (the log first): two would overwrite each other's settings,
+    // memory card and log. (A few seconds' wait: a restart's new copy waits here for the old one to end.)
+    if (!qilin::host::lock_user_folder(5000)) {
+        const std::string text = std::string(game.game == iop::Game::kTbg1 ? "Tokyo Bus Guide" : "Tokyo Bus Guide 2") +
+                                 " is already running with this data folder:\n" + qilin::utf8_path(folder) +
+                                 "\n\nClose the other copy first (two would overwrite each other's settings, memory card and log).";
+        std::fprintf(stderr, "tokyobus_%s: %s\n", game.key, text.c_str());
+        if (!env_on("TOKYOBUS_HEADLESS")) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Already running", text.c_str(), nullptr);
+        return 3;
+    }
 #else
     const std::filesystem::path folder = std::filesystem::current_path();  // (a build without the host layer)
 #endif
     std::FILE* log = std::fopen((folder / "tokyobus.log").string().c_str(), "w");
     qilin::rt::set_log_file(log);
+    // A restore asked for from the menu (save_history.hpp): before the memory card is read.
+    if (std::string error; !apply_save_restore(folder, error))
+        qilin::rt::log("saves: the restore asked for wasn't done (%s); restore-save.txt is kept", error.c_str());
     std::vector<std::string> problems;
     Settings settings = load_settings(folder, &problems);
     for (const std::string& pr : problems) qilin::rt::log("settings: %s", pr.c_str());
@@ -439,6 +473,14 @@ int main(int argc, char** argv) {
     ih.sif0_irq = [](void*) { intc::dma_done(dmac::kSif0); };
     ih.now = [](void*) { return static_cast<uint64_t>(static_cast<double>(now_ns()) * (kEeClock / 1e9)); };
     iop::Iop iop(ic, ih);
+    // The card copied into the saves' history before its first change in this run (a save cut short can be undone from
+    // the menu). A copy that can't be made refuses the change: the game says its save failed.
+    iop.memory_cards().set_before_change([&folder] {
+        std::string error;
+        if (backup_card(folder, error)) return true;
+        qilin::rt::log("saves: the memory card can't be copied before it changes (%s): the change is refused", error.c_str());
+        return false;
+    });
     p.sif_read = [&iop](uint32_t a) {
         const std::lock_guard lk(g_iop_mutex);
         return iop.sif_reg_read(a);
@@ -497,7 +539,13 @@ int main(int argc, char** argv) {
         stop = true;
     });
     int exit_code = 0;
-    const std::vector<Press> presses = read_presses();
+    const Script script = read_script();
+    if (const char* at = std::getenv("TOKYOBUS_SHOT_AT")) {
+        if (!g_shots) qilin::rt::fatal("TOKYOBUS_SHOT_AT needs TOKYOBUS_SHOTS (the files' prefix)");
+        if (!frame_tools::parse_pictures(at, g_shot_at)) qilin::rt::fatal("TOKYOBUS_SHOT_AT: <picture>[,...], whole numbers");
+    }
+    if (const char* end = std::getenv("TOKYOBUS_PICTURES"); end && !frame_tools::number(end, g_end_picture))
+        qilin::rt::fatal("TOKYOBUS_PICTURES: a picture number");
 #if defined(TOKYOBUS_WINDOW)
     if (!env_on("TOKYOBUS_HEADLESS")) {
         qilin::host::Display::Options opt;
@@ -571,6 +619,9 @@ int main(int argc, char** argv) {
             return std::string(line);
         };
         WheelInput wheel(settings.wheel);
+        // The wheel's own devices (steering, pedals) aren't read again as a gamepad. The wheel is destroyed before the display,
+        // and the display asks only while polling, so the check never outlives it.
+        display.set_pad_excluded([&wheel](uint32_t id) { return wheel.uses(id); });
         const bool tbg2 = game.game == iop::Game::kTbg2;
         hooks.wheel = &wheel;
         hooks.tbg2 = tbg2;
@@ -677,11 +728,12 @@ int main(int argc, char** argv) {
             const bool menu_open = menu.ok() && menu.is_open();
             std::unique_lock iop_lock(g_iop_mutex);
             PadState pad = menu_open ? PadState{} : compose(controls, in);
-            if (!menu_open) apply_presses(presses, t, pad);
+            if (!menu_open) apply_script(script, t, pad);
             iop.pads().set_input(0, pad);
             // The steering wheel (docs/wheels.md): tbg2's own LGDEV, or as the pad.
             const auto now = std::chrono::steady_clock::now();
-            const WheelState w = wheel.poll(std::chrono::duration<float>(now - last).count());
+            WheelState w = wheel.poll(std::chrono::duration<float>(now - last).count());
+            if (!menu_open) script.events.apply(g_clock_ticks.load(std::memory_order_relaxed), w);
             last = now;
             if (tbg2 && settings.wheel.tbg2_mode == "lgdev") {
                 iop.lgdev().set_input(w);
@@ -723,6 +775,7 @@ int main(int argc, char** argv) {
                 vk.set_window_height(static_cast<uint32_t>(std::max(wh, 0)));
             }
             if (seconds > 0 && wall > seconds) kernel::request_exit(0);  // (the host's seconds, whatever the clock)
+            if (end_reached(wall)) kernel::request_exit(0);
         }
         // The game's threads keep running until the process ends (only the vertical blank and the sound hold them):
         // they go back to the software renderer before the Vulkan one and the display go.
@@ -736,17 +789,26 @@ int main(int argc, char** argv) {
     } else
 #endif
     {
-        // Headless: a pad in port 1, its buttons as TOKYOBUS_PRESS says.
+        // Headless: a pad in port 1, its buttons as TOKYOBUS_PRESS says (and a wheel if it names one).
+        const bool lgdev = game.game == iop::Game::kTbg2 && settings.wheel.tbg2_mode == "lgdev";
         while (!stop.load()) {
             const double t = clock_seconds(start);
+            const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             PadState pad;
-            apply_presses(presses, t, pad);
+            apply_script(script, t, pad);
             {
                 const std::lock_guard lk(g_iop_mutex);
                 iop.pads().set_input(0, pad);
+                if (script.events.drives_wheel()) {
+                    WheelState w;
+                    script.events.apply(g_clock_ticks.load(std::memory_order_relaxed), w);
+                    if (lgdev) iop.lgdev().set_input(w);
+                    else iop.pads().set_wheel(0, w, settings.wheel.pad);
+                }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            if (seconds > 0 && std::chrono::steady_clock::now() - start > std::chrono::duration<double>(seconds)) kernel::request_exit(0);
+            if (seconds > 0 && wall > seconds) kernel::request_exit(0);
+            if (end_reached(wall)) kernel::request_exit(0);
         }
     }
     watcher.join();
@@ -767,3 +829,72 @@ int main(int argc, char** argv) {
     // Guest threads are still parked on their host threads: end the process without unwinding them.
     std::_Exit(exit_code);
 }
+
+#if !defined(QILIN_IOS)
+int main(int argc, char** argv) { return run(argc, argv); }
+#else
+namespace {
+
+// The disc: on iPadOS there's no command line, so it's the one disc image (.iso) in the app's Documents, where the Mac
+// app's "Play on iPad" copies it and the Files app shows it. None, or more than one: a message saying what to do, and
+// "Check again". Empty in the self test. (Toy Commander's, for one .iso.)
+std::string disc_in_documents() {
+    const std::filesystem::path folder = qilin::host::ios::documents();
+    for (;;) {
+        std::vector<std::filesystem::path> found;
+        std::error_code ec;
+        for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::string name = qilin::utf8_path(it->path().filename());
+            std::string ext = qilin::utf8_path(it->path().extension());
+            for (char& c : ext) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+            // (Not "._" files: the Mac's resource forks, made by some copies.)
+            if (!name.empty() && name[0] != '.' && ext == ".iso" && it->is_regular_file(ec)) found.push_back(it->path());
+        }
+        std::sort(found.begin(), found.end());
+        if (found.size() == 1) return qilin::utf8_path(found[0]);
+        std::string text;
+        if (found.empty()) {
+            text = "No disc image here yet. Tokyo Bus Guide is built from your own disc: put its image (.iso) in this app's "
+                   "folder. The Mac app's \"Play on iPad\" copies it there; or use the Files app (On My iPad, Tokyo Bus Guide). "
+                   "Then press Check again.";
+        } else {
+            text = "There's more than one disc image in this app's folder:";
+            for (const auto& f : found) text += " " + qilin::utf8_path(f.filename()) + ",";
+            text.back() = '.';
+            text += " Leave only one there (the Files app: On My iPad, Tokyo Bus Guide), then press Check again.";
+        }
+        if (qilin::host::ios::self_test()) {
+            std::fprintf(stderr, "QILIN_IOS_SELFTEST: no disc: %s\n", text.c_str());
+            return {};
+        }
+        if (!qilin::host::ios::ask(found.empty() ? "No disc" : "More than one disc", text.c_str(), "Check again", "Quit")) {
+            std::fflush(nullptr);
+            std::_Exit(0);
+        }
+    }
+}
+
+std::string g_program, g_disc;
+char* g_args[3];
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    qilin::host::ios::start();
+    qilin::rt::set_fatal_hook(qilin::host::ios::show_fatal);
+    g_disc = disc_in_documents();
+    if (qilin::host::ios::self_test()) return qilin::host::ios::self_test_display();
+    g_program = argc > 0 && argv[0] ? argv[0] : "tokyobus";
+    g_args[0] = g_program.data(), g_args[1] = g_disc.data(), g_args[2] = nullptr;
+    // On a stack as large as the desktop game's (iOS gives the main thread 1 MB): lifted calls nest as deeply as the guest's.
+    return qilin::host::ios::run_on_big_stack([](void*) {
+        try {
+            return run(2, g_args);
+        } catch (const std::exception& e) {  // nothing may be thrown past the stack's switch
+            qilin::rt::fatal("%s", e.what());
+        } catch (...) {
+            qilin::rt::fatal("an exception nobody caught");
+        }
+    }, nullptr, 16u << 20);
+}
+#endif

@@ -216,7 +216,8 @@ if(QILIN_HOST)
     set(qilin_host_dir ${CMAKE_SOURCE_DIR}/host)
     add_library(qilin_host STATIC ${qilin_host_dir}/src/vulkan.cpp ${qilin_host_dir}/src/display.cpp ${qilin_host_dir}/src/post.cpp
                 ${qilin_host_dir}/src/fsr_constants.cpp ${qilin_host_dir}/src/audio.cpp ${qilin_host_dir}/src/paths.cpp
-                ${qilin_host_dir}/src/capture.cpp ${qilin_host_dir}/src/image.cpp ${qilin_host_dir}/src/cache_file.cpp)
+                ${qilin_host_dir}/src/capture.cpp ${qilin_host_dir}/src/image.cpp ${qilin_host_dir}/src/cache_file.cpp
+                ${qilin_host_dir}/src/pipeline_cache.cpp)
     target_include_directories(qilin_host PUBLIC ${qilin_host_dir}/include PRIVATE ${QILIN_POST_SOURCES})
     target_link_libraries(qilin_host PUBLIC qilin_volk qilin_paths PRIVATE SDL3::SDL3-static qilin_warnings)
     if(QILIN_IOS)
@@ -227,6 +228,7 @@ if(QILIN_HOST)
     if(NOT QILIN_REAL_MSVC)  # (clang-cl too)
         set_source_files_properties(${qilin_host_dir}/src/vulkan.cpp ${qilin_host_dir}/src/display.cpp ${qilin_host_dir}/src/post.cpp
                                     ${qilin_host_dir}/src/audio.cpp ${qilin_host_dir}/src/paths.cpp ${qilin_host_dir}/tests/vktest.cpp
+                                    ${qilin_host_dir}/src/pipeline_cache.cpp
                                     PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
     endif()
     # AMD's header, built for the CPU: its warnings aren't ours.
@@ -235,12 +237,14 @@ endif()
 
 # ---- The game's side of part A: settings, pause, texture packs, fault reports, trace, profile; the settings menu ----
 # Built always (CI compiles them), for 40-game to link into tokyobus_tbg1 and tokyobus_tbg2 (docs/settings.md).
-#   tokyobus_settings  tokyobus/src/{settings,pause,texture_packs,fault,trace,host_profile}.cpp: no window, no GPU
+#   tokyobus_settings  tokyobus/src/{settings,pause,texture_packs,fault,trace,host_profile,save_history,frame_tools}.cpp: no
+#                      window, no GPU
 #   tokyobus_window    tokyobus/src/menu.cpp: the F1 menu (Dear ImGui over the display); needs QILIN_HOST
 add_library(tokyobus_settings STATIC
     ${CMAKE_SOURCE_DIR}/tokyobus/src/settings.cpp ${CMAKE_SOURCE_DIR}/tokyobus/src/pause.cpp
     ${CMAKE_SOURCE_DIR}/tokyobus/src/texture_packs.cpp ${CMAKE_SOURCE_DIR}/tokyobus/src/fault.cpp
-    ${CMAKE_SOURCE_DIR}/tokyobus/src/trace.cpp ${CMAKE_SOURCE_DIR}/tokyobus/src/host_profile.cpp)
+    ${CMAKE_SOURCE_DIR}/tokyobus/src/trace.cpp ${CMAKE_SOURCE_DIR}/tokyobus/src/host_profile.cpp
+    ${CMAKE_SOURCE_DIR}/tokyobus/src/save_history.cpp ${CMAKE_SOURCE_DIR}/tokyobus/src/frame_tools.cpp)
 # (host/include for picture.hpp, pad.hpp and image.hpp. texture_packs.cpp's PNG reader and writer are qilin_host's
 # image.cpp, linked by the game; the texture tests stand in their own.)
 target_include_directories(tokyobus_settings PUBLIC ${CMAKE_SOURCE_DIR}/tokyobus/src ${CMAKE_SOURCE_DIR}/host/include)

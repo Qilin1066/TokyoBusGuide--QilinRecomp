@@ -152,7 +152,10 @@ slot count, 1). tbg2's 0x35 (`sceMcUdCheckNewCard`'s) is unreachable from its co
 
 *Storage*: a card is a folder, `Config::memory_cards/card0` (port 1); port 2 is empty (-10). Folders are card
 directories, files are files, so players can copy saves by hand. Free space is counted as the console does (1 KiB
-clusters, two entries per cluster, 8000 free on an empty card). Times come from the host files.
+clusters, two entries per cluster, 8000 free on an empty card). Times come from the host files. Before the first
+change in a run (a folder or file made, a write, a rename, a delete, a format) `MemoryCards::set_before_change`'s
+callback runs: main.cpp's copies the card into the saves' history (`save_history.hpp`, docs/settings.md); if it fails
+the change is refused with -5 (denied), and asked again at the next change.
 
 **mcxserv 0x80000420** (tbg1, PocketStation): init answers the versions (0x201); every other request answers -10
 (no device).

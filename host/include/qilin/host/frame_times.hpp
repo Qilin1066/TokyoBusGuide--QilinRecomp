@@ -9,8 +9,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <vector>
 
 namespace qilin::host {
@@ -29,6 +31,7 @@ public:
     };
 
     void add(double ms) {
+        if (!std::isfinite(ms) || ms <= 0 || ms > std::numeric_limits<float>::max()) return;
         ring_[next_] = static_cast<float>(ms);
         next_ = (next_ + 1) % kWindow;
         if (count_ < kWindow) ++count_;
@@ -53,7 +56,8 @@ public:
         for (float v : t) sum += v;
         s.average_ms = sum / double(count_);
         s.fps = s.average_ms > 0 ? 1000.0 / s.average_ms : 0;
-        std::sort(t.begin(), t.end(), std::greater<float>());
+        const size_t slowest = std::max<size_t>(1, count_ / 100);
+        std::partial_sort(t.begin(), t.begin() + slowest, t.end(), std::greater<float>());
         s.worst_ms = t[0];
         const auto low = [&](size_t per_thousand) {
             const size_t n = std::max<size_t>(1, count_ * per_thousand / 1000);

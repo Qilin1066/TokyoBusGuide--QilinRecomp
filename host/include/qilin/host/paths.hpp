@@ -11,9 +11,13 @@ namespace qilin::host {
 // qilin/<app> in the platform's per-user application data (Windows:
 // %LOCALAPPDATA%; macOS: ~/Library/Application Support; elsewhere
 // $XDG_DATA_HOME or ~/.local/share), or TOKYOBUS_SAVE_DIR if set, else
-// QILIN_SAVE_DIR (the launcher's, game.txt's data_folder = beside). Created
-// if missing. <app> is set_app_name's: each game has its own folder, the
-// launcher's game name (tokyobus1, tokyobus2: tools/player-kit/games.sh).
+// QILIN_SAVE_DIR (the launcher's, game.txt's data_folder = beside). On
+// Windows, without either, data/<app> beside the download where its kit says
+// data_folder = beside (kit/game.txt, or kit/games/<app>.txt over it: the
+// program started by itself from work/<app>/), and beside the program outside
+// a kit where the build defines QILIN_DATA_BESIDE. Created if missing. <app>
+// is set_app_name's: each game has its own folder, the launcher's game name
+// (tokyobus1, tokyobus2: tools/player-kit/games.sh).
 std::filesystem::path user_folder();
 // Before the first user_folder(): the data folder's name ("tokyobus" if never set).
 void set_app_name(const char* name);

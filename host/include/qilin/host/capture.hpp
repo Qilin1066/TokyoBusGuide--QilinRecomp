@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -13,7 +14,7 @@ namespace qilin::host {
 
 // An RGBA8 picture as a PNG (8-bit RGB; the alpha is dropped). Stored, not
 // compressed: a capture is a few frames, and the archive is what gets sent.
-std::vector<uint8_t> png_rgb(const uint8_t* rgba, uint32_t width, uint32_t height);
+std::vector<uint8_t> png_rgb(std::span<const uint8_t> rgba, uint32_t width, uint32_t height);
 
 // A tar archive (ustar), written file by file. Any failure makes ok() false
 // from then on, close() included.
@@ -32,6 +33,9 @@ public:
     bool ok() const { return ok_; }
 
 private:
+    bool header(const std::string& name, uint64_t size);
+    bool pad(uint64_t size);
+    std::filesystem::path file_;
     std::FILE* out_ = nullptr;
     bool ok_ = false;
 };

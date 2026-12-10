@@ -1,0 +1,140 @@
+// The saves' history (save_history.hpp) for a memory card that is a folder: copies kept before the card changes, five,
+// listed newest first; a restore asked for is done at the next start, the present card kept first; a restore cut short
+// is put right; what isn't a copy in the history is refused.
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include "qilin/path.hpp"
+#include "save_history.hpp"
+
+namespace {
+
+namespace fs = std::filesystem;
+int failures = 0;
+
+void check(bool ok, const char* what) {
+    if (ok) return;
+    std::fprintf(stderr, "FAIL %s\n", what);
+    ++failures;
+}
+
+std::string read(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+}
+void write(const fs::path& p, const std::string& text) {
+    fs::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary) << text;
+}
+// The game's save as a card holds it: a folder with its files (tbg1's are named like this).
+void save(const fs::path& card, const std::string& text) {
+    write(card / "BISLPM-65032" / "icon.sys", "icon");
+    write(card / "BISLPM-65032" / "BISLPM-65032", text);
+}
+std::string saved(const fs::path& card) { return read(card / "BISLPM-65032" / "BISLPM-65032"); }
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc != 2) return 2;
+    const fs::path root = fs::absolute(argv[1]).lexically_normal() / fs::path(u8"data_保_é");
+    if (!root.parent_path().filename().string().starts_with("save-history-")) return 2;
+    std::error_code ec;
+    fs::remove_all(root.parent_path(), ec);
+    fs::create_directories(root);
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(dir, e);
+        }
+    } cleanup{root.parent_path()};
+    const fs::path card = tokyobus::card_folder_of(root);
+    check(card == root / "memcards" / "card0", "the card is memcards/card0 in the data folder");
+    std::string error;
+
+    check(tokyobus::backup_card(root, error) && tokyobus::save_backups(root).empty(), "no card yet: nothing kept, no error");
+    fs::create_directories(card);
+    check(tokyobus::backup_card(root, error) && tokyobus::save_backups(root).empty(), "an empty card: nothing kept");
+
+    // Seven saves, a copy before each: the five newest stay, the newest first.
+    save(card, "save 0");
+    for (int k = 0; k < 7; ++k) {
+        check(tokyobus::backup_card(root, error), "a copy kept before a save");
+        save(card, "save " + std::to_string(k + 1));
+    }
+    std::vector<tokyobus::SaveBackup> list = tokyobus::save_backups(root);
+    check(list.size() == 5, "five copies kept");
+    check(list.size() == 5 && saved(list[0].dir) == "save 6" && saved(list[4].dir) == "save 2" &&
+              read(list[0].dir / "BISLPM-65032" / "icon.sys") == "icon",
+          "the newest first, whole folders, the oldest two gone");
+    check(!list.empty() && list[0].label.starts_with("Memory card / ") && list[0].label.size() == sizeof "Memory card / 2026-11-22 10:41:07" - 1,
+          "labelled with the computer's own time");
+
+    // A restore of the oldest kept: at the next start, the present card kept first.
+    check(tokyobus::request_save_restore(root, list[4].dir, error) && fs::exists(root / "restore-save.txt"), "a restore asked for");
+    write(card / "extra" / "file", "a folder the copy hadn't");
+    check(tokyobus::apply_save_restore(root, error) && saved(card) == "save 2", "the copy restored at the start");
+    check(!fs::exists(card / "extra"), "the card is the copy, nothing of the present one left in it");
+    check(!fs::exists(root / "restore-save.txt") && !fs::exists(root / "memcards" / "card0.old") &&
+              !fs::exists(root / "memcards" / "card0.restore.tmp"),
+          "the request done and removed, nothing left aside");
+    list = tokyobus::save_backups(root);
+    check(list.size() == 5 && saved(list[0].dir) == "save 7", "the card it replaced is kept, so the restore can be undone");
+    check(tokyobus::apply_save_restore(root, error), "no request: nothing to do");
+
+    // A request edited on Windows (a BOM, CRLF) keeps its meaning.
+    {
+        check(tokyobus::request_save_restore(root, list[0].dir, error), "a request to edit");
+        std::string request = read(root / "restore-save.txt");
+        request.pop_back();
+        write(root / "restore-save.txt", "\xEF\xBB\xBF" + request + "\r\n");
+        list = tokyobus::save_backups(root);
+        check(tokyobus::apply_save_restore(root, error) && saved(card) == "save 7", "a BOM and CRLF in the request");
+    }
+
+    // What isn't a copy in the history is refused, asked for or written by hand.
+    const std::string before = saved(card);
+    check(!tokyobus::request_save_restore(root, card, error), "the card itself isn't a copy");
+    check(!tokyobus::request_save_restore(root, root / "save-backups" / "card0" / ".." / ".." / "memcards", error), "nor a path out of the history");
+    write(root / "restore-save.txt", "../memcards/card0\n");
+    check(!tokyobus::apply_save_restore(root, error) && saved(card) == before && fs::exists(root / "restore-save.txt"),
+          "a request naming something else: refused, the card unchanged, the request kept");
+    write(root / "restore-save.txt", std::string(1025, 'x'));
+    check(!tokyobus::apply_save_restore(root, error) && saved(card) == before, "an oversized request refused");
+    fs::remove(root / "restore-save.txt");
+    const fs::path large = root / "save-backups" / "card0" / "99999999999999999999-000000";
+    write(large / "big", std::string((8u << 20) + 1, 'x'));
+    check(!tokyobus::request_save_restore(root, large, error), "a copy larger than a card is no copy");
+    size_t usable = tokyobus::save_backups(root).size();
+    check(usable == 5, "and it isn't listed");
+    fs::remove_all(large);
+
+    // A restore cut short by a crash: the card moved aside and no card: put back at the next start.
+    fs::rename(card, root / "memcards" / "card0.old");
+    check(tokyobus::apply_save_restore(root, error) && saved(card) == before && !fs::exists(root / "memcards" / "card0.old"),
+          "a card left aside is put back");
+    // A temporary copy left by a crash goes at the next copy.
+    fs::create_directories(root / "save-backups" / "card0" / "00000000000000000001-000000.tmp");
+    check(tokyobus::backup_card(root, error) && !fs::exists(root / "save-backups" / "card0" / "00000000000000000001-000000.tmp"),
+          "a copy cut short is removed");
+
+    // A history through a link is refused before a copy is claimed.
+    const fs::path linked = root.parent_path() / "linked", outside = root.parent_path() / "outside";
+    save(tokyobus::card_folder_of(linked), "unchanged");
+    fs::create_directories(outside);
+    fs::create_directory_symlink(outside, linked / "save-backups", ec);
+    if (!ec) {
+        check(!tokyobus::backup_card(linked, error) && fs::is_empty(outside), "a linked history refused");
+    } else {
+        std::printf("(no directory link here: %s)\n", ec.message().c_str());
+    }
+
+    if (failures) return 1;
+    std::printf("save history: ok\n");
+    return 0;
+}

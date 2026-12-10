@@ -39,7 +39,9 @@ int main() {
             uint8_t* p = &rgba[(size_t{y} * w + x) * 4];
             p[0] = uint8_t(x), p[1] = uint8_t(y), p[2] = uint8_t(x ^ y), p[3] = 7;
         }
-    const std::vector<uint8_t> png = png_rgb(rgba.data(), w, h);
+    const std::vector<uint8_t> png = png_rgb(rgba, w, h);
+    check(png_rgb({}, w, h).empty() && png_rgb(rgba, 0, h).empty() && png_rgb(rgba, UINT32_MAX, h).empty(),
+          "invalid dimensions and missing pixels cannot create a PNG");
     const uint8_t signature[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
     check(png.size() > 8 && std::memcmp(png.data(), signature, 8) == 0, "the PNG signature");
     // Walk the chunks: lengths, CRCs, and the image data inflated by hand (stored blocks).
@@ -116,12 +118,31 @@ int main() {
     };
     check(header_ok(0, "capture/info.txt", 6) && t.compare(512, 6, "hello\n") == 0, "the first file's header, checksum and contents");
     check(header_ok(1024, "capture/empty", 0) && header_ok(1536, "capture/block.bin", 512), "an empty file and one of exactly a block");
+    std::error_code ec;
     {
         TarWriter tar(file);
+        check(!tar.ok(), "an existing capture is kept");
+    }
+    const auto invalid = file.parent_path() / "qilin_capture_test_invalid.tar";
+    std::filesystem::remove(invalid, ec);
+    {
+        TarWriter tar(invalid);
         tar.add(std::string(100, 'n'), "x", 1);
         check(!tar.ok() && !tar.close(), "a name too long for the header is refused, not cut short");
     }
-    std::error_code ec;
+    check(!std::filesystem::exists(invalid), "failed captures are removed");
+    {
+        TarWriter tar(invalid);
+        tar.add(std::string(99, 'n'), "x", 1);
+        check(tar.ok() && tar.close() && std::filesystem::file_size(invalid, ec) == 512 * 4 && !ec,
+              "a name of 99 bytes, the header's most, is kept");
+    }
+    std::filesystem::remove(invalid, ec);
+    {
+        TarWriter tar(invalid);
+        check(tar.add_file("input.tar", file), "a source file is copied into the archive");
+    }
+    check(!std::filesystem::exists(invalid), "unfinished captures are removed");
     std::filesystem::remove(file, ec);
     std::printf("%s\n", g_failures ? "FAILED" : "all passed");
     return g_failures ? 1 : 0;

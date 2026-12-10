@@ -494,10 +494,13 @@ int main() {
     test_dma();
     test_scheduler();
     kernel::stop_clock();
-    if (g_failures) {
+    const int code = g_failures ? 1 : 0;
+    if (g_failures)
         std::fprintf(stderr, "%d checks failed\n", g_failures);
-        return 1;
-    }
-    std::printf("all machine tests passed\n");
-    return 0;
+    else
+        std::printf("all machine tests passed\n");
+    std::fflush(nullptr);
+    // As the game ends (main.cpp): the scheduler test's guest threads that are still waiting stay parked on their
+    // detached host threads, so the process ends without destroying the kernel's statics under them.
+    std::_Exit(code);
 }

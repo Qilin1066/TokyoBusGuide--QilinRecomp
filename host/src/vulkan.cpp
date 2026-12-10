@@ -1,6 +1,7 @@
 // Vulkan 1.3 device setup (vulkan.hpp).
 #include "qilin/host/vulkan.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -84,9 +85,12 @@ namespace {
 
 bool has_extension(VkPhysicalDevice pd, const char* name) {
     uint32_t n = 0;
-    vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, nullptr);
+    check(vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, nullptr), "vkEnumerateDeviceExtensionProperties");
     std::vector<VkExtensionProperties> ext(n);
-    vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, ext.data());
+    // (VK_INCOMPLETE: fewer than first said, the list as far as it goes.)
+    if (const VkResult r = vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, ext.data()); r != VK_INCOMPLETE)
+        check(r, "vkEnumerateDeviceExtensionProperties");
+    ext.resize(std::min<size_t>(n, ext.size()));
     for (const auto& e : ext)
         if (std::strcmp(e.extensionName, name) == 0) return true;
     return false;
@@ -127,32 +131,33 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     app.apiVersion = VK_API_VERSION_1_3;
     std::vector<const char*> ext(instance_extensions.begin(), instance_extensions.end());
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    // What the instance offers: a missing extension is named, on every
+    // platform, not a bare VK_ERROR_EXTENSION_NOT_PRESENT (Toy Commander's).
+    std::vector<VkExtensionProperties> offered;
+    {
+        uint32_t count = 0;
+        check(vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr), "vkEnumerateInstanceExtensionProperties");
+        offered.resize(count);
+        if (const VkResult r = vkEnumerateInstanceExtensionProperties(nullptr, &count, offered.data()); r != VK_INCOMPLETE)
+            check(r, "vkEnumerateInstanceExtensionProperties");
+        offered.resize(std::min<size_t>(count, offered.size()));
+    }
+    const auto offers = [&](const char* wanted) {
+        for (const VkExtensionProperties& e : offered)
+            if (std::strcmp(e.extensionName, wanted) == 0) return true;
+        return false;
+    };
+    for (const char* wanted : ext)
+        if (!offers(wanted)) die("Vulkan: the instance has no %s, which the window needs", wanted);
 #if defined(__APPLE__)
     // MoltenVK is a portability implementation: through the Vulkan loader
     // it's only listed if asked for. MoltenVK on its own (the macOS
     // download's app, which carries its dylib and no loader; linked in on
     // iPadOS) may not offer the loader's extension: asked for only if offered
     // (as Toy Commander's, Punch-Out's and Mario Kart Double Dash's).
-    {
-        uint32_t count = 0;
-        vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
-        std::vector<VkExtensionProperties> offered(count);
-        vkEnumerateInstanceExtensionProperties(nullptr, &count, offered.data());
-        offered.resize(count);
-        const auto offers = [&](const char* wanted) {
-            for (const VkExtensionProperties& e : offered)
-                if (std::strcmp(e.extensionName, wanted) == 0) return true;
-            return false;
-        };
-#if defined(QILIN_IOS)
-        // A missing extension is named, not a bare VK_ERROR_EXTENSION_NOT_PRESENT.
-        for (const char* wanted : ext)
-            if (!offers(wanted)) die("Vulkan: the instance has no %s, which the window needs", wanted);
-#endif
-        if (offers(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
-            ext.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
-            ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-        }
+    if (offers(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+        ext.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     }
 #endif
     ici.pApplicationInfo = &app;
@@ -170,9 +175,11 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     // The first device with 1.3, the features, a queue for graphics (and the
     // surface), preferring a discrete GPU, then an integrated one.
     uint32_t n = 0;
-    vkEnumeratePhysicalDevices(g.instance, &n, nullptr);
+    check(vkEnumeratePhysicalDevices(g.instance, &n, nullptr), "vkEnumeratePhysicalDevices");
     std::vector<VkPhysicalDevice> devices(n);
-    vkEnumeratePhysicalDevices(g.instance, &n, devices.data());
+    if (const VkResult r = vkEnumeratePhysicalDevices(g.instance, &n, devices.data()); r != VK_INCOMPLETE)
+        check(r, "vkEnumeratePhysicalDevices");
+    devices.resize(std::min<size_t>(n, devices.size()));
     std::string rejected;
     int best_score = -1;
     for (VkPhysicalDevice pd : devices) {
@@ -206,8 +213,9 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
         int family = -1;
         for (uint32_t i = 0; i < qn && family < 0; ++i) {
             if (!(qs[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) continue;
-            VkBool32 present = VK_TRUE;
-            if (surface) vkGetPhysicalDeviceSurfaceSupportKHR(pd, i, surface, &present);
+            // A family the query fails for (a lost surface, a driver's error) can't be shown to.
+            VkBool32 present = surface ? VK_FALSE : VK_TRUE;
+            if (surface && vkGetPhysicalDeviceSurfaceSupportKHR(pd, i, surface, &present) != VK_SUCCESS) present = VK_FALSE;
             if (present) family = static_cast<int>(i);
         }
         if (family < 0) {
@@ -344,10 +352,14 @@ void Gpu::destroy() {
 uint32_t Gpu::memory_type(uint32_t bits, VkMemoryPropertyFlags want) const {
     for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
         if ((bits & (1u << i)) && (memory.memoryTypes[i].propertyFlags & want) == want) return i;
-    die("Vulkan: no memory type with properties %#x", static_cast<unsigned>(want));
+    die("Vulkan: no memory type with properties %#x among the allowed types (mask %#x)", static_cast<unsigned>(want), bits);
 }
 
-Buffer Buffer::host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage) {
+namespace {
+
+// A buffer of `size` with its memory of type `type`, bound and (if host visible) mapped whole.
+Buffer make_buffer(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage,
+                   uint32_t (*pick)(const Gpu&, uint32_t allowed, const void* arg), const void* arg) {
     Buffer b;
     b.size = size;
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -358,11 +370,65 @@ Buffer Buffer::host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlag
     vkGetBufferMemoryRequirements(gpu.device, b.buffer, &req);
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = req.size;
-    mai.memoryTypeIndex = gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    mai.memoryTypeIndex = pick(gpu, req.memoryTypeBits, arg);
+    const VkMemoryPropertyFlags flags = gpu.memory.memoryTypes[mai.memoryTypeIndex].propertyFlags;
+    b.allocated = req.size;
+    b.coherent = (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+    b.cached = (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
     check(vkAllocateMemory(gpu.device, &mai, nullptr, &b.memory), "vkAllocateMemory");
     check(vkBindBufferMemory(gpu.device, b.buffer, b.memory, 0), "vkBindBufferMemory");
-    check(vkMapMemory(gpu.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped), "vkMapMemory");
+    if (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+        check(vkMapMemory(gpu.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped), "vkMapMemory");
     return b;
+}
+
+// The first allowed type with all of `required` and `preferred`, else the first with `required`.
+uint32_t preferring(const Gpu& gpu, uint32_t allowed, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred) {
+    uint32_t preferred_types = 0;
+    for (uint32_t i = 0; preferred && i < gpu.memory.memoryTypeCount; ++i)
+        if ((gpu.memory.memoryTypes[i].propertyFlags & (required | preferred)) == (required | preferred)) preferred_types |= 1u << i;
+    const uint32_t candidates = allowed & preferred_types;
+    return gpu.memory_type(candidates ? candidates : allowed, required);
+}
+
+}  // namespace
+
+Buffer Buffer::host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags preferred) {
+    return make_buffer(gpu, size, usage, [](const Gpu& g, uint32_t allowed, const void* arg) {
+        return preferring(g, allowed, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                          *static_cast<const VkMemoryPropertyFlags*>(arg));
+    }, &preferred);
+}
+
+Buffer Buffer::device_local(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags preferred) {
+    return make_buffer(gpu, size, usage, [](const Gpu& g, uint32_t allowed, const void* arg) {
+        return preferring(g, allowed, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, *static_cast<const VkMemoryPropertyFlags*>(arg));
+    }, &preferred);
+}
+
+Buffer Buffer::readback(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage) {
+    return make_buffer(gpu, size, usage, [](const Gpu& g, uint32_t allowed, const void*) {
+        // Cached and coherent, else cached (invalidated by hand), else what any device has: coherent.
+        constexpr VkMemoryPropertyFlags visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                                        cached = VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                                        coherent = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        for (const VkMemoryPropertyFlags want : {visible | cached | coherent, visible | cached})
+            for (uint32_t i = 0; i < g.memory.memoryTypeCount; ++i)
+                if ((allowed & (1u << i)) && (g.memory.memoryTypes[i].propertyFlags & want) == want) return i;
+        return g.memory_type(allowed, visible | coherent);
+    }, nullptr);
+}
+
+void Buffer::invalidate(const Gpu& gpu, VkDeviceSize offset, VkDeviceSize bytes) const {
+    if (coherent || !mapped || bytes == 0) return;
+    // Whole atoms (nonCoherentAtomSize), or to the end of the memory.
+    const VkDeviceSize atom = std::max<VkDeviceSize>(gpu.properties.limits.nonCoherentAtomSize, 1);
+    VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+    r.memory = memory;
+    r.offset = offset / atom * atom;
+    const VkDeviceSize end = (offset + bytes + atom - 1) / atom * atom;
+    r.size = end >= allocated ? VK_WHOLE_SIZE : end - r.offset;
+    check(vkInvalidateMappedMemoryRanges(gpu.device, 1, &r), "vkInvalidateMappedMemoryRanges");
 }
 
 void Buffer::destroy(const Gpu& gpu) {
