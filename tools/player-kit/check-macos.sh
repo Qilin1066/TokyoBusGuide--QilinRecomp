@@ -27,12 +27,12 @@ ios_kit="$contents/Resources/ios-kit"
 # The layout.
 for f in "$mnt/README.txt" "$contents/Info.plist" "$contents/MacOS/Play $TITLE" "$contents/Frameworks/libMoltenVK.dylib" \
          "$contents/Resources/AppIcon.icns" "$kit/qilin" "$kit/lib/libtokyobus_kit.a" "$kit/lib/libtokyobus_libs.a" \
-         "$kit/include/qilin/rt/cpu.hpp" "$kit/include/qilin/rt/lifted.hpp" "$kit/build-flags.txt" "$kit/game.txt" "$kit/games/tokyobus1.txt" "$kit/games/tokyobus2.txt" "$kit/files.txt" "$kit/VERSION" \
+         "$kit/include/qilin/rt/ee.hpp" "$kit/include/qilin/rt/vu.hpp" "$kit/build-flags.txt" "$kit/game.txt" "$kit/games/tokyobus1.txt" "$kit/games/tokyobus2.txt" "$kit/files.txt" "$kit/VERSION" \
          "$contents/Resources/LICENSES/$PACKAGE/LICENSE.txt" "$contents/Resources/LICENSES/SDL3/LICENSE.txt" \
          "$contents/Resources/LICENSES/FreeType/FTL.TXT" \
          "$contents/Resources/LICENSES/MoltenVK/LICENSE.txt" "$contents/Resources/LICENSES/MoltenVK/SPIRV-Cross-LICENSE.txt" \
          "$contents/Resources/LICENSES/MoltenVK/cereal-LICENSE.txt" \
-         "$ios_kit/lib/lib${game}_ios_kit.a" "$ios_kit/include/qilin/rt/cpu.hpp" "$ios_kit/include/qilin/rt/lifted.hpp" \
+         "$ios_kit/lib/lib${game}_ios_kit.a" "$ios_kit/include/qilin/rt/ee.hpp" "$ios_kit/include/qilin/rt/vu.hpp" \
          "$ios_kit/build-flags.txt" "$ios_kit/README-ios.txt" "$ios_kit/VERSION" "$ios_kit/xcode/QilinGame.xcodeproj/project.pbxproj" \
          "$ios_kit/xcode/Info.plist" "$ios_kit/xcode/Game.xcconfig" "$ios_kit/xcode/QilinGame.entitlements" \
          "$ios_kit/xcode/Assets.xcassets/AppIcon.appiconset/AppIcon.png"; do

@@ -1025,12 +1025,12 @@ struct GsVk::Impl {
             bool done = false;
             // A block's width of texels at a time: the block's address once, each texel's place in it from a table.
             auto by_blocks = [&](auto&& address, auto&& texel) {
-                const InnerTable& t = inner_table(psm);
+                const InnerTable& tab = inner_table(psm);
                 for (uint32_t y = 0; y < h; ++y) {
-                    const uint32_t yy = y & 2047, row = yy & (t.h - 1);
+                    const uint32_t yy = y & 2047, row = yy & (tab.h - 1);
                     for (uint32_t x = 0; x < w;) {
-                        const uint32_t xx = x & 2047, in = xx & (t.w - 1), span = std::min(w - x, t.w - in);
-                        const uint32_t base = address(xx, yy) - t.at[row][in];
+                        const uint32_t xx = x & 2047, in = xx & (tab.w - 1), span = std::min(w - x, tab.w - in);
+                        const uint32_t base = address(xx, yy) - tab.at[row][in];
                         for (uint32_t j = 0; j < span; ++j) {
                             const uint32_t v = texel(base + t.at[row][in + j]);
                             std::memcpy(dst + (size_t(y) * w + x + j) * 4, &v, 4);

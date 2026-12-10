@@ -29,7 +29,7 @@ trap cleanup EXIT
 
 # The layout.
 layout() {  # <kit>
-    for f in lib/lib${game}_ios_kit.a include/qilin/rt/cpu.hpp include/qilin/rt/lifted.hpp \
+    for f in lib/lib${game}_ios_kit.a include/qilin/rt/ee.hpp include/qilin/rt/vu.hpp \
              build-flags.txt README-ios.txt VERSION \
              xcode/QilinGame.xcodeproj/project.pbxproj xcode/QilinGame.xcodeproj/xcshareddata/xcschemes/QilinGame.xcscheme \
              xcode/Info.plist xcode/Game.xcconfig xcode/QilinGame.xcconfig xcode/QilinGame.entitlements xcode/app.c \

@@ -66,7 +66,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/check" && unzip -q "$zip" -d "$RUNNER_TEMP/check"
           top="$RUNNER_TEMP/check/$PACKAGE"
           for f in "Play $TITLE.exe" README.txt kit/qilin.exe kit/lib/libtokyobus_kit.a kit/lib/libtokyobus_libs.a kit/lib/icon.o \
-                   kit/include/qilin/rt/cpu.hpp kit/include/qilin/rt/lifted.hpp kit/build-flags.txt kit/game.txt kit/games/tokyobus1.txt kit/games/tokyobus2.txt \
+                   kit/include/qilin/rt/ee.hpp kit/include/qilin/rt/vu.hpp kit/build-flags.txt kit/game.txt kit/games/tokyobus1.txt kit/games/tokyobus2.txt \
                    kit/files.txt kit/VERSION kit/toolchain/bin/x86_64-w64-mingw32-clang++.exe "LICENSES/$PACKAGE/LICENSE.txt" \
                    LICENSES/llvm-mingw/LLVM-LICENSE.TXT LICENSES/SDL3/LICENSE.txt "LICENSES/Dear ImGui/LICENSE.txt" LICENSES/volk/LICENSE.md \
                    LICENSES/FreeType/FTL.TXT; do

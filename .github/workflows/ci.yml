@@ -68,6 +68,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tools/check/lsan.supp:print_suppressions=0
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             # The Vulkan layer's and the pads' tests too: required here, not skipped (Toy Commander's way).

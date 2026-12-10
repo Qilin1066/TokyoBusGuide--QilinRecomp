@@ -1,0 +1,4 @@
+# LeakSanitizer suppressions for CI's sanitizer job (.github/workflows/ci.yml).
+# The Vulkan loader and the CI runner's software driver (Mesa lavapipe) keep a few small allocations from
+# vkEnumeratePhysicalDevices for the life of the process: not ours, and not freed by vkDestroyInstance.
+leak:libvulkan.so

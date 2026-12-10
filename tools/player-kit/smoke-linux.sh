@@ -36,7 +36,7 @@ case $exe in *.exe) fail "game.txt's exe is $exe: no .exe on Linux" ;; esac
 grep -qx 'compiler=toolchain/zig/zig' "$kit/game.txt" && grep -qx 'compiler_args=c++' "$kit/game.txt" || fail "game.txt doesn't name zig as the compiler"
 grep -qx 'input=file' "$kit/game.txt" && grep -qx 'input_extensions=iso' "$kit/game.txt" || fail "game.txt's input isn't an .iso file"
 for f in "Play $title" README.txt kit/qilin kit/build-flags.txt kit/files.txt kit/VERSION kit/icon.png kit/toolchain/zig/zig \
-         kit/include/qilin/rt/cpu.hpp kit/include/qilin/rt/lifted.hpp kit/lib/libtokyobus_libs.a; do
+         kit/include/qilin/rt/ee.hpp kit/include/qilin/rt/vu.hpp kit/lib/libtokyobus_libs.a; do
     [ -f "$top/$f" ] || fail "no $f"
 done
 for f in "Play $title" kit/qilin kit/toolchain/zig/zig; do [ -x "$top/$f" ] || fail "$f isn't executable"; done

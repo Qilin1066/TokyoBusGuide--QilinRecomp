@@ -29,7 +29,7 @@ bool g_trace = [] {
     return e && *e && *e != '0';
 }();
 
-uint32_t g_gif_ctrl = 0, g_gif_mode = 0;
+uint32_t g_gif_mode = 0;
 std::mutex g_kputs_mutex;
 std::string g_kputs;
 int64_t g_count_offset = 0;
@@ -158,7 +158,6 @@ void reg_write(Cpu& c, uint32_t p, uint32_t v, unsigned size) {
     if (p >= 0x10003C00u && p < 0x10003E00u) return vif(1).write(p - 0x10003C00u, v);
     switch (p) {
         case 0x10003000:  // GIF_CTRL: RST (bit 0), PSE (bit 3)
-            g_gif_ctrl = v & 8u;
             if (v & 8u) qilin::rt::fatal("GIF_CTRL.PSE (a pause of the GIF) is not implemented");
             return;
         case 0x10003010: g_gif_mode = v & 5u; return;

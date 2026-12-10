@@ -357,13 +357,13 @@ void Iop::apply_async_writes() {
 void Iop::iop_read_async(uint32_t iop_address, std::span<uint8_t> bytes) {
     const uint8_t* p = iop_ptr(iop_address, static_cast<uint32_t>(bytes.size()));
     std::lock_guard lock(memory_lock_);
-    std::memcpy(bytes.data(), p, bytes.size());
+    if (!bytes.empty()) std::memcpy(bytes.data(), p, bytes.size());
 }
 
 void Iop::iop_write_async(uint32_t iop_address, std::span<const uint8_t> bytes) {
     uint8_t* p = iop_ptr(iop_address, static_cast<uint32_t>(bytes.size()));
     std::lock_guard lock(memory_lock_);
-    std::memcpy(p, bytes.data(), bytes.size());
+    if (!bytes.empty()) std::memcpy(p, bytes.data(), bytes.size());
 }
 
 void Iop::ee_write_later(uint32_t ee_address, std::span<const uint8_t> bytes, uint64_t delay_cycles) {
@@ -578,7 +578,7 @@ void Iop::rpc_call(uint32_t id, uint32_t fn, std::span<const uint8_t> send, std:
     Server& s = it->second;
     if (send.size() > s.server.buffer_size) rt::fatal("IOP: direct call sends more than server 0x%08x takes", id);
     uint8_t* buff = iop_ptr(s.buff, static_cast<uint32_t>(send.size()));
-    std::memcpy(buff, send.data(), send.size());
+    if (!send.empty()) std::memcpy(buff, send.data(), send.size());
     RpcCall call{*this, id, fn, std::span<const uint8_t>(buff, send.size()), std::vector<uint8_t>(recv.size()), 0, true, {}};
     s.server.handler(call);
     for (const auto& [address, bytes] : call.ee_writes)
