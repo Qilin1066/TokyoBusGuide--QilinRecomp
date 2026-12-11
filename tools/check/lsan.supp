@@ -12,3 +12,7 @@ leak:libVkLayer
 leak:libX11
 leak:libxcb
 leak:libdbus
+# SDL3 is linked statically, so its frames are named, not its library: it keeps its global state
+# (hints, properties, the error string, the event queue, the X input method) until SDL_Quit, which the
+# host tests leave to the process's end (as the Dreamcast ports' list).
+leak:SDL_
