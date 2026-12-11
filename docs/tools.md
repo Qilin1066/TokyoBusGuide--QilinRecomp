@@ -32,8 +32,10 @@ Without `--json`, the message alone. `--build` takes a launcher build name, `Tok
 ## Arguments
 
 `qilin::cli::Args` (recomp/src/command.hpp): positional words in order (`args.at(0)` is the game), options
-`--name value`, `--name=value`, or `--name` alone as a flag (`args.has("name")`, `args.option("name")`). A flag must
-come last or before another `--option`, since `--flag word` takes `word` as its value.
+`--name value` or `--name=value`, and flags `--name` (`args.has("name")`, `args.option("name")`). Each command lists
+the options it takes in `kCommands` (`"out= per-file= any"`: a trailing `=` takes a value; the rest are flags, which
+never take the next word) and the most positional words: an unknown option, one given twice, a missing value, a value
+given to a flag or a word too many stops with the command's usage and exit code 2.
 
 ## Adding a command (parts C and E)
 
@@ -42,7 +44,8 @@ come last or before another `--option`, since `--flag word` takes `word` as its 
    prints them and returns 1).
 2. Define it in your `.cpp` (added to `qilin_recomp` with `target_sources` in your fragment).
 3. In `recomp/src/main.cpp`: include your header where the comment says, and add one line to `kCommands` where the
-   comment says: `{"lift", "<game> --out <dir>", "one-line summary", qilin::cmd_lift},`.
+   comment says: `{"lift", "<game> --out <dir>", "one-line summary", qilin::cmd_lift, "out=", 1},` (its options, its most
+   positional words).
 
 To get the program: `qilin::Game g = qilin::open_game(qilin::native_path(args.at(0)));` (identify.hpp) gives
 `g.info->key` (`"tbg1"`/`"tbg2"`), `g.image` (`ps2::LoadedImage`: `base`, `memory`, `entry`, `gp`, `code` ranges,

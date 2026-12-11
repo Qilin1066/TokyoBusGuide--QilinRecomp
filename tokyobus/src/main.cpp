@@ -447,6 +447,7 @@ int run(int argc, char** argv) {
 #endif
     std::FILE* log = std::fopen((folder / "tokyobus.log").string().c_str(), "w");
     qilin::rt::set_log_file(log);
+    run_above_background();  // (before the game's threads start: they take the process's priority)
     // A restore asked for from the menu (save_history.hpp): before the memory card is read.
     if (std::string error; !apply_save_restore(folder, error))
         qilin::rt::log("saves: the restore asked for wasn't done (%s); restore-save.txt is kept", error.c_str());
@@ -677,6 +678,7 @@ int run(int argc, char** argv) {
         // GsVk doesn't destroy its image meanwhile (on_picture_dropped).
         struct Newest {
             std::mutex m;
+            std::condition_variable composed;  // a new picture (n changed): this thread presents it at once
             GsVk::Picture pic;
             uint64_t n = 0;
         } newest;
@@ -688,9 +690,12 @@ int run(int argc, char** argv) {
                 const std::vector<uint8_t> px = vk.read_picture(w, h);
                 save_shot(px.data(), w, h, key);
             }
-            const std::lock_guard lk(newest.m);
-            newest.pic = pic;
-            newest.n = n;
+            {
+                const std::lock_guard lk(newest.m);
+                newest.pic = pic;
+                newest.n = n;
+            }
+            newest.composed.notify_one();
         };
         vk.on_picture_dropped = [&newest, &shown_use] {
             const std::lock_guard use(shown_use);
@@ -880,13 +885,21 @@ int run(int argc, char** argv) {
                 if (n != presented_n && pic.image) {
                     presented_n = n;
                     presented = true;
-                    display.present_image(pic.image, pic.view, pic.width, pic.height, pic.aspect, pic.lines);
+                    // (The picture's number names its contents: shown again under the menu, SMAA's and FSR's results are
+                    // kept rather than done again.)
+                    display.present_image(pic.image, pic.view, pic.width, pic.height, pic.aspect, pic.lines, true, n);
                     if (menu.ok()) menu.frame_shown();  // (F9: a capture takes it)
                 } else if (menu.ok() && menu.is_open()) {
                     display.present_again(true);  // (the last picture is GsVk's drawn image, kept as it is)
                 }
             }
-            if (!presented) std::this_thread::sleep_for(std::chrono::milliseconds(1));  // (presenting waits for the display)
+            // (Presenting waits for the display.) Otherwise until the GS's thread composes the next picture, presented as
+            // soon as it is, not up to a sleep's granularity later (1 ms asked, often 2 on Windows); at most 2 ms, so
+            // the window and the pads are still polled while no picture comes (a pause, the menu).
+            if (!presented) {
+                std::unique_lock lk(newest.m);
+                newest.composed.wait_for(lk, std::chrono::milliseconds(2), [&] { return newest.n != presented_n && newest.pic.image; });
+            }
             if (settings.render_resolution == 0) {  // "the window's": GsVk picks the scale from its height
                 int ww = 0, wh = 0;
                 SDL_GetWindowSizeInPixels(static_cast<SDL_Window*>(display.sdl_window()), &ww, &wh);

@@ -160,6 +160,10 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   the VIF1 chains started (`dmac::starts`): tbg2 never changes DISPFB, so its frames are counted by those (one a
   frame) and `TOKYOBUS_CLOCK=frames` falls back to the host's clock with it.
 - `TOKYOBUS_WAV=<file>` (window): the mixer's output (48 kHz stereo) also written to a WAV file.
+- `QILIN_PRIORITY=normal` (Windows): the process stays at normal priority. Otherwise it raises itself to above normal
+  at the start (`fault.hpp`'s `run_above_background`, as the Dreamcast ports do), so other programs keeping every core
+  busy don't take the processor from the game's threads; the texture packs' reader and the pipeline cache's writer
+  lower themselves to the lowest level within it, which is other programs' normal.
 - `TOKYOBUS_RAM_AT_EXIT=<file>`: RDRAM written to the file when the game exits or the run ends.
 - `TOKYOBUS_VU_DUMP=<file>`: VU micro memory written to the file when no translation matches it.
 - `-DTOKYOBUS_HOST_SYMBOLS=ON` (MSVC) with `TOKYOBUS_PROFILE=1`: the guest threads and the clock thread are sampled and

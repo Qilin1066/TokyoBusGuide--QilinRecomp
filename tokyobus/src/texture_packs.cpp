@@ -10,6 +10,21 @@
 #include "qilin/host/image.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <pthread.h>
+#else
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace tokyobus {
 
@@ -58,6 +73,23 @@ void mip_chain(std::vector<uint32_t>& px, uint32_t width, uint32_t height, uint3
         from = to;
     }
 }
+
+namespace {
+
+// The reader below the threads that pace frames (as the Dreamcast ports' texture pack reader): what it does only has
+// to be done eventually. Lowest, in a program that raises itself to above normal (fault.hpp's run_above_background),
+// is other programs' normal. Best effort.
+void lower_this_thread() {
+#if defined(_WIN32)
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+#elif defined(__APPLE__)
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+#else
+    (void)setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);  // (per thread on Linux)
+#endif
+}
+
+}  // namespace
 
 TexturePacks::TexturePacks(size_t cache_bytes) : cache_bytes_(cache_bytes), thread_([this] { run(); }) {}
 
@@ -184,6 +216,7 @@ void TexturePacks::dump(const std::string& name, uint32_t width, uint32_t height
 }
 
 void TexturePacks::run() {
+    lower_this_thread();  // never ahead of a frame
     for (;;) {
         Job job;
         {

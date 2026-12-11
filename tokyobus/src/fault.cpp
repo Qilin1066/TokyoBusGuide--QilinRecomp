@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <initializer_list>
 #include <iterator>
@@ -303,6 +304,15 @@ void guest_protect(uint64_t from, uint64_t to, bool access) {
     if (mprotect(at, static_cast<size_t>(to - from), access ? PROT_READ | PROT_WRITE : PROT_NONE) != 0)
         qilin::rt::fatal("the host refused to make guest pages %08llx to %08llx %s", static_cast<unsigned long long>(from), static_cast<unsigned long long>(to),
                          access ? "readable" : "unreadable");
+#endif
+}
+
+void run_above_background() {
+#if defined(_WIN32)
+    const char* e = std::getenv("QILIN_PRIORITY");
+    if (e && std::strcmp(e, "normal") == 0) return;
+    if (!SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
+        qilin::rt::log("tokyobus: the process's priority stays normal (error %lu)", static_cast<unsigned long>(GetLastError()));
 #endif
 }
 

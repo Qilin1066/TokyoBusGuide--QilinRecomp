@@ -8,9 +8,23 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - tbg2 (1.02, on a complete disc): its sound formats read from the disc's 33 banks and its modules. The HD Head chunk's fields were 4 bytes off (the boot stopped at "HD bank: no Smpl chunk at 0x50"); SQ sequences follow MODMIDI (one-byte note-offs, no delta after a data byte with bit 7 set, the Midi chunk's offset, the NRPN loops); LIBSTM's per-stream status records, read answers and scatter reads follow the module (the game spun waiting for its reads). A bank whose HD and BD sizes disagree stops the game.
 - The GS takes A+D writes of zero to 0x0F and 0x7F (the SDK's NOP padding) instead of stopping.
+- `qilin`'s options are checked (as the Dreamcast ports' tools check theirs): an unknown option, one given twice, a
+  missing value, a value given to a flag or a word too many stops with the command's usage and exit code 2, instead of
+  being dropped without a word. A flag never takes the next word: `qilin info --any <disc>` read the disc as `--any`'s
+  value.
+- The picture shown again under the F1 menu keeps its SMAA and FSR 1 results instead of computing them again at every
+  refresh (`present_image` is given the picture's number, as the Dreamcast ports give theirs).
 
 ### Changed
 
+- **Steadier under a busy computer**: on Windows the game runs at above-normal priority (`QILIN_PRIORITY=normal` keeps
+  it normal), as the Dreamcast ports do, so other programs keeping every core busy (a build, say) no longer take the
+  processor from the game's threads; the texture packs' reader goes to the lowest level within it, which is other
+  programs' normal. tbg2's Tbg2Drive run in the window beside 16 busy processes (on 16 hardware threads): 1% low
+  24.6 to 30.9 fps presented, the worst frame 59.5 to 51.4 ms (means over 20 s windows), the run 111.4 to 106.5 s.
+- **The window shows a new picture as soon as the GS's thread composes it**, woken by it, instead of finding it after
+  a 1 ms sleep (often 2 on Windows). Tbg2Drive in the window, two runs each: 1% low 36.7-38.7 to 41.1-42.6 fps
+  presented (the lowest 20 s window 25.1-33.1 to 35.7-37.2), 59.83 to 59.90 fps.
 - tbg2 runs its street view at 24-26 game frames a second instead of 7.3 (the boarding view 21-23 instead of 8.3,
   the menus 53-58 instead of 28-57; docs/machine.md):
   - `qilin vu` computes the MAC and status flags only where a flag instruction (or the program's end, if any program

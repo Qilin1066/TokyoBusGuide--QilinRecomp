@@ -1,5 +1,6 @@
 // qilin: the build-time tools. `qilin <command> <game> ...`, where <game> is a disc image (.iso) or a folder holding
 // the disc's files. The commands are listed in kCommands below (docs/tools.md says how to add one).
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -165,18 +166,18 @@ int cmd_identify(const Args& a) {
 int cmd_help(const Args&);
 
 constexpr cli::Command kCommands[] = {
-    {"info", "<game> [--any]", "the game, serial, ELF layout, entry and gp (--any: accept an unsupported build)", cmd_info},
-    {"files", "<game>", "the disc's files: LBA, size, path", cmd_files},
-    {"irx", "<game>", "the IOP modules (IRX names and versions, IOPRP image contents)", cmd_irx},
-    {"extract", "<game> <path> [--out <file>]", "copy one file off the disc", cmd_extract},
-    {"identify", "<game> [--json] [--build <name>]", "which game and build the disc is, and whether the dump is whole (exit 0/3/2)", cmd_identify},
+    {"info", "<game> [--any]", "the game, serial, ELF layout, entry and gp (--any: accept an unsupported build)", cmd_info, "any", 1},
+    {"files", "<game>", "the disc's files: LBA, size, path", cmd_files, "", 1},
+    {"irx", "<game>", "the IOP modules (IRX names and versions, IOPRP image contents)", cmd_irx, "", 1},
+    {"extract", "<game> <path> [--out <file>]", "copy one file off the disc", cmd_extract, "out=", 2},
+    {"identify", "<game> [--json] [--build <name>]", "which game and build the disc is, and whether the dump is whole (exit 0/3/2)", cmd_identify, "json build=", SIZE_MAX},
     // Parts C (insns, cfg, lift) and E (vu): one line each here.
-    {"insns", "<game>", "the EE code's instruction profile: count per mnemonic, words that don't decode", ee::cmd_insns},
-    {"cfg", "<game> [--functions] [--disasm]", "the EE control flow: functions, switches, every word accounted for", ee::cmd_cfg},
-    {"lift", "<game> --out <dir> [--per-file N]", "lift the EE program to C++ (ee_*.cpp, ee_functions.cpp)", ee::cmd_lift},
-    {"disasm", "<game> | <words.bin> --base <hex>", "R5900 disassembly (objdump's mips:5900 text): the code areas, or raw words", ee::cmd_disasm},
-    {"vu", "<game> [--out <dir>] [--disasm] [--scan-disc] [--all-entries]", "the VU microprograms: find, list, translate (docs/vu.md)", cmd_vu},
-    {"help", "", "this list", cmd_help},
+    {"insns", "<game>", "the EE code's instruction profile: count per mnemonic, words that don't decode", ee::cmd_insns, "any", 1},
+    {"cfg", "<game> [--functions] [--disasm]", "the EE control flow: functions, switches, every word accounted for", ee::cmd_cfg, "any functions disasm dump=", 1},
+    {"lift", "<game> --out <dir> [--per-file N]", "lift the EE program to C++ (ee_*.cpp, ee_functions.cpp)", ee::cmd_lift, "out= per-file= any", 1},
+    {"disasm", "<game> | <words.bin> --base <hex>", "R5900 disassembly (objdump's mips:5900 text): the code areas, or raw words", ee::cmd_disasm, "base= any", 1},
+    {"vu", "<game> [--out <dir>] [--disasm] [--scan-disc] [--all-entries]", "the VU microprograms: find, list, translate (docs/vu.md)", cmd_vu, "out= disasm scan-disc all-entries verbose", 1},
+    {"help", "", "this list", cmd_help, "", 0},
 };
 
 int cmd_help(const Args&) {
@@ -200,8 +201,17 @@ int main(int argc, char** argv) {
             std::println("qilin {}", QILIN_VERSION);
             return 0;
         }
-        for (const cli::Command& c : kCommands)
-            if (c.name == name) return c.run(Args::parse(line.count() - 2, line.values() + 2));
+        for (const cli::Command& c : kCommands) {
+            if (c.name != name) continue;
+            Args args;
+            try {
+                args = Args::parse(line.count() - 2, line.values() + 2, c.options, c.positional);
+            } catch (const cli::UsageError& e) {
+                std::println(stderr, "qilin {}: {} (usage: qilin {} {})", name, e.what(), name, c.usage);
+                return 2;
+            }
+            return c.run(args);
+        }
         std::println(stderr, "qilin: unknown command \"{}\" (qilin help lists them)", name);
         return 2;
     } catch (const std::exception& e) {

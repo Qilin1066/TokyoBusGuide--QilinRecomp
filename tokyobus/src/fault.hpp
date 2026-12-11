@@ -37,6 +37,12 @@ struct FaultContext {
 
 // At the program's start: an uncaught exception reported (before the game's code is known).
 void report_uncaught();
+// Windows: the process at above-normal priority (QILIN_PRIORITY=normal leaves it normal), as the Dreamcast ports run
+// (their dreamcast/src/program.cpp), so that a busy machine's other programs (a build, say) don't take the processor
+// from the game's threads (the guest's, the clock's, VIF1's, the GS's, the sound's) for long stretches. Threads that
+// lower themselves (the pipeline cache's writer, the texture packs' reader) stay below the game's. Nothing elsewhere:
+// raising a priority there needs privileges.
+void run_above_background();
 // Once guest memory and the lifted functions are known: the fault handlers installed. TOKYOBUS_DUMP=<address>[,...]
 // (hex; a development aid) prints 96 bytes of guest memory at each address with a report.
 void report_faults(const FaultContext& context);

@@ -504,10 +504,29 @@ void test_identify() {
 }
 
 void test_args() {
-    const char* words[] = {"game.iso", "--out", "dir", "--all", "--x=1", "two"};
-    const cli::Args a = cli::Args::parse(6, const_cast<char**>(words));
+    const auto parse = [](std::vector<const char*> words, std::string_view known = "out= all x=", size_t positional = 2) {
+        return cli::Args::parse(static_cast<int>(words.size()), const_cast<char**>(words.data()), known, positional);
+    };
+    const cli::Args a = parse({"game.iso", "--out", "dir", "--all", "--x=1", "two"});
     CHECK(a.positional.size() == 2 && a.at(1) == "two" && a.at(2).empty());
     CHECK(a.option("out") == "dir" && a.has("all") && a.option("all") == "" && a.option("x") == "1" && !a.has("y"));
+    // A flag never takes the next word: it stays positional.
+    const cli::Args b = parse({"--all", "game.iso"});
+    CHECK(b.has("all") && b.option("all") == "" && b.at(0) == "game.iso");
+    // What a command doesn't take is an error, never dropped without a word.
+    const auto refused = [&](std::vector<const char*> words, std::string_view why) {
+        try {
+            (void)parse(std::move(words));
+        } catch (const cli::UsageError& e) {
+            return std::string_view(e.what()) == why;
+        }
+        return false;
+    };
+    CHECK(refused({"game.iso", "--y"}, "unknown option --y"));
+    CHECK(refused({"game.iso", "--out", "a", "--out=b"}, "--out is given twice"));
+    CHECK(refused({"game.iso", "--out"}, "--out needs a value"));
+    CHECK(refused({"game.iso", "--all=1"}, "--all takes no value"));
+    CHECK(refused({"game.iso", "two", "three"}, "unexpected argument \"three\""));
 }
 
 }  // namespace
