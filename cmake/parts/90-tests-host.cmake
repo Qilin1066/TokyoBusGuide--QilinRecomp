@@ -5,64 +5,19 @@
 
 set(qilin_src ${CMAKE_SOURCE_DIR})
 
-# ---- The host layer's tests ----
-if(TARGET qilin_host)
-    # The Vulkan layer's own test: a device, an offscreen frame, read back. Skips (exit 77) where there's no Vulkan 1.3
-    # device; CI's Linux jobs have Mesa's and set QILIN_REQUIRE_GRAPHICS, which makes a skip a failure.
-    add_executable(qilin_vktest ${qilin_src}/host/tests/vktest.cpp)
-    target_link_libraries(qilin_vktest PRIVATE qilin_host qilin_warnings)
-    add_test(NAME qilin_vktest COMMAND qilin_vktest)
-    set_tests_properties(qilin_vktest PROPERTIES SKIP_RETURN_CODE 77)
-    # A controller reaches the game (SDL's virtual gamepad). Needs a window: skips where there's no display (CI's Linux
-    # jobs run it under Xvfb, required).
-    add_executable(qilin_padtest ${qilin_src}/host/tests/padtest.cpp)
-    target_link_libraries(qilin_padtest PRIVATE qilin_host SDL3::SDL3-static qilin_warnings)
-    add_test(NAME qilin_padtest COMMAND qilin_padtest)
-    set_tests_properties(qilin_padtest PROPERTIES SKIP_RETURN_CODE 77)
-    # The sound output with no sound system, then one, and a device that stops taking sound: none of it stops the
-    # program (SDL's "dummy" driver stands for the card).
-    add_executable(qilin_audio_out_test ${qilin_src}/host/tests/audio_out_test.cpp)
-    target_link_libraries(qilin_audio_out_test PRIVATE qilin_host SDL3::SDL3-static qilin_warnings)
-    add_test(NAME qilin_audio_out_test COMMAND qilin_audio_out_test)
-    set_tests_properties(qilin_audio_out_test PROPERTIES TIMEOUT 60)
-    # The data folder from TOKYOBUS_SAVE_DIR named in Japanese and with accents: created where it says, a file written
-    # and read back there.
-    add_executable(qilin_paths_test ${qilin_src}/host/tests/paths_test.cpp)
-    target_link_libraries(qilin_paths_test PRIVATE qilin_host qilin_warnings)
-    add_test(NAME qilin_paths_test COMMAND qilin_paths_test)
-    if(WIN32)
-        # The data folder without TOKYOBUS_SAVE_DIR or QILIN_SAVE_DIR, from each layout of a download or a build.
-        add_test(NAME qilin_portable_paths_test COMMAND ${CMAKE_COMMAND}
-                 "-DPROGRAM=$<TARGET_FILE:qilin_paths_test>" -DGAME=tokyobus1 -DEXE=tokyobus_tbg1 -DBESIDE=OFF
-                 "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/portable-paths-check/$<CONFIG>"
-                 -P "${qilin_src}/host/tests/portable_paths_test.cmake")
-    endif()
-    # One copy of the game to a data folder (paths.hpp's lock).
-    add_executable(qilin_folder_lock_test ${qilin_src}/host/tests/folder_lock_test.cpp)
-    target_link_libraries(qilin_folder_lock_test PRIVATE qilin_host qilin_warnings)
-    add_test(NAME qilin_folder_lock_test COMMAND qilin_folder_lock_test)
-    # Checked cache files (the pipeline cache's).
-    add_executable(qilin_cache_file_test ${qilin_src}/host/tests/cache_file_test.cpp)
-    target_link_libraries(qilin_cache_file_test PRIVATE qilin_host qilin_warnings)
-    add_test(NAME qilin_cache_file_test COMMAND qilin_cache_file_test)
+# ---- The host layer's tests (host/host.cmake: the same as every port sharing host/ builds) ----
+# With the window, Vulkan and sound: qilin_vktest and qilin_pipeline_cache_test (skip, 77, with no Vulkan 1.3 device; CI's
+# Linux jobs have Mesa's and set QILIN_REQUIRE_GRAPHICS, which makes a skip a failure), qilin_padtest, the data folder
+# (TOKYOBUS_SAVE_DIR and QILIN_SAVE_DIR named in Japanese and with accents; on Windows, without them, from each layout of
+# a download or a build, as tokyobus1 in tokyobus_tbg1), the folder's lock, cache files, the sound output and queue;
+# without: the picture's layout, the frame times, the sticks' dead zone, a capture's files, the file store.
+if(TARGET qilin_host_tokyobus)
+    qilin_host_tests(tokyobus KIT_GAME tokyobus1 EXE tokyobus_tbg1)
 endif()
-# No window, no GPU: the picture's layout, the frame times, the sticks' dead zone, a capture's files.
-add_executable(qilin_layout_test ${qilin_src}/host/tests/layout_test.cpp)
-target_include_directories(qilin_layout_test PRIVATE ${qilin_src}/host/include)
-target_link_libraries(qilin_layout_test PRIVATE qilin_warnings)
-add_test(NAME qilin_layout_test COMMAND qilin_layout_test)
-add_executable(qilin_frame_times_test ${qilin_src}/host/tests/frame_times_test.cpp)
-target_include_directories(qilin_frame_times_test PRIVATE ${qilin_src}/host/include)
-target_link_libraries(qilin_frame_times_test PRIVATE qilin_warnings)
-add_test(NAME qilin_frame_times_test COMMAND qilin_frame_times_test)
-add_executable(qilin_analog_test ${qilin_src}/host/tests/analog_test.cpp)
-target_include_directories(qilin_analog_test PRIVATE ${qilin_src}/host/include)
-target_link_libraries(qilin_analog_test PRIVATE qilin_warnings)
-add_test(NAME qilin_analog_test COMMAND qilin_analog_test)
-add_executable(qilin_capture_test ${qilin_src}/host/tests/capture_test.cpp ${qilin_src}/host/src/capture.cpp)
-target_include_directories(qilin_capture_test PRIVATE ${qilin_src}/host/include)
-target_link_libraries(qilin_capture_test PRIVATE qilin_warnings qilin_paths)
-add_test(NAME qilin_capture_test COMMAND qilin_capture_test)
+
+# ---- The shared files' check (tools/shared/shared.cmake, docs/shared-code.md): host/ and the tool as Toy Commander's
+# master copy recorded them (tools/shared/host.sha256), the only group this repository carries ----
+include(${qilin_src}/tools/shared/shared.cmake)
 
 # ---- The settings, the pause, the texture packs (tokyobus/src: part A's) ----
 add_executable(tokyobus_settings_test ${qilin_src}/tokyobus/tests/settings_test.cpp ${qilin_src}/tokyobus/src/settings.cpp

@@ -31,7 +31,7 @@ void die(const char* format, ...) {
     std::vsnprintf(text, sizeof text, format, args);
     va_end(args);
     if (const auto handler = g_fatal.load(std::memory_order_acquire)) handler(text);  // (doesn't return)
-    std::fprintf(stderr, "tokyobus: %s\n", text);
+    std::fprintf(stderr, QILIN_APP ": %s\n", text);
     std::fflush(nullptr);
 #if defined(QILIN_IOS)
     ios::show_fatal(text);
@@ -71,6 +71,7 @@ void check(VkResult r, const char* what) {
     if (r == VK_SUCCESS) return;
     // What a player can do about the commonest: a driver that stopped is the driver's (or the
     // GPU's) failure, not something a restart of this program alone prevents next time.
+    // (From Mario Kart: Double Dash!!'s host.)
     const char* hint = r == VK_ERROR_DEVICE_LOST
                            ? ": the graphics driver stopped or reset the GPU (a driver crash or timeout, the GPU removed, or "
                              "the PC woken from sleep with a driver that loses its devices). Start the game again; if it "
@@ -127,34 +128,34 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
 
     Gpu g;
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    app.pApplicationName = "Tokyo Bus Guide (TokyoBusGuide--QilinRecomp)";
+    app.pApplicationName = QILIN_APP_TITLE " (Qilin recompilation)";
     app.apiVersion = VK_API_VERSION_1_3;
     std::vector<const char*> ext(instance_extensions.begin(), instance_extensions.end());
-    VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-    // What the instance offers: a missing extension is named, on every
-    // platform, not a bare VK_ERROR_EXTENSION_NOT_PRESENT (Toy Commander's).
+    // What the instance offers: a missing extension is named, not a bare
+    // VK_ERROR_EXTENSION_NOT_PRESENT.
     std::vector<VkExtensionProperties> offered;
     {
-        uint32_t count = 0;
-        check(vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr), "vkEnumerateInstanceExtensionProperties");
-        offered.resize(count);
-        if (const VkResult r = vkEnumerateInstanceExtensionProperties(nullptr, &count, offered.data()); r != VK_INCOMPLETE)
+        uint32_t n = 0;
+        check(vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr), "vkEnumerateInstanceExtensionProperties");
+        offered.resize(n);
+        if (const VkResult r = vkEnumerateInstanceExtensionProperties(nullptr, &n, offered.data()); r != VK_INCOMPLETE)
             check(r, "vkEnumerateInstanceExtensionProperties");
-        offered.resize(std::min<size_t>(count, offered.size()));
+        offered.resize(std::min<size_t>(n, offered.size()));
     }
-    const auto offers = [&](const char* wanted) {
-        for (const VkExtensionProperties& e : offered)
-            if (std::strcmp(e.extensionName, wanted) == 0) return true;
+    const auto offers = [&](const char* name) {
+        for (const auto& e : offered)
+            if (std::strcmp(e.extensionName, name) == 0) return true;
         return false;
     };
-    for (const char* wanted : ext)
-        if (!offers(wanted)) die("Vulkan: the instance has no %s, which the window needs", wanted);
+    for (const char* name : ext)
+        if (!offers(name)) die("Vulkan: the instance has no %s, which the window needs", name);
+    VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
 #if defined(__APPLE__)
     // MoltenVK is a portability implementation: through the Vulkan loader
     // it's only listed if asked for. MoltenVK on its own (the macOS
-    // download's app, which carries its dylib and no loader; linked in on
-    // iPadOS) may not offer the loader's extension: asked for only if offered
-    // (as Toy Commander's, Punch-Out's and Mario Kart Double Dash's).
+    // download's app, which carries its dylib and no loader; iOS, where
+    // it's linked in) may not offer the loader's extension: asked for only
+    // if offered.
     if (offers(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
         ext.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
         ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
@@ -257,6 +258,8 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     f2.features.wideLines = have.wideLines;
     f2.features.largePoints = have.largePoints;
     f2.features.samplerAnisotropy = have.samplerAnisotropy;
+    f2.features.fragmentStoresAndAtomics = have.fragmentStoresAndAtomics;
+    g.fragment_atomics = have.fragmentStoresAndAtomics;
     f2.features.depthBounds = have.depthBounds;
     g.depth_bounds = have.depthBounds;
     f2.features.fillModeNonSolid = have.fillModeNonSolid;
@@ -266,6 +269,13 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     f2.features.dualSrcBlend = have.dualSrcBlend;
     g.dual_source_blend = have.dualSrcBlend && g.properties.limits.maxFragmentDualSrcAttachments >= 1;
     if (have.samplerAnisotropy) g.max_anisotropy = g.properties.limits.maxSamplerAnisotropy;
+    {
+        const VkPhysicalDeviceLimits& limits = g.properties.limits;
+        const VkSampleCountFlags counts =
+            limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts & limits.framebufferStencilSampleCounts;
+        g.sample_counts = (counts & (VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT | VK_SAMPLE_COUNT_8_BIT)) | VK_SAMPLE_COUNT_1_BIT;
+        g.max_samples = g.samples_up_to(8);
+    }
     g.logic_op = have.logicOp;
     g.wide_lines = have.wideLines;
     g.large_points = have.largePoints;
@@ -273,6 +283,10 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     if (g.large_points) g.max_point_size = g.properties.limits.pointSizeRange[1];
     std::vector<const char*> dext;
     if (want_swapchain) dext.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    if (g.fragment_atomics && has_extension(g.physical, VK_EXT_POST_DEPTH_COVERAGE_EXTENSION_NAME)) {
+        g.post_depth_coverage = true;
+        dext.push_back(VK_EXT_POST_DEPTH_COVERAGE_EXTENSION_NAME);
+    }
     // Optional: waiting for a frame to reach the screen (see Gpu::present_wait).
     // QILIN_NO_PRESENT_WAIT=1 leaves it off (a driver that misbehaves with it).
     // Optional: blend state set per draw (see Gpu::dynamic_blend).
@@ -357,7 +371,7 @@ uint32_t Gpu::memory_type(uint32_t bits, VkMemoryPropertyFlags want) const {
 
 namespace {
 
-// A buffer of `size` with its memory of type `type`, bound and (if host visible) mapped whole.
+// A buffer of `size` with its memory of the type `pick` chooses, bound and (if host visible) mapped whole.
 Buffer make_buffer(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage,
                    uint32_t (*pick)(const Gpu&, uint32_t allowed, const void* arg), const void* arg) {
     Buffer b;
@@ -442,19 +456,23 @@ bool is_depth(VkFormat f) {
            f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D32_SFLOAT_S8_UINT;
 }
 
-Image Image::create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, uint32_t levels) {
+Image Image::create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, uint32_t levels,
+                     uint32_t samples) {
+    if (samples != 1 && (levels != 1 || !gpu.takes_samples(samples)))
+        die("a multisampled image of %u samples and %u levels (the device takes counts %#x)", samples, levels, gpu.sample_counts);
     Image im;
     im.format = format;
     im.width = width;
     im.height = height;
     im.levels = levels;
+    im.samples = samples;
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
     ici.format = format;
     ici.extent = {width, height, 1};
     ici.mipLevels = levels;
     ici.arrayLayers = 1;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.samples = static_cast<VkSampleCountFlagBits>(samples);
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
     ici.usage = usage;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -470,7 +488,10 @@ Image Image::create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat fo
     vci.image = im.image;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vci.format = format;
-    vci.subresourceRange = {is_depth(format) ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT) : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT), 0, levels, 0, 1};
+    const bool stencil = format == VK_FORMAT_D24_UNORM_S8_UINT || format == VK_FORMAT_D32_SFLOAT_S8_UINT;
+    vci.subresourceRange = {is_depth(format) ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT | (stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0))
+                                             : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT),
+                            0, levels, 0, 1};
     check(vkCreateImageView(gpu.device, &vci, nullptr, &im.view), "vkCreateImageView");
     return im;
 }

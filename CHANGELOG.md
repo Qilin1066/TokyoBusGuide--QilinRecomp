@@ -35,6 +35,20 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The VU float core's add, sub, mul and pack (`vu_float.hpp`) are forced inline in the translated VU programs (not in the lifted EE code: MSVC failed on the EE tests' program with that), and the VU's upper ops compute only the components their mask writes: tbg2's street view 13% faster (still about 7 game frames a second; docs/machine.md).
 - `TOKYOBUS_FPS` also logs the VIF1 chains started (tbg2's frames: it never changes DISPFB).
 - `tools/check/run_smoke.ps1`: modes `Tbg2Title` and `Tbg2Drive`.
+- `host/` is now one copy shared with the Dreamcast ports (Toy Commander, 18 Wheeler, Metropolis Street Racer), merged
+  with theirs: Toy Commander's checkout is its master and `tools/shared/sync.py` copies it here (`docs/shared-code.md`;
+  the test `shared_files_check` fails on a copy changed here). It is built by `host/host.cmake`
+  (`qilin_host_library(tokyobus "Tokyo Bus Guide")`: the library is `qilin_host_tokyobus`, its host tests come from
+  there too). SMAA's and FSR 1's files are fetched into the build's `third_party/` instead of `_deps/qilin_post`
+  (`host/shaders/post/third_party.txt` and `host/src/post_shaders.inc` are gone: the passes' SPIR-V is
+  `host/src/smaa/smaa_spirv.inc` and `host/src/fsr/fsr_spirv.inc`, from `tools/smaa_spirv.sh` and `tools/fsr_spirv.sh`);
+  the player kit takes their licences from there. From the merge: with vsync and low latency the swapchain keeps the
+  fewest images, waits for a picture are bounded by the refresh's budget and a dropped picture is reported; a pad's
+  rumble is held 300 ms at a time; the sound output says when its device isn't there or its stream failed, and tries
+  again every second; the data folder is `TOKYOBUS_SAVE_DIR`, then `QILIN_SAVE_DIR`, then on Windows a kit's
+  `data_folder`, then `qilin/tokyobus1` or `qilin/tokyobus2` as before. The input log's switch is `QILIN_INPUT_LOG`
+  (was `TOKYOBUS_INPUT_LOG`). Steering wheels are left to the game's own wheel code, not opened as pads; the F1 menu
+  over a paused game shows the game's last picture again (it would have been black).
 
 ### Added
 

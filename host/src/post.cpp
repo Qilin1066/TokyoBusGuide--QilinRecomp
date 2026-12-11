@@ -1,20 +1,31 @@
 // SMAA and FSR 1 before the picture is shown (post.hpp).
 //
-// One present is in flight at a time and prepare() runs between two, so the
-// descriptor sets are rewritten and the images remade in place.
+// prepare() runs with none of the display's submissions that use these
+// images in flight, so the descriptor sets are rewritten and the images remade
+// in place. The SPIR-V is compiled once from the upstream sources
+// (tools/smaa_spirv.sh, tools/fsr_spirv.sh); SMAA's two lookup tables come
+// from its headers, fetched when the build is configured (host/host.cmake,
+// host/THIRD_PARTY.md). (From Grabbed by the Ghoulies--QilinRecomp's present
+// pass, by way of Metropolis Street Racer's, 18 Wheeler's, Toy Commander's and
+// Tokyo Bus Guide's.)
 #include "post.hpp"
 
 #include <cstring>
 #include <span>
 #include <vector>
 
-#include "fsr_constants.hpp"
-#include "post_shaders.inc"
+#include "fsr/fsr_constants.hpp"
 
 namespace qilin::host {
 
 namespace {
-// SMAA's area and search tables (iryoku/smaa, MIT), fetched when the build is configured.
+namespace fsr_spirv {
+#include "fsr/fsr_spirv.inc"
+}  // namespace fsr_spirv
+namespace smaa_spirv {
+#include "smaa/smaa_spirv.inc"
+}  // namespace smaa_spirv
+// SMAA's area and search tables (iryoku/smaa, MIT).
 namespace tables {
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -23,8 +34,8 @@ namespace tables {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-variable"
 #endif
-#include "smaa/AreaTex.h"
-#include "smaa/SearchTex.h"
+#include "AreaTex.h"
+#include "SearchTex.h"
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #elif defined(__GNUC__)
@@ -33,7 +44,9 @@ namespace tables {
 }  // namespace tables
 
 constexpr VkFormat kFormat = VK_FORMAT_R8G8B8A8_UNORM;
-constexpr uint32_t kAreaW = 160, kAreaH = 560, kSearchW = 64, kSearchH = 16;
+// The tables as they are: the area table two channels a texel, the search table one.
+constexpr uint32_t kAreaW = AREATEX_WIDTH, kAreaH = AREATEX_HEIGHT, kSearchW = SEARCHTEX_WIDTH, kSearchH = SEARCHTEX_HEIGHT;
+static_assert(sizeof tables::areaTexBytes == size_t{kAreaW} * kAreaH * 2 && sizeof tables::searchTexBytes == size_t{kSearchW} * kSearchH);
 
 VkShaderModule module(const Gpu& gpu, std::span<const uint32_t> code) {
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -89,20 +102,19 @@ void Post::destroy() {
 // The pool and the samplers, for both.
 void Post::make_shared() {
     const Gpu& gpu = *gpu_;
-    if (!pool_) {
-        const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * 3 + 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}};
-        VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dpi.maxSets = 5;
-        dpi.poolSizeCount = 2;
-        dpi.pPoolSizes = sizes;
-        check(vkCreateDescriptorPool(gpu.device, &dpi, nullptr, &pool_), "vkCreateDescriptorPool");
-        VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-        sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
-        sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        check(vkCreateSampler(gpu.device, &sci, nullptr, &linear_), "vkCreateSampler");
-        sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
-        check(vkCreateSampler(gpu.device, &sci, nullptr, &nearest_), "vkCreateSampler");
-    }
+    if (pool_) return;
+    const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * 3 + 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}};
+    VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dpi.maxSets = 5;
+    dpi.poolSizeCount = 2;
+    dpi.pPoolSizes = sizes;
+    check(vkCreateDescriptorPool(gpu.device, &dpi, nullptr, &pool_), "vkCreateDescriptorPool");
+    VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
+    sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    check(vkCreateSampler(gpu.device, &sci, nullptr, &linear_), "vkCreateSampler");
+    sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
+    check(vkCreateSampler(gpu.device, &sci, nullptr, &nearest_), "vkCreateSampler");
 }
 
 // SMAA's layout, pipelines, sets and tables.
@@ -127,7 +139,9 @@ void Post::make_smaa() {
     pl.pushConstantRangeCount = 1;
     pl.pPushConstantRanges = &push;
     check(vkCreatePipelineLayout(gpu.device, &pl, nullptr, &smaa_layout_), "vkCreatePipelineLayout");
-    const std::span<const uint32_t> code[3][2] = {{kSmaa1Vert, kSmaa1Frag}, {kSmaa2Vert, kSmaa2Frag}, {kSmaa3Vert, kSmaa3Frag}};
+    const std::span<const uint32_t> code[3][2] = {{smaa_spirv::kSmaa1_vert, smaa_spirv::kSmaa1_frag},
+                                                  {smaa_spirv::kSmaa2_vert, smaa_spirv::kSmaa2_frag},
+                                                  {smaa_spirv::kSmaa3_vert, smaa_spirv::kSmaa3_frag}};
     for (uint32_t pass = 0; pass < 3; ++pass) {
         VkPipelineShaderStageCreateInfo stages[2]{{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
                                                   {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
@@ -142,6 +156,7 @@ void Post::make_smaa() {
         VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
         vp.viewportCount = vp.scissorCount = 1;
         VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        rs.polygonMode = VK_POLYGON_MODE_FILL;
         rs.cullMode = VK_CULL_MODE_NONE;
         rs.lineWidth = 1.0f;
         VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
@@ -178,10 +193,10 @@ void Post::make_smaa() {
     ai.descriptorSetCount = 3;
     ai.pSetLayouts = layouts;
     check(vkAllocateDescriptorSets(gpu.device, &ai, smaa_sets_), "vkAllocateDescriptorSets");
-    // The tables: the area texture (two channels) and the search texture (one), uploaded by the first record().
+    // The tables in formats of their own channels (R8G8, R8: every device samples them smoothly), uploaded by the
+    // first record() that runs SMAA, in its command buffer (no wait for the queue here).
     area_ = Image::create(gpu, kAreaW, kAreaH, VK_FORMAT_R8G8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
     search_ = Image::create(gpu, kSearchW, kSearchH, VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-    static_assert(sizeof tables::areaTexBytes == size_t{kAreaW} * kAreaH * 2 && sizeof tables::searchTexBytes == size_t{kSearchW} * kSearchH);
     tables_ = Buffer::host_visible(gpu, sizeof tables::areaTexBytes + sizeof tables::searchTexBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     std::memcpy(tables_.mapped, tables::areaTexBytes, sizeof tables::areaTexBytes);
     std::memcpy(static_cast<uint8_t*>(tables_.mapped) + sizeof tables::areaTexBytes, tables::searchTexBytes, sizeof tables::searchTexBytes);
@@ -208,7 +223,7 @@ void Post::make_fsr() {
     pl.pushConstantRangeCount = 1;
     pl.pPushConstantRanges = &push;
     check(vkCreatePipelineLayout(gpu.device, &pl, nullptr, &fsr_layout_), "vkCreatePipelineLayout");
-    const std::span<const uint32_t> code[2] = {kFsrEasu, kFsrRcas};
+    const std::span<const uint32_t> code[2] = {fsr_spirv::kFsr_easu, fsr_spirv::kFsr_rcas};
     for (int i = 0; i < 2; ++i) {
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -227,50 +242,72 @@ void Post::make_fsr() {
     check(vkAllocateDescriptorSets(gpu.device, &ai, fsr_sets_), "vkAllocateDescriptorSets");
 }
 
-Post::Result Post::prepare(VkImageView source, uint32_t w, uint32_t h, bool smaa, bool fsr, uint32_t out_w, uint32_t out_h, float sharpness) {
+Post::Result Post::prepare(VkImageView source, uint64_t revision, uint32_t w, uint32_t h, bool smaa, bool fsr, uint32_t out_w,
+                           uint32_t out_h, float sharpness) {
     const Gpu& gpu = *gpu_;
     fsr = fsr && compute_ && out_w && out_h;
-    smaa_ = smaa, fsr_ = fsr, w_ = w, h_ = h, sharpness_ = sharpness;
-    Result r{source, w, h};
+    // Another picture (or one that names no revision): every result is stale.
+    if (revision == 0 || source != source_ || revision != revision_ || w != w_ || h != h_) {
+        source_ = source, revision_ = revision, w_ = w, h_ = h;
+        smaa_done_ = fsr_done_ = false;
+    }
+    run_smaa_ = run_easu_ = run_rcas_ = false;
+    sharpness_ = sharpness;
+    Result r{source, w, h, false, true, false, false, false};
     if (!smaa && !fsr) return r;
     make_shared();
     constexpr VkImageLayout read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     constexpr VkDescriptorType sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     if (smaa) {
-        make_smaa();
-        if (smaa_images_[0].width != w || smaa_images_[0].height != h)
-            for (Image& im : smaa_images_) {
-                im.destroy(gpu);
-                im = Image::create(gpu, w, h, kFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-            }
-        // What each pass reads: the colour; the edges, the area and search tables; the colour and the weights.
-        const VkImageView inputs[3][3] = {{source, area_.view, search_.view},
-                                          {smaa_images_[0].view, area_.view, search_.view},
-                                          {source, smaa_images_[1].view, search_.view}};
-        for (uint32_t pass = 0; pass < 3; ++pass)
-            for (uint32_t i = 0; i < 3; ++i) write_image(gpu, smaa_sets_[pass], i, sampled, i == 2 ? nearest_ : linear_, inputs[pass][i], read);
+        if (!smaa_done_) {
+            make_smaa();
+            if (smaa_images_[0].width != w || smaa_images_[0].height != h)
+                for (Image& im : smaa_images_) {
+                    im.destroy(gpu);
+                    im = Image::create(gpu, w, h, kFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+                }
+            // What each pass reads: the colour; the edges, the area and search tables; the colour and the weights.
+            const VkImageView inputs[3][3] = {{source, area_.view, search_.view},
+                                              {smaa_images_[0].view, area_.view, search_.view},
+                                              {source, smaa_images_[1].view, search_.view}};
+            for (uint32_t pass = 0; pass < 3; ++pass)
+                for (uint32_t i = 0; i < 3; ++i)
+                    write_image(gpu, smaa_sets_[pass], i, sampled, i == 2 ? nearest_ : linear_, inputs[pass][i], read);
+            run_smaa_ = smaa_done_ = true;
+        }
         r.view = smaa_images_[2].view;
     }
     if (fsr) {
         make_fsr();
-        if (fsr_images_[0].width != out_w || fsr_images_[0].height != out_h)
-            for (Image& im : fsr_images_) {
-                im.destroy(gpu);
-                im = Image::create(gpu, out_w, out_h, kFormat, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        run_easu_ = run_smaa_ || !fsr_done_ || fsr_after_smaa_ != smaa || fsr_images_[0].width != out_w || fsr_images_[0].height != out_h;
+        run_rcas_ = run_easu_ || rcas_sharpness_ != sharpness;
+        if (run_easu_) {
+            if (fsr_images_[0].width != out_w || fsr_images_[0].height != out_h)
+                for (Image& im : fsr_images_) {
+                    im.destroy(gpu);
+                    im = Image::create(gpu, out_w, out_h, kFormat, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+                }
+            const VkImageView in[2] = {r.view, fsr_images_[0].view};
+            for (uint32_t pass = 0; pass < 2; ++pass) {
+                write_image(gpu, fsr_sets_[pass], 0, sampled, linear_, in[pass], read);
+                write_image(gpu, fsr_sets_[pass], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_NULL_HANDLE, fsr_images_[pass].view,
+                            VK_IMAGE_LAYOUT_GENERAL);
             }
-        const VkImageView in[2] = {r.view, fsr_images_[0].view};
-        for (uint32_t pass = 0; pass < 2; ++pass) {
-            write_image(gpu, fsr_sets_[pass], 0, sampled, linear_, in[pass], read);
-            write_image(gpu, fsr_sets_[pass], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_NULL_HANDLE, fsr_images_[pass].view, VK_IMAGE_LAYOUT_GENERAL);
+            fsr_done_ = true;
+            fsr_after_smaa_ = smaa;
         }
-        r = {fsr_images_[1].view, out_w, out_h};
+        rcas_sharpness_ = sharpness;
+        r.view = fsr_images_[1].view, r.width = out_w, r.height = out_h, r.fsr = true;
     }
+    // The source is read by SMAA when it runs, by EASU when it runs on the source itself, else not at all.
+    r.reads_source = run_smaa_ || (!smaa && run_easu_);
+    r.smaa_pass = run_smaa_, r.easu_pass = run_easu_, r.rcas_pass = run_rcas_;
     return r;
 }
 
 void Post::record(VkCommandBuffer cmd) {
     constexpr VkImageLayout read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    if (smaa_) {
+    if (run_smaa_) {
         if (!tables_uploaded_) {
             const struct {
                 Image* image;
@@ -314,8 +351,8 @@ void Post::record(VkCommandBuffer cmd) {
             transition(cmd, out.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, read);
         }
     }
-    if (fsr_) {
-        for (uint32_t pass = 0; pass < 2; ++pass) {
+    if (run_rcas_) {
+        for (uint32_t pass = run_easu_ ? 0u : 1u; pass < 2; ++pass) {
             Image& out = fsr_images_[pass];
             transition(cmd, out.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
             uint32_t push[20] = {};
@@ -329,6 +366,7 @@ void Post::record(VkCommandBuffer cmd) {
             transition(cmd, out.image, VK_IMAGE_LAYOUT_GENERAL, read);
         }
     }
+    run_smaa_ = run_easu_ = run_rcas_ = false;  // (done: recorded again only if prepared again)
 }
 
 }  // namespace qilin::host

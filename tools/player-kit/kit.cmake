@@ -57,7 +57,7 @@ foreach(library tokyobus_gs tokyobus_gs_vk tokyobus_iop tokyobus_sound_iop tokyo
         list(APPEND kit_libraries ${library})
     endif()
 endforeach()
-list(APPEND kit_libraries tokyobus_settings qilin_host qilin_rt qilin_report qilin_volk qilin_imgui SDL3-static freetype)
+list(APPEND kit_libraries tokyobus_settings qilin_host_tokyobus qilin_rt qilin_report qilin_volk qilin_imgui SDL3-static freetype)
 set(kit_runtime "${CMAKE_BINARY_DIR}/kit/libtokyobus_kit.a")
 set(kit_archive "${CMAKE_BINARY_DIR}/kit/libtokyobus_libs.a")
 if(QILIN_IOS)

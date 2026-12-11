@@ -22,19 +22,21 @@ void start();
 bool self_test();
 
 // The app's Documents folder: what the Files app shows as On My iPad, <the
-// game's name>. The player's disc image (.iso) goes there.
+// game's name>. The player's disc image goes there.
 std::filesystem::path documents();
 
 // A message with one button, waited for. In the self test: logged only.
 void tell(const char* title, const char* text);
 // A message with two buttons: true for `yes`. In the self test: logged, false.
 bool ask(const char* title, const char* text, const char* yes, const char* no);
-// For rt::set_fatal_hook and die(): what stopped the game, shown before the app ends.
+// For the runtime's fatal hook (rt::on_fatal, rt::set_fatal_hook) and die():
+// what stopped the game, shown before the app ends.
 void show_fatal(const char* message);
 
-// The main thread's stack is 1 MB on iOS (the desktops give it 8 MB). The
-// game's own code runs on GuestThreads of 8 MB, not there, but the window's
-// thread is given room as on a desktop all the same:
+// The main thread's stack is 1 MB on iOS, too little for lifted code, which
+// nests as deeply as the guest's calls (the desktops give it 8 or 16 MB; a
+// port whose game runs on threads of its own gives the window's thread the
+// room a desktop would all the same):
 // runs body(arg) on a stack of `bytes` of its own, still on the main thread
 // (UIKit's and SDL's), and returns what it returns. body must not throw.
 int run_on_big_stack(int (*body)(void*), void* arg, size_t bytes);

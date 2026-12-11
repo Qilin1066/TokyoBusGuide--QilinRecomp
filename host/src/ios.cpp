@@ -18,10 +18,6 @@
 #include "qilin/host/paths.hpp"
 #include "qilin/host/vulkan.hpp"
 
-// This game's names, which Toy Commander's host layer has from CMake.
-#define QILIN_APP "tokyobus"
-#define QILIN_APP_TITLE "Tokyo Bus Guide"
-
 // Calls fn(arg) with the stack pointer at `top` (rounded down to 16 bytes),
 // and puts the caller's back after it. The frame pointer chain runs on into
 // the caller's frame, so backtraces cross over. fn must not throw.
@@ -96,10 +92,11 @@ void start() {
     // Nobody sees an app's stderr: it goes to the data folder, which the
     // Files app shows, for a report. (The self test's too: CI reads it from
     // the Simulator's app container.)
-    // (Not freopen: failing, it would close stderr all the same, and every
-    // later message would write to a closed stream. Opened first, then put
-    // under stderr's descriptor, and kept unbuffered only once it is there.)
-    const int fd = open((data / "log.txt").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    // (Not freopen: failing, it would close stderr all the same, and every later message
+    // would write to a closed stream. Opened first, then put under stderr's descriptor.
+    // From Billy Hatcher's host.)
+    const std::string file = (data / "log.txt").string();
+    const int fd = open(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return;
     std::fflush(stderr);
     if (dup2(fd, STDERR_FILENO) >= 0) std::setvbuf(stderr, nullptr, _IONBF, 0);

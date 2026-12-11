@@ -7,7 +7,7 @@
 #   FreeType/                 built into the runtime (the FreeType Licence, the one of its two licences this project
 #                             takes)
 #   SMAA/, FidelityFX-FSR/    compiled into the runtime: SMAA's tables and shaders, FSR 1's shaders and constants
-#                             (MIT; fetched into $build/_deps/qilin_post when CMake configures)
+#                             (MIT; fetched into $build/third_party by host/host.cmake when CMake configures)
 # Each comes from the source CMake fetched (FETCHCONTENT_SOURCE_DIR_<NAME> if the build was given one).
 project_licenses() {
     lic=$1
@@ -18,8 +18,8 @@ project_licenses() {
         printf '%s\n' "$dir"
     }
     mkdir -p "$lic/$PACKAGE" "$lic/SDL3" "$lic/Dear ImGui" "$lic/Vulkan-Headers" "$lic/volk" "$lic/FreeType" "$lic/SMAA" "$lic/FidelityFX-FSR"
-    to_text "$build/_deps/qilin_post/smaa/LICENSE.txt" > "$lic/SMAA/LICENSE.txt"
-    to_text "$build/_deps/qilin_post/fsr1/license.txt" > "$lic/FidelityFX-FSR/license.txt"
+    to_text "$build/third_party/smaa/LICENSE.txt" > "$lic/SMAA/LICENSE.txt"
+    to_text "$build/third_party/fsr1/LICENSE.txt" > "$lic/FidelityFX-FSR/license.txt"
     to_text "$root/LICENSE" > "$lic/$PACKAGE/LICENSE.txt"  # GPL-3.0
     to_text "$(source_of SDL3 sdl3-src)/LICENSE.txt" > "$lic/SDL3/LICENSE.txt"
     to_text "$(source_of IMGUI imgui-src)/LICENSE.txt" > "$lic/Dear ImGui/LICENSE.txt"

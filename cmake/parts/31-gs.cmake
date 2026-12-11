@@ -31,9 +31,9 @@ endforeach()
 
 # Part F2: the GS's Vulkan renderer (gs_vk.cpp, docs/gs.md "Vulkan renderer"), over the host layer's Vulkan. Its
 # shaders are SPIR-V compiled ahead into tokyobus/src/gs_shaders.inc (tools/build_gs_shaders.py).
-if(TARGET qilin_host)
+if(TARGET qilin_host_tokyobus)
     add_library(tokyobus_gs_vk STATIC ${QILIN_GS_ROOT}/tokyobus/src/gs_vk.cpp)
-    target_link_libraries(tokyobus_gs_vk PUBLIC tokyobus_gs qilin_host)
+    target_link_libraries(tokyobus_gs_vk PUBLIC tokyobus_gs qilin_host_tokyobus)
     if(TARGET qilin_warnings)
         target_link_libraries(tokyobus_gs_vk PRIVATE qilin_warnings)
     endif()
@@ -45,16 +45,6 @@ if(TARGET qilin_host)
     endif()
     add_test(NAME gs_vk_test COMMAND gs_vk_test)
     set_tests_properties(gs_vk_test PROPERTIES SKIP_RETURN_CODE 77)
-    # The host layer's pipeline cache file (host/src/pipeline_cache.cpp), which this renderer keeps in the data folder:
-    # its header checks, then on a device the saver thread, a failed write kept pending, the end's write. Skips (77)
-    # with no Vulkan 1.3 after the header checks.
-    add_executable(qilin_pipeline_cache_test ${QILIN_GS_ROOT}/host/tests/pipeline_cache_test.cpp)
-    target_link_libraries(qilin_pipeline_cache_test PRIVATE qilin_host)
-    if(TARGET qilin_warnings)
-        target_link_libraries(qilin_pipeline_cache_test PRIVATE qilin_warnings)
-    endif()
-    add_test(NAME qilin_pipeline_cache_test COMMAND qilin_pipeline_cache_test)
-    set_tests_properties(qilin_pipeline_cache_test PROPERTIES SKIP_RETURN_CODE 77)
     # Vulkan structures are written {sType} with the rest zeroed (as host/'s are).
     if(NOT QILIN_REAL_MSVC)
         set_source_files_properties(${QILIN_GS_ROOT}/tokyobus/src/gs_vk.cpp ${QILIN_GS_ROOT}/tokyobus/tests/gs_vk_test.cpp

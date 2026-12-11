@@ -1,31 +1,42 @@
 // Sound out: interleaved 16-bit stereo through an SDL audio stream on the
-// default playback device. push() may be called from any thread.
+// default playback device (or one chosen by name). Two ways to give it sound:
 //
-// The guest makes sound by the host's clock and the sound card plays it by its
-// own crystal; the two differ by up to a few hundred parts per million, so a
-// plain queue slowly fills (latency creeps up) or drains (gaps). push() keeps
-// the queue near kTargetMs by playing up to 0.5% faster or slower (a pitch
-// change far below hearing), steered by the queue's smoothed length. Only a
-// stall that leaves more than kDropMs queued drops sound.
+// push(): the guest makes sound by the host's clock. The sound waits in a
+// queue of our own (AudioQueue), which the device's thread empties as it
+// plays (SDL asks for what it needs: the stream itself holds next to
+// nothing), so what is queued is known exactly, and it stays bounded whatever
+// happens on either side:
+// - The guest makes sound by the host's clock and the sound card plays it by
+//   its own crystal; the two differ by up to a few hundred parts per million,
+//   so a plain queue slowly fills (latency creeps up) or drains (gaps).
+//   push() keeps it near the target by playing up to 0.5% faster or slower (a
+//   pitch change far below hearing), steered by the queue's smoothed length.
+// - Whenever one side stops for a moment (the game for a long disc read, the
+//   sound device for a dropout under load) the queue is left longer by that
+//   much once both run again, and at 0.5% that takes minutes to play off: heard
+//   as sound that lags the picture. Past the cap, the oldest sound is dropped
+//   down to the target: the time is already lost, and the lag isn't kept.
+// - Run dry, it plays nothing until the target's worth has gathered again,
+//   one gap rather than many small ones.
 //
-// A producer that paces itself by the card (audio_pacer.hpp) uses put()
-// instead: nothing is steered or dropped, and the card's requests are
-// watched for finding the queue short (underruns).
+// put(): a producer that paces itself by the card (audio_pacer.hpp) hands its
+// blocks to the stream as they are: nothing is steered or dropped, and the
+// card's requests are watched for finding the queue short (underruns).
 //
 // Nothing here stops the game: with no playback device at the start, or one
-// that fails or is unplugged later, the sound put is let go, the output says
-// so (take_notes) and opens a device again when it can. One object is used by
-// one thread at a time (the mixer's); set_volume, put, push and the rest are
-// not to be called together.
+// that fails or is unplugged later, the sound given is let go, the output says
+// so (take_notes, keep_playing) and opens a device again when it can (every
+// second). Every member may be called from any thread.
 #pragma once
 
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
+#include <chrono>
+#include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -33,39 +44,155 @@ struct SDL_AudioStream;
 
 namespace qilin::host {
 
+// The queue's rules, on their own (no device): frames are left/right pairs.
+class AudioQueue {
+public:
+    AudioQueue(size_t target_frames, size_t cap_frames) { set_limits(target_frames, cap_frames); }
+
+    size_t size() const { return queued_; }
+    bool playing() const { return playing_; }
+    void set_limits(size_t target_frames, size_t cap_frames) { target_ = std::max(size_t{1}, target_frames), cap_ = std::max(cap_frames, target_); }
+
+    // Add sound. Over the cap, the oldest goes, down to the target.
+    size_t push(const int16_t* lr, size_t frames) {
+        if (!frames) return 0;
+        size_t dropped = 0;
+        if (frames > cap_ || queued_ > cap_ - frames) {
+            dropped = queued_ + frames - target_;
+            if (frames >= target_) {
+                lr += (frames - target_) * 2;
+                frames = target_;
+                head_ = queued_ = 0;
+            } else {
+                advance(dropped);
+            }
+        }
+        const size_t needed = queued_ + frames;
+        if (needed > capacity()) {
+            std::vector<int16_t> larger(std::min(cap_, std::max(needed, capacity() * 2)) * 2);
+            size_t offset = 0;
+            segments(queued_, [&](const int16_t* src, size_t n) {
+                std::memcpy(larger.data() + offset * 2, src, n * 2 * sizeof(int16_t));
+                offset += n;
+            });
+            data_.swap(larger);
+            head_ = 0;
+        }
+        const size_t tail = wrap(head_ + queued_);
+        const size_t first = std::min(frames, capacity() - tail);
+        std::memcpy(data_.data() + tail * 2, lr, first * 2 * sizeof(int16_t));
+        if (first < frames) std::memcpy(data_.data(), lr + first * 2, (frames - first) * 2 * sizeof(int16_t));
+        queued_ = needed;
+        return dropped;
+    }
+
+    // Deliver up to two contiguous spans, oldest first. The sink consumes
+    // the samples by return, without retaining pointers into the queue.
+    template <class Sink>
+    size_t drain(size_t frames, bool& ran_dry, Sink&& sink) {
+        ran_dry = false;
+        if (!frames) return 0;
+        if (!playing_) {
+            // An oversized callback can exceed the queue's capacity after
+            // a device change. Start with available audio in that case.
+            const size_t minimum = frames <= cap_ ? std::max(target_, frames) : target_;
+            if (queued_ < minimum) return 0;
+            playing_ = true;
+        }
+        const size_t count = std::min(frames, queued_);
+        segments(count, sink);
+        advance(count);
+        if (count < frames) playing_ = false, ran_dry = true;
+        return count;
+    }
+
+    size_t pull(int16_t* out, size_t frames, bool& ran_dry) {
+        return drain(frames, ran_dry, [&](const int16_t* src, size_t n) {
+            std::memcpy(out, src, n * 2 * sizeof(int16_t));
+            out += n * 2;
+        });
+    }
+
+    void clear() { head_ = queued_ = 0, playing_ = false; }
+
+private:
+    std::vector<int16_t> data_;
+    size_t head_ = 0, queued_ = 0;  // in stereo frames
+    size_t target_, cap_;
+    bool playing_ = false;
+
+    size_t capacity() const { return data_.size() / 2; }
+    size_t wrap(size_t at) const { return at < capacity() ? at : at - capacity(); }
+
+    void advance(size_t frames) {
+        queued_ -= frames;
+        head_ = queued_ ? wrap(head_ + frames) : 0;
+    }
+
+    template <class Sink>
+    void segments(size_t count, Sink&& sink) const {
+        if (!count) return;
+        const size_t first = std::min(count, capacity() - head_);
+        sink(data_.data() + head_ * 2, first);
+        if (first < count) sink(data_.data(), count - first);
+    }
+};
+
 class AudioOut {
 public:
-    static constexpr double kTargetMs = 40.0;  // queued sound aimed for: the latency it adds
-    static constexpr double kDropMs = 200.0;   // more than this queued (a stall): drop it
+    // Queued sound aimed for by push(), the latency it adds: 40 ms, or more where the device takes
+    // its sound in pieces too large for that (twice a piece and 10 ms). The cap is twice the target.
+    static constexpr double kTargetMs = 40.0;
 
-    AudioOut() : AudioOut(32000) {}
-    // On the playback device by that name (SDL's), or the system's default where it's empty or not there now. With
-    // no playback device at all it is silent (playing() is false) and tries again every three seconds.
-    explicit AudioOut(unsigned rate, const std::string& device = {});
-    // Whether there is a device playing what is put. While there is none, queued_frames() is 0 and means nothing.
-    bool playing() const { return stream_ != nullptr; }
-    // What happened to the output since the last call, for the log: no device, one lost, one found again.
-    std::vector<std::string> take_notes();
-    // For the test: the device stops asking for sound, as an unplugged one does.
-    void stop_device_for_test();
-    // The playback devices' names now, for a menu to offer.
+    // On the playback device of that name (empty: the system's default, followed when it changes),
+    // opened at `rate` Hz; one that isn't there now is reported and the default used, as is a named
+    // one that stops later. With no playback device at all it is silent (playing() is false) and
+    // tries again every second; the game keeps running.
+    explicit AudioOut(std::string device, unsigned initial_rate = 32000);
+    explicit AudioOut(unsigned rate, const std::string& device = {}) : AudioOut(device, rate) {}
+    AudioOut() : AudioOut(std::string(), 32000) {}
+    // The playback devices' names, for choosing one (the settings menu).
     static std::vector<std::string> playback_devices();
-    // The device in use, by its name ("" when it's the system's default).
-    const std::string& device() const { return device_; }
-    // Loudness, 0 to 100% of the sound as made, or silent (`muted`).
-    void set_volume(unsigned percent, bool muted = false);
     ~AudioOut();
     AudioOut(const AudioOut&) = delete;
     AudioOut& operator=(const AudioOut&) = delete;
 
-    // Queue `frames` left/right pairs at `rate` Hz.
+    // Whether there is a device playing what is given. While there is none,
+    // queued_frames() is 0 and means nothing.
+    bool playing() const;
+    // The device in use, by its name ("" when it's the system's default).
+    std::string device() const;
+
+    // Queue `frames` left/right pairs at `rate` Hz (steered, see above).
     void push(const int16_t* left_right, size_t frames, unsigned rate);
 
+    // Loudness, 0 to 100% of the sound as made, or silent (`muted`).
+    void set_volume(unsigned percent, bool muted = false);
+
+    // What happened to the output since the last call, for the log: no
+    // device, one missing or lost, one found again. put() and push() look
+    // after the device themselves (a device that stopped asking for sound for
+    // a second, unplugged or lost, is left for the system's default).
+    std::vector<std::string> take_notes();
+    // Now and then from the thread that pushes: that look, then take_notes()
+    // as one text, a line each (empty: nothing changed).
+    std::string keep_playing();
+    // Tests: the device stops asking for sound, as an unplugged one does.
+    void stop_device_for_test();
+    // The device stopped (true) or playing again: for an app sent to the
+    // background (iPadOS). A device opened again meanwhile stays as asked.
+    void set_paused(bool paused);
+
+    double target_ms() const { const std::lock_guard lock(device_mutex_); return target_ms_; }
+
     // Since the last call (any thread): how much was queued on average and at
-    // most, the playback speed, and how often the queue ran dry or was dropped.
+    // most, the playback speed, how often the queue ran dry, and how often and
+    // how much of it was dropped for being over the cap.
     struct Stats {
-        double average_ms = 0, max_ms = 0, ratio = 1;
-        uint32_t pushes = 0, empty = 0, dropped = 0;
+        double average_ms = 0, max_ms = 0, ratio = 1, dropped_ms = 0;
+        uint32_t pushes = 0, empty = 0, dropped = 0, callbacks = 0;
+        uint32_t open_failures = 0, recoveries = 0;
+        double outage_ms = 0;  // submitted sound discarded while no stream was available
     };
     Stats take_stats();
 
@@ -86,36 +213,53 @@ public:
     };
     PacedStats take_paced_stats();
 
-    struct Pulls;  // what the card's thread sees (audio.cpp)
-
 private:
-    bool open();
-    bool unavailable(const char* why);
-    void lost(const char* why);
-    bool ready();
+    void feed(SDL_AudioStream* stream, int additional, int total);
+    bool try_open();  // construction or device_mutex_ held; no callback until resume
+    void close();     // device_mutex_ held; destroy waits for the callback
+    bool ready();     // device_mutex_ held: a stream to play on, looked after first
+    void check_alive();  // device_mutex_ held
+    void lost(const char* why);  // device_mutex_ held: a call of SDL's failed on the stream
+    void unavailable(const char* reason);
+    void mark_failed(const char* reason);
+    void note(std::string text);
+    mutable std::mutex device_mutex_;  // pointer/lifecycle, then SDL stream lock
+    bool audio_initialized_ = false, warned_ = false, paused_ = false;
+    std::chrono::steady_clock::time_point retry_at_{};
+    std::atomic<bool> failed_{false};
+    std::atomic<uint32_t> open_failures_{0}, recoveries_{0};
+    std::atomic<uint64_t> outage_us_{0};
 
-    std::string wanted_;  // the device asked for by name ("": the default)
-    std::string device_;  // the device asked for by name and found ("": the default)
-    SDL_AudioStream* stream_ = nullptr;  // null while there is no device to play on
-    bool audio_up_ = false;   // SDL's audio subsystem is started (and is this object's to stop)
-    bool fallback_ = false;   // the device asked for by name was lost: the default from then on
-    bool warned_ = false;     // having no device was said (once, until one plays again)
-    bool fresh_ = true;       // the stream was just opened: its queue is still to be primed
-    unsigned silent_ = 0;     // looks in a row that found the card not asking
-    uint32_t alive_seen_ = 0;
+    SDL_AudioStream* stream_ = nullptr;
+    std::string device_;          // the device asked for by name; empty: the default
+    std::string using_;           // the device asked for by name and opened; empty: the default
+    bool device_missing_ = false;  // it wasn't there (reported once)
+    bool fallback_ = false;        // the named device stopped: the default for the rest of the run
+    std::atomic<uint64_t> feeds_{0};  // the device's callbacks so far
+    uint64_t feeds_seen_ = 0, checked_ns_ = 0;  // check_alive's own
+    unsigned silent_ = 0;
+    unsigned rate_ = 0;
+    double target_ms_ = kTargetMs, device_period_ms_ = 0;
+    double smoothed_ms_ = kTargetMs, ratio_ = 1.0;  // the pushing thread's own
+    // SDL stream lock protects the queue, format and resampler state, including callbacks.
     float gain_ = 1.0f;
-    size_t primed_ = 0;       // what put() was last asked to prime the queue to
-    std::chrono::steady_clock::time_point retry_at_{}, checked_{};
-    std::vector<std::string> notes_;
-    std::unique_ptr<Pulls> pulls_;
-    size_t device_frames_ = 0;
+    AudioQueue queue_{0, 0};
+    std::atomic<uint64_t> sum_us_{0}, dropped_us_{0};
+    std::atomic<uint32_t> max_us_{0}, pushes_{0}, empty_{0}, dropped_{0}, ratio_ppm_{1000000}, callbacks_{0};
+
+    // put()'s: the card's requests as its thread sees them (feed), and what was put.
+    std::atomic<bool> expecting_{false};  // sound is being put: the queue running dry is an underrun
+    std::atomic<uint32_t> pulls_{0}, underruns_{0}, last_pull_{0};
+    std::atomic<uint64_t> short_frames_{0};
+    size_t device_frames_ = 0;  // the card's buffer, in this stream's frames
+    bool fresh_ = true;         // the stream was just opened: its queue is still to be primed
+    size_t primed_ = 0;         // what put() was last asked to prime the queue to
     std::array<int16_t, 2> last_{};  // the last frame put
     bool started_ = false;
-    unsigned rate_ = 0;
-    double smoothed_ms_ = kTargetMs, ratio_ = 1.0;  // the guest thread's own
     std::vector<int16_t> silence_;
-    std::atomic<uint64_t> sum_us_{0};
-    std::atomic<uint32_t> max_us_{0}, pushes_{0}, empty_{0}, dropped_{0}, ratio_ppm_{1000000};
+
+    std::mutex notes_mutex_;  // last of the locks: taken by the device's thread too
+    std::vector<std::string> notes_;
 };
 
 // The playback speed for a queue of `smoothed_ms` against `target_ms`: up to

@@ -14,7 +14,8 @@ Commander's master copy, launcher 18, unchanged (checked with `diff -r`).
 
 In the per-user folder `qilin/<game>` (`%LOCALAPPDATA%`, `$XDG_DATA_HOME` or `~/.local/share`,
 `~/Library/Application Support`), where `<game>` is `tokyobus1` or `tokyobus2` (`qilin::host::set_app_name`; default
-`tokyobus`). `TOKYOBUS_SAVE_DIR` overrides the folder, then the launcher's `QILIN_SAVE_DIR`. One instance per folder:
+`tokyobus`). `TOKYOBUS_SAVE_DIR` overrides the folder, then the launcher's `QILIN_SAVE_DIR`, then on Windows a kit's
+`data_folder` (the order every port sharing `host/` reads: `docs/shared-code.md`). One instance per folder:
 `main` takes `qilin::host::lock_user_folder` (`tokyobus.lock`) before it writes anything there (the log first); a second
 copy on the same folder waits five seconds (a restart's new copy waits for the old one to end), then says "already
 running with this data folder" on stderr and in a message box (none with `TOKYOBUS_HEADLESS`) and exits with 3. A bad line is reported and left at its default; the rest is kept (`parse_settings_keeping_going`).

@@ -1,74 +1,118 @@
-// The data folder when its name has characters outside the system's code
-// page, as %LOCALAPPDATA% has for a Japanese or accented Windows user name:
-// TOKYOBUS_SAVE_DIR set to such a folder is the one used, created, and a file in
-// it is written and read back. The game has no UTF-8 manifest: a narrow getenv
-// would give the name in the ANSI code page, with '?' for what it lacks.
-// With `--portable <game>` (Windows, portable_paths_test.cmake): the folder
-// found without TOKYOBUS_SAVE_DIR or QILIN_SAVE_DIR, from where the program
-// is, must be QILIN_EXPECT_DATA_DIR, and a file is written there.
+// The data folder (paths.cpp) when its name is outside the system's ANSI code
+// page, as a Japanese or Cyrillic user name on an English Windows makes it:
+// the environment is read as Unicode, and a save and a settings file written
+// there read back. The game has no UTF-8 manifest: a narrow getenv would give
+// the name in the ANSI code page, with '?' for what it lacks.
+//   (no argument)       QILIN_SAVE_DIR names the folder;
+//   --game-variable     the game's own variable (save_dir_variable()) names it,
+//                       and comes before QILIN_SAVE_DIR, which names another;
+//   --portable [<app>]  (Windows, portable_paths_test.cmake) the folder found
+//                       without either, from where the program is, for the
+//                       game <app> (set_app_name; QILIN_APP without it), must
+//                       be QILIN_EXPECT_DATA_DIR.
+#include "qilin/host/file_store.hpp"
 #include "qilin/host/paths.hpp"
 
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <string>
+#include <string_view>
 
-#include "qilin/path.hpp"
+// The project's runtime path helpers, where the test is built with them
+// (recomp/runtime): the development switches that name a file read the
+// environment and open their files the same way.
+#if __has_include("path.hpp")
+#include "path.hpp"
+#define QILIN_PATHS_TEST_RUNTIME 1
+#endif
+
+namespace fs = std::filesystem;
 
 namespace {
-int portable([[maybe_unused]] const char* game) {
+std::string utf8(const fs::path& p) {
+    const std::u8string s = p.u8string();
+    return std::string(reinterpret_cast<const char*>(s.data()), s.size());
+}
+// Sets (or, given nothing, clears) a variable, its text kept whole on Windows.
+bool set_env(const std::string& name, const fs::path& value) {
 #if defined(_WIN32)
-    namespace fs = std::filesystem;
-    const fs::path want = qilin::env_path("QILIN_EXPECT_DATA_DIR");
-    if (want.empty() || _wputenv_s(L"TOKYOBUS_SAVE_DIR", L"") != 0 || _wputenv_s(L"QILIN_SAVE_DIR", L"") != 0) return 2;
-    qilin::host::set_app_name(game);
-    const fs::path got = qilin::host::user_folder();
-    if (got != want) {
-        std::fprintf(stderr, "FAIL: the data folder is %s, not %s\n", qilin::utf8_path(got).c_str(), qilin::utf8_path(want).c_str());
-        return 1;
-    }
-    FILE* f = qilin::open_file(got / "portable.txt", "wb");
-    if (!f || std::fputs("saved\n", f) < 0 || std::fclose(f) != 0) return 1;
-    return 0;
+    return _wputenv_s(fs::path(name).c_str(), value.c_str()) == 0;
 #else
-    return 2;
+    return value.empty() ? unsetenv(name.c_str()) == 0 : setenv(name.c_str(), value.c_str(), 1) == 0;
 #endif
 }
 }  // namespace
 
 int main(int argc, char** argv) {
-    namespace fs = std::filesystem;
-    if (argc == 3 && std::string(argv[1]) == "--portable") return portable(argv[2]);
-    fs::path want = fs::temp_directory_path() / u8"qilin-paths-データ-Ærøskøbing-";
-    want += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-#if defined(_WIN32)
-    if (_wputenv_s(L"TOKYOBUS_SAVE_DIR", want.c_str()) != 0) return 2;
-#else
-    if (setenv("TOKYOBUS_SAVE_DIR", want.c_str(), 1) != 0) return 2;
-#endif
     int failures = 0;
-    const auto check = [&](bool ok, const char* what) {
-        std::printf("%s %s\n", ok ? "ok" : "FAIL", what);
-        if (!ok) ++failures;
+    const auto check = [&](bool ok, const char* label) {
+        if (!ok) ++failures, std::fprintf(stderr, "FAIL: %s\n", label);
     };
-    const fs::path got = qilin::host::user_folder();
-    check(got == want, "the data folder is the one TOKYOBUS_SAVE_DIR names");
+    const std::string_view mode = argc > 1 ? argv[1] : "";
+    const bool portable = mode == "--portable", own_variable = mode == "--game-variable";
+    if (!mode.empty() && !portable && !own_variable) return 2;
+    std::string app = QILIN_APP;
+    const fs::path top = fs::temp_directory_path() / fs::path(u8"qilin_data_保存_Ж_é");
+    fs::path dir = top / "qilin" / app;
+    const fs::path other = fs::temp_directory_path() / fs::path(u8"qilin_data_other_データ");
     std::error_code ec;
-    check(fs::is_directory(want, ec), "and it is created");
-    const fs::path file = got / u8"セーブ.bin";
-    if (FILE* f = qilin::open_file(file, "wb")) {
-        std::fputs("saved", f);
-        check(std::fclose(f) == 0, "a file in it is written");
+    if (portable) {
+#if defined(_WIN32)
+        const wchar_t* expected = _wgetenv(L"QILIN_EXPECT_DATA_DIR");
+        if (!expected || !*expected) return 2;
+        dir = expected;
+        if (argc > 2) app = argv[2], qilin::host::set_app_name(argv[2]);
+        check(set_env(qilin::host::save_dir_variable(), {}) && set_env("QILIN_SAVE_DIR", {}), "clear the data folder's variables");
+#else
+        return 2;
+#endif
     } else {
-        check(false, "a file in it is written");
+        fs::remove_all(top, ec);
+        fs::remove_all(other, ec);
+        if (own_variable) {
+            check(set_env(qilin::host::save_dir_variable(), dir) && set_env("QILIN_SAVE_DIR", other), "set the game's variable and QILIN_SAVE_DIR");
+        } else {
+            check(set_env(qilin::host::save_dir_variable(), {}) && set_env("QILIN_SAVE_DIR", dir), "set QILIN_SAVE_DIR");
+        }
     }
-    std::ifstream in(want / u8"セーブ.bin", std::ios::binary);
-    check(std::string(std::istreambuf_iterator<char>(in), {}) == "saved", "and read back");
-    in.close();
-    std::printf("data folder: %s\n", qilin::utf8_path(got).c_str());
-    fs::remove_all(want, ec);
-    return failures ? 1 : 0;
+    const fs::path folder = qilin::host::user_folder();
+    check(folder == dir, "the data folder is the expected location, every character kept");
+    check(fs::is_directory(dir, ec), "the data folder is made");
+    check(!own_variable || !fs::exists(other, ec), "the game's own variable comes before QILIN_SAVE_DIR");
+    const std::string name = reinterpret_cast<const char*>(u8"qilin_data_保存_Ж_é");
+    const std::string tail = name + "/qilin/" + app, windows_tail = name + "\\qilin\\" + app;
+    check(portable || utf8(folder).ends_with(tail) || utf8(folder).ends_with(windows_tail), "the data folder's name in messages is UTF-8");
+
+    std::string bytes;
+    check(qilin::host::atomic_write(folder / "memory_card_a1.bin", std::string(128, '\x5A')), "write a memory card there");
+    check(qilin::host::read_file(folder / "memory_card_a1.bin", bytes) && bytes == std::string(128, '\x5A'), "read it back");
+    check(qilin::host::atomic_write(folder / (app + ".ini"), "msaa = 4\n"), "write a settings file there");
+    check(qilin::host::read_file(folder / (app + ".ini"), bytes) && bytes == "msaa = 4\n", "read it back");
+    check(qilin::host::atomic_write(folder / fs::path(u8"セーブ.bin"), "saved"), "write a file with a Unicode name there");
+    check(qilin::host::read_file(dir / fs::path(u8"セーブ.bin"), bytes) && bytes == "saved", "read it back");
+    if (portable) fs::remove(folder / fs::path(u8"セーブ.bin"), ec);
+
+#if defined(QILIN_PATHS_TEST_RUNTIME)
+    // The development switches that name a file (QILIN_SHOT, QILIN_DUMP, QILIN_WAV and others) read the
+    // environment and open their files the same way: every character kept.
+    if (!portable) {
+        const fs::path named = own_variable ? other : dir;
+        check(qilin::env_utf8("QILIN_SAVE_DIR") == qilin::utf8_path(named), "an environment variable's text is read as UTF-8");
+    }
+    check(qilin::env_utf8("QILIN_NOT_SET_ANYWHERE").empty(), "one that isn't set is empty");
+    const std::string shot = qilin::utf8_path(folder / "frame_1.ppm");
+    if (std::FILE* f = qilin::open_utf8(shot, "wb")) {
+        check(std::fputs("P6", f) >= 0 && std::fclose(f) == 0, "write a file named in UTF-8");
+        check(qilin::host::read_file(folder / "frame_1.ppm", bytes) && bytes == "P6", "it is in the folder with that name");
+        if (portable) fs::remove(folder / "frame_1.ppm", ec);
+    } else {
+        check(false, "open a file named in UTF-8");
+    }
+#endif
+
+    if (!portable) fs::remove_all(top, ec), fs::remove_all(other, ec);
+    if (failures) return 1;
+    std::printf("paths: ok (%s)\n", utf8(folder).c_str());
+    return 0;
 }

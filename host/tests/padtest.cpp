@@ -1,20 +1,28 @@
 // A controller reaches the game: a virtual Xbox-layout gamepad (SDL's own
 // virtual joystick), connected before the window opens as a player's usually
-// is, a second beside it, and one connected later. Each press must show in
-// Display::buttons(), and rumble must be renewed while it is on and stop by
-// itself when it is no longer asked for.
+// is, others beside it, and ones connected later. Each press must show in
+// Display::buttons(), the left stick pushed furthest must be the one read, and
+// rumble must be renewed while it is on and stop by itself when it is no
+// longer asked for, or at once when turned off.
 // Needs a window: skips (exit 77) where there's no display or no Vulkan 1.3
 // (with QILIN_REQUIRE_GRAPHICS set, as in CI under Xvfb and Mesa, that is a
 // failure instead).
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
-#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
+#include <string>
 
 #include "qilin/host/display.hpp"
+#include "qilin/host/vulkan.hpp"
+
+// This test links the pinned SDL static library. Inject focus at the same
+// point as its video backends so virtual controllers work on a CI desktop
+// that cannot activate a window. Display still enforces its normal focus gate.
+extern "C" bool SDL_SetKeyboardFocus(SDL_Window* window);
 
 namespace {
 int g_failures = 0;
@@ -23,13 +31,9 @@ void check(bool ok, const char* what) {
     if (!ok) ++g_failures;
 }
 
-// What a virtual pad was last asked to rumble at.
 struct Rumble {
     std::atomic<unsigned> calls{0}, level{0};
 };
-
-int skipped() { return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77; }  // CI under Xvfb and Mesa: a skip is a failure
-
 SDL_JoystickID attach_pad(const char* name, Rumble* rumble = nullptr) {
     SDL_VirtualJoystickDesc desc;
     SDL_INIT_INTERFACE(&desc);
@@ -65,112 +69,226 @@ bool reaches(qilin::host::Display& d, uint32_t want) {
 int main() {
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::printf("padtest: no display here (%s): skipped\n", SDL_GetError());
-        return skipped();
+        return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77;  // CI under Xvfb and Mesa: a skip is a failure
     }
     // The window is Vulkan: skip where there's no Vulkan loader (a macOS
     // runner without MoltenVK), as vktest does, rather than fail to open it.
     if (!SDL_Vulkan_LoadLibrary(nullptr)) {
         std::printf("padtest: no Vulkan here (%s): skipped\n", SDL_GetError());
-        return skipped();
+        return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77;  // CI under Xvfb and Mesa: a skip is a failure
     }
     SDL_Vulkan_UnloadLibrary();
     const SDL_JoystickID first = attach_pad("Virtual Xbox controller");
     if (!first) {
         std::printf("padtest: SDL has no virtual joysticks here: skipped\n");
-        return skipped();
+        return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77;  // CI under Xvfb and Mesa: a skip is a failure
     }
     SDL_Joystick* j = SDL_OpenJoystick(first);
     qilin::host::Display::Options o;
     o.width = 320, o.height = 180;
-    qilin::host::Display d(o);  // SDL_Init again: counted, harmless
+    SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+    check(SDL_InitSubSystem(SDL_INIT_AUDIO), "another component owns audio");
+    {
+        qilin::host::Display d(o);  // SDL_Init again: counted, harmless
+        int windows = 0;
+        SDL_Window** window = SDL_GetWindows(&windows);
+        SDL_Window* const test_window = windows == 1 ? window[0] : nullptr;
+        SDL_free(window);
+        d.poll();  // Drain window creation events before injecting focus.
+        SDL_SetKeyboardFocus(test_window);
+        check(d.focused(), "test window has input focus");
 
-    namespace h = qilin::host;
-    // Nothing is read while another window has the keyboard: the window must have it (a desktop that keeps the focus
-    // where it was, with somebody typing elsewhere, can't run this).
-    for (int i = 0; i < 200 && !d.focused(); ++i) {
+        namespace h = qilin::host;
+        check(reaches(d, 0), "connected before the window: nothing held");
+        SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, true);
+        check(reaches(d, h::kPadA), "A (south) reaches the game: the pad was opened at start-up");
+        check(d.pad_state(0).connected && (d.pad_state(0).buttons & h::kPadA) && !d.pad_state(1).connected,
+              "the first controller to press a button is port A's");
+        check(SDL_SetKeyboardFocus(nullptr), "remove SDL keyboard focus");
         d.poll();
-        SDL_Delay(5);
-    }
-    if (!d.focused()) {
-        std::printf("padtest: the window wasn't given the keyboard's focus: skipped\n");
-        return skipped();
-    }
-    check(reaches(d, 0), "connected before the window: nothing held");
-    SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, true);
-    check(reaches(d, h::kPadA), "A (south) reaches the game: the pad was opened at start-up");
-    SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, false);
-    SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_EAST, true);
-    SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true);
-    check(reaches(d, h::kPadB | h::kPadRB), "B and RB together");
-    SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_EAST, false);
-    SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false);
-    SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, -32767);
-    SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 32767);
-    check(reaches(d, h::kPadLeft | h::kPadRT), "the left stick as the D-pad, the trigger as a button");
-    SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, 0);
-    SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0);
-    check(reaches(d, 0), "let go");
+        check(!d.focused() && d.buttons() == 0 && d.pad_state(0).connected && d.pad_state(0).buttons == 0,
+              "an unfocused window suppresses input and keeps the assigned pad");
+        check(SDL_SetKeyboardFocus(test_window) && reaches(d, h::kPadA), "a held button returns when the game regains focus");
+        SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, false);
+        SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_EAST, true);
+        SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true);
+        check(reaches(d, h::kPadB | h::kPadRB), "B and RB together");
+        SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_EAST, false);
+        SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false);
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, -32767);
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 32767);
+        check(reaches(d, h::kPadLeft | h::kPadRT), "the left stick as the D-pad, the trigger as a button");
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, 0);
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0);
+        check(reaches(d, 0), "let go");
 
-    // A second controller beside the first, which is idle (a wheel's base, a virtual pad): it is read too.
-    const SDL_JoystickID other = attach_pad("Other virtual controller");
-    SDL_Joystick* jo = SDL_OpenJoystick(other);
-    SDL_SetJoystickVirtualButton(jo, SDL_GAMEPAD_BUTTON_NORTH, true);
-    check(reaches(d, h::kPadY), "a second controller is read, the first idle");
-    SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, true);
-    check(reaches(d, h::kPadY | h::kPadA), "both controllers' buttons together");
-    SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, 8000);    // inside the dead zone
-    SDL_SetJoystickVirtualAxis(jo, SDL_GAMEPAD_AXIS_LEFTX, 32767);  // all the way
-    bool pushed = false;
-    for (int i = 0; i < 50 && !pushed; ++i) {
+        // A second controller, pressed: port B's, port A's staying where it is.
+        const SDL_JoystickID other = attach_pad("Other virtual controller");
+        SDL_Joystick* jo = SDL_OpenJoystick(other);
+        SDL_SetJoystickVirtualButton(jo, SDL_GAMEPAD_BUTTON_NORTH, true);
+        check(reaches(d, h::kPadY), "a second controller's button");
+        check((d.pad_state(1).buttons & h::kPadY) && !(d.pad_state(0).buttons & h::kPadY), "the second controller to press is port B's");
+        SDL_SetJoystickVirtualButton(jo, SDL_GAMEPAD_BUTTON_NORTH, false);
+        check(reaches(d, 0), "let go of the second");
+        // Port A's stick idle inside its dead zone, port B's all the way: the stick read is the one pushed furthest.
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, 8000);
+        SDL_SetJoystickVirtualAxis(jo, SDL_GAMEPAD_AXIS_LEFTX, 32767);
+        bool pushed = false;
+        for (int i = 0; i < 50 && !pushed; ++i) {
+            d.poll();
+            float x = 0, y = 0;
+            d.left_stick(x, y);
+            pushed = x > 0.99f;
+            if (!pushed) SDL_Delay(5);
+        }
+        check(pushed, "the left stick pushed furthest is the one read");
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, 0);
+        SDL_SetJoystickVirtualAxis(jo, SDL_GAMEPAD_AXIS_LEFTX, 0);
+        check(reaches(d, 0), "let go of both sticks");
+
+        // Port A's unplugged, then another plugged in and pressed: it takes port A, port B's staying.
+        SDL_CloseJoystick(j);
+        SDL_DetachVirtualJoystick(first);
         d.poll();
-        float x = 0, y = 0;
-        d.left_stick(x, y);
-        pushed = x > 0.99f;
-        if (!pushed) SDL_Delay(5);
-    }
-    check(pushed, "the stick pushed furthest is the one read");
-    SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, 0);
-    SDL_SetJoystickVirtualAxis(jo, SDL_GAMEPAD_AXIS_LEFTX, 0);
-    SDL_SetJoystickVirtualButton(jo, SDL_GAMEPAD_BUTTON_NORTH, false);
-    SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, false);
-    check(reaches(d, 0), "let go of both");
-    SDL_CloseJoystick(jo);
-    SDL_DetachVirtualJoystick(other);
-    d.poll();
-
-    // Unplugged, then another plugged in: it takes over.
-    SDL_CloseJoystick(j);
-    SDL_DetachVirtualJoystick(first);
-    d.poll();
-    Rumble rumble;
-    const SDL_JoystickID second = attach_pad("Second virtual controller", &rumble);
-    SDL_Joystick* j2 = SDL_OpenJoystick(second);
-    SDL_SetJoystickVirtualButton(j2, SDL_GAMEPAD_BUTTON_START, true);
-    check(reaches(d, h::kPadStart), "a controller connected later is used");
-    // Rumble: asked for a quarter of a second at a time, again while it stays on, and over when nobody asks.
-    d.rumble(true);
-    d.poll();
-    check(rumble.level.load() > 0, "rumble starts");
-    for (int i = 0; i < 12; ++i) {
+        check(!d.pad_state(0).connected && d.pad_state(1).connected, "port A unplugged: port B's stays port B's");
+        Rumble rumble;
+        const SDL_JoystickID second = attach_pad("Second virtual controller", &rumble);
+        SDL_Joystick* j2 = SDL_OpenJoystick(second);
+        SDL_SetJoystickVirtualButton(j2, SDL_GAMEPAD_BUTTON_START, true);
+        check(reaches(d, h::kPadStart), "a controller connected later is used");
+        check((d.pad_state(0).buttons & h::kPadStart) && !(d.pad_state(1).buttons & h::kPadStart), "it takes the unplugged port A");
+        d.rumble(0, 0.5f);
+        d.poll();
+        check(rumble.level.load() > 0, "rumble starts");
+        for (int i = 0; i < 12; ++i) { d.rumble(0, 0.5f); SDL_Delay(40); d.poll(); }
+        check(rumble.level.load() > 0, "constant strength renews the short lease");
+        for (int i = 0; i < 100 && rumble.level.load(); ++i) { SDL_Delay(5); d.poll(); }
+        check(rumble.level.load() == 0, "rumble stops after a stalled producer's lease expires");
+        // On or off (the first pad's): off stops at once, without waiting for the lease.
         d.rumble(true);
-        SDL_Delay(40);
         d.poll();
-    }
-    // (480 ms on, past the quarter second one request lasts. SDL only extends the time when the strength is unchanged,
-    // so the pad is not told again: its level is what shows the rumble going on.)
-    check(rumble.level.load() > 0, "rumble that stays on is renewed past one request's time");
-    for (int i = 0; i < 100 && rumble.level.load(); ++i) {
-        SDL_Delay(5);
+        check(rumble.level.load() > 0, "rumble turned on");
+        d.rumble(false);
         d.poll();
-    }
-    check(rumble.level.load() == 0, "rumble stops by itself when it is no longer asked for");
-    d.rumble(true);
-    d.poll();
-    d.rumble(false);
-    d.poll();
-    check(rumble.level.load() == 0, "rumble turned off stops at once");
-    SDL_CloseJoystick(j2);
+        check(rumble.level.load() == 0, "rumble turned off stops at once");
 
+        const SDL_JoystickID third = attach_pad("Third virtual controller"), fourth = attach_pad("Fourth virtual controller");
+        SDL_Joystick* j3 = SDL_OpenJoystick(third);
+        SDL_Joystick* j4 = SDL_OpenJoystick(fourth);
+        SDL_SetJoystickVirtualButton(j3, SDL_GAMEPAD_BUTTON_SOUTH, true);
+        SDL_SetJoystickVirtualButton(j4, SDL_GAMEPAD_BUTTON_EAST, true);
+        for (int i = 0; i < 10; ++i) { d.poll(); SDL_Delay(5); }
+        check(d.pad_state(2).connected && d.pad_state(3).connected, "four ports filled");
+        const SDL_JoystickID waiting = attach_pad("Waiting fifth controller");
+        SDL_Joystick* jw = SDL_OpenJoystick(waiting);
+        SDL_SetJoystickVirtualButton(jw, SDL_GAMEPAD_BUTTON_NORTH, true);
+        for (int i = 0; i < 10; ++i) { d.poll(); SDL_Delay(5); }
+        SDL_SetJoystickVirtualButton(jw, SDL_GAMEPAD_BUTTON_NORTH, false);
+        d.poll();
+        SDL_CloseJoystick(j2);
+        SDL_DetachVirtualJoystick(second);
+        d.poll();
+        for (int i = 0; i < 20 && !d.pad_state(0).connected; ++i) { d.poll(); SDL_Delay(5); }
+        check(d.pad_state(0).connected, "the earlier press claims a free port before any new input");
+        // SDL's Xbox mapping can give every virtual gamepad the same public
+        // name. Identify the promoted device through its unique live input.
+        SDL_SetJoystickVirtualButton(jw, SDL_GAMEPAD_BUTTON_NORTH, true);
+        for (int i = 0; i < 20 && !(d.pad_state(0).buttons & h::kPadY); ++i) { d.poll(); SDL_Delay(5); }
+        check((d.pad_state(0).buttons & h::kPadY) && !(d.pad_state(1).buttons & h::kPadY) &&
+              !(d.pad_state(2).buttons & h::kPadY) && !(d.pad_state(3).buttons & h::kPadY),
+              "fifth controller's own input reaches only its newly assigned port");
+        check(d.pad_state(1).connected && d.pad_state(2).connected && d.pad_state(3).connected, "other controllers keep their ports");
+        SDL_SetKeyboardFocus(nullptr);
+        d.poll();
+        check(!d.focused() && d.buttons() == 0 && d.pad_state(0).buttons == 0, "focus loss suppresses controller input");
+        SDL_SetKeyboardFocus(test_window);
+        check(reaches(d, h::kPadY | h::kPadA | h::kPadB), "focus restoration resumes held controller input");
+        SDL_CloseJoystick(j3); SDL_CloseJoystick(j4); SDL_CloseJoystick(jw);
+        SDL_CloseJoystick(jo);
+
+        // Exercise the window-backed Vulkan path while this test owns a window.
+        // Hiding a window must not count attempted uploads as presented frames.
+        const uint8_t pixel[] = {0, 128, 255, 255};
+        const auto show_pixel = [&] {
+            for (int i = 0; i < 12; ++i) {
+                d.poll();
+                d.present(1, 1, pixel, 16.0f / 9.0f, 0);
+                if (d.take_present_stats().presents) return true;
+                SDL_Delay(5);
+            }
+            return false;
+        };
+        check(show_pixel(), "the Vulkan window accepts a frame");
+        check(SDL_HideWindow(test_window), "hide the Vulkan window");
+        d.poll();
+        const auto frames = d.frame_times().size();
+        d.present(1, 1, pixel, 16.0f / 9.0f, 0);
+        check(d.take_present_stats().presents == 0 && d.frame_times().size() == frames, "hidden frames do not count");
+        check(SDL_SetWindowSize(test_window, 640, 360) && SDL_ShowWindow(test_window), "resize and show the Vulkan window");
+        check(show_pixel(), "presentation resumes after the window returns");
+        check(d.frame_times().size() == frames, "time spent hidden does not become a frame interval");
+
+        // A renderer-owned image uses the two submission slots in the
+        // window path. Also switch to an effect and back with work queued.
+        h::Gpu& gpu = d.gpu();
+        auto image = h::Image::create(gpu, 8, 8, VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        VkCommandPoolCreateInfo pci{};
+        pci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        pci.queueFamilyIndex = gpu.family;
+        VkCommandPool pool = VK_NULL_HANDLE;
+        h::check(vkCreateCommandPool(gpu.device, &pci, nullptr, &pool), "vkCreateCommandPool");
+        VkCommandBufferAllocateInfo cai{};
+        cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        cai.commandPool = pool;
+        cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cai.commandBufferCount = 1;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        h::check(vkAllocateCommandBuffers(gpu.device, &cai, &cmd), "vkAllocateCommandBuffers");
+        VkCommandBufferBeginInfo begin{};
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        h::check(vkBeginCommandBuffer(cmd, &begin), "vkBeginCommandBuffer");
+        h::transition(cmd, image.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const VkClearColorValue blue{{0.0f, 0.5f, 1.0f, 1.0f}};
+        const VkImageSubresourceRange colour{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cmd, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &blue, 1, &colour);
+        h::transition(cmd, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        h::check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
+        VkCommandBufferSubmitInfo command{};
+        command.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+        command.commandBuffer = cmd;
+        VkSubmitInfo2 submit{};
+        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+        submit.commandBufferInfoCount = 1;
+        submit.pCommandBufferInfos = &command;
+        h::check(vkQueueSubmit2(gpu.queue, 1, &submit, VK_NULL_HANDLE), "vkQueueSubmit2");
+        const auto show_image = [&](uint64_t revision) {
+            for (int attempt = 0; attempt < 12; ++attempt) {
+                d.poll();
+                if (d.present_image(image.image, image.view, 8, 8, 1.0f, 8, true, revision)) return true;
+                SDL_Delay(5);
+            }
+            return false;
+        };
+        auto picture = d.picture();
+        picture.low_latency = false;
+        d.set_picture(picture);
+        bool shown = true;
+        for (uint64_t i = 1; i <= 6; ++i) shown &= show_image(i);
+        check(shown, "the window presents consecutive renderer-owned frames");
+        picture.smaa = true;
+        d.set_picture(picture);
+        check(show_image(7), "the window can enable effects after direct frames");
+        picture.smaa = false;
+        d.set_picture(picture);
+        check(show_image(8) && show_image(9), "the window resumes direct frames after an effect");
+        h::check(vkQueueWaitIdle(gpu.queue), "vkQueueWaitIdle");
+        vkDestroyCommandPool(gpu.device, pool, nullptr);
+        image.destroy(gpu);
+    }
+    check((SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) != 0, "display destruction preserves another owner's audio");
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    SDL_Quit();  // the test's original video/gamepad references
     std::printf("padtest: %s\n", g_failures ? "FAILED" : "passed");
     return g_failures ? 1 : 0;
 }

@@ -34,7 +34,7 @@ struct Gpu {
     VkPhysicalDeviceMemoryProperties memory{};
     std::string name;
     // Optional features, enabled where the device has them (the renderer
-    // approximates without them, and says so once): GX's logic ops, its line
+    // approximates without them, and says so once): logic ops, line
     // widths and its point sizes.
     bool logic_op = false, wide_lines = false, large_points = false;
     float max_line_width = 1.0f, max_point_size = 1.0f;
@@ -57,6 +57,24 @@ struct Gpu {
     bool dynamic_blend = false, dynamic_logic = false;
     // Anisotropic texture filtering: the most the device allows, or 1 without it.
     float max_anisotropy = 1.0f;
+    // Stores and atomics in fragment shaders (the renderer's per-pixel lists), where the device has them.
+    bool fragment_atomics = false;
+    // Optional: fragment coverage after early depth/stencil tests, for MSAA transparency lists.
+    bool post_depth_coverage = false;
+    // Multisampling: the most samples a pixel the device renders colour,
+    // depth and stencil with together (1, 2, 4, 8; every 1.3 device has 4).
+    uint32_t max_samples = 1;
+    // Every count it takes (VK_SAMPLE_COUNT_*_BIT): not every one below the most
+    // (Mesa's lavapipe has 1 and 4, not 2).
+    uint32_t sample_counts = 1;
+    bool takes_samples(uint32_t n) const { return n == 1 || (n <= 64 && (sample_counts & n)); }
+    // The most samples it takes, up to `n`.
+    uint32_t samples_up_to(uint32_t n) const {
+        uint32_t most = 1;
+        for (uint32_t s = 2; s <= n && s <= 64; s *= 2)
+            if (takes_samples(s)) most = s;
+        return most;
+    }
     // Every device here that could draw (the settings menu offers them).
     std::vector<std::string> usable;
 
@@ -88,7 +106,8 @@ struct Buffer {
     // to read).
     static Buffer host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage,
                                VkMemoryPropertyFlags preferred = 0);
-    // In the GPU's own memory (mapped only if it happens to be host visible), preferring `preferred` likewise.
+    // In the GPU's own memory (written by the GPU, or by copies), preferring `preferred` likewise. Mapped only if
+    // the memory happens to be host visible (a device whose memory is all one, as integrated GPUs' often is).
     static Buffer device_local(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage,
                                VkMemoryPropertyFlags preferred = 0);
     // For the GPU to write and the CPU to read back: mapped, host-cached where the device has it (coherent if it can
@@ -105,9 +124,12 @@ struct Image {
     VkImageView view = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t width = 0, height = 0, levels = 1;
-    // Depth formats get a depth view; others a colour view of every level.
+    // Depth formats get a depth view (with the stencil, for a format that has
+    // one); others a colour view of every level. `samples` > 1: a
+    // multisampled image (one level), to render into and resolve.
     static Image create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage,
-                        uint32_t levels = 1);
+                        uint32_t levels = 1, uint32_t samples = 1);
+    uint32_t samples = 1;
     void destroy(const Gpu& gpu);
 };
 

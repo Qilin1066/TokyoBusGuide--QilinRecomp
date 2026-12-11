@@ -1,0 +1,88 @@
+{
+  "about": "The files the Qilin ports share, identical in every repository that carries them (docs/shared-code.md). A path ending in / is a folder (every file git knows there, tracked or new); the most specific entry decides a file's group. Edit this file in the master copy, Toy Commander's, and copy it out with tools/shared/sync.py.",
+  "repos": {
+    "toycommander": {"name": "ToyCommander--QilinRecomp", "marker": "toycommander/src/build.hpp"},
+    "18wheeler": {"name": "18Wheeler--QilinRecomp", "marker": "wheeler/src"},
+    "msr": {"name": "MetropolisStreetRacer--QilinRecomp", "marker": "msr/src"},
+    "tokyobus": {"name": "TokyoBusGuide--QilinRecomp", "marker": "tokyobus/src"}
+  },
+  "groups": {
+    "host": {
+      "about": "The platform layer every port builds on (the window, Vulkan, presentation and post-processing, sound, input, the data folder), its build (host/host.cmake), its shader scripts, and this tool.",
+      "master": "toycommander",
+      "members": ["toycommander", "18wheeler", "msr", "tokyobus"],
+      "status": "active",
+      "paths": [
+        "host/",
+        "tools/fsr_spirv.sh",
+        "tools/smaa_spirv.sh",
+        "tools/shared/",
+        "docs/shared-code.md"
+      ]
+    },
+    "dreamcast": {
+      "about": "Every Dreamcast port: the Dreamcast hardware layer, the runtime files both recompilers share, the launcher, the player kit's scripts, the game shaders' script and the CI workflows (each project's differences in its own tools/game.conf).",
+      "master": "toycommander",
+      "members": ["toycommander", "18wheeler", "msr"],
+      "status": "active",
+      "paths": [
+        ".gitattributes",
+        "dreamcast/",
+        "recomp/runtime/command_line.hpp",
+        "recomp/runtime/path.hpp",
+        "recomp/runtime/memory.hpp",
+        "recomp/runtime/memory.cpp",
+        "recomp/src/sha256.hpp",
+        "recomp/src/sha256.cpp",
+        "recomp/tests/boot_load_test.cpp",
+        "tools/player-kit/launcher/",
+        "tools/player-kit/games.sh",
+        "tools/player-kit/game-info.sh",
+        "tools/player-kit/package.sh",
+        "tools/player-kit/package-linux.sh",
+        "tools/player-kit/package-macos.sh",
+        "tools/player-kit/package-ios-kit.sh",
+        "tools/player-kit/check-windows.sh",
+        "tools/player-kit/check-macos.sh",
+        "tools/player-kit/check-ios-kit.sh",
+        "tools/player-kit/smoke-linux.sh",
+        "tools/player-kit/README.txt.in",
+        "tools/player-kit/README-linux.txt.in",
+        "tools/player-kit/README-macos.txt.in",
+        "tools/player-kit/player-kit.cmake",
+        "tools/player-kit/macos.cmake",
+        "tools/player-kit/ios.cmake",
+        "tools/player-kit/arm64_upgrade_test.cpp",
+        "tools/player-kit/trim-toolchain.sh",
+        "tools/player-kit/mingw-cross.cmake",
+        "tools/player-kit/merge.cmake",
+        "tools/player-kit/game_icon.rc",
+        "tools/player-kit/ios/README-ios.txt.in",
+        "tools/player-kit/ios/Assets.xcassets/",
+        "tools/player-kit/ios/Info.plist",
+        "tools/player-kit/ios/QilinGame.xcconfig",
+        "tools/player-kit/ios/QilinGame.xcodeproj/",
+        "tools/player-kit/ios/app.c",
+        "tools/player-kit/ios/make_ios_icon.py",
+        "tools/build_shaders.py",
+        "tools/check/lsan.supp",
+        ".github/workflows/ci.yml",
+        ".github/workflows/player-kit.yml",
+        ".github/workflows/player-kit-linux.yml",
+        ".github/workflows/player-kit-macos.yml",
+        ".github/workflows/assign-new-issues.yml",
+        ".github/matchers/compilers.json"
+      ]
+    },
+    "lifted-shinobi": {
+      "about": "The ports whose Sega libraries are lifted with the boot ROM's system calls, the SH-4's on-chip registers and the sound CPU provided below them (Metropolis Street Racer's recompiler, and its game-machine layer in shinobi/, which Toy Commander's shinobi/ is not: there Shinobi is replaced natively).",
+      "master": "msr",
+      "members": ["18wheeler", "msr"],
+      "status": "active",
+      "paths": [
+        "recomp/",
+        "shinobi/"
+      ]
+    }
+  }
+}

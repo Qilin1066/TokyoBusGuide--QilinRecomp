@@ -3,8 +3,10 @@
 // tests and for machines without a display.
 //
 // The picture is drawn into the window through a look (plain, or a CRT
-// television), at a size the settings choose, and anything drawn over it
-// (the settings menu) after. F11 or Alt+Enter switch borderless full screen.
+// television), at a size the settings choose, after SMAA and FSR 1 where they
+// are on (post.hpp), with a second picture in a corner where the game has one,
+// and anything drawn over it (the settings menu) after. F11 or Alt+Enter
+// switch borderless full screen.
 //
 // Runtime code: no std::format (macOS 10.15).
 #pragma once
@@ -26,12 +28,15 @@ namespace qilin::host {
 class Display {
 public:
     struct Options {
-        const char* title = "Tokyo Bus Guide";
+        const char* title = QILIN_APP_TITLE;  // the window's, and what the system's sound mixer calls the program
         uint32_t width = 1280, height = 720;  // the window's, or the headless target's, size
         bool headless = false;
         bool fullscreen = false;              // borderless, at the desktop's mode
         std::string monitor;                  // the display's name; empty or missing: the main one
         bool stick_as_dpad = true;            // the left stick also presses the D-pad's bits past half way
+        // Steering wheels, pedals and throttles (SDL's joystick types) opened as pads too, where SDL has a gamepad
+        // mapping for them. False: left alone, for a game that reads its wheel itself (set_pad_excluded too).
+        bool wheels_as_pads = true;
         Picture picture;
     };
     explicit Display(const Options& options);
@@ -41,35 +46,80 @@ public:
 
     // Handle the window's events. False once the player has closed it.
     bool poll();
-    // iPadOS and iOS: the app isn't in front (the system's "will enter the background" until "did enter the
-    // foreground", as of the last poll). Nothing is presented meanwhile (the system allows no GPU work there): the
-    // caller should stop its own drawing too. Always false elsewhere.
-    bool in_background() const;
     // The pads' buttons and the mouse's left button held now (PadButton bits),
-    // as of the last poll. Every controller connected is read, as one (the
-    // sticks and triggers are whichever is pushed furthest), but steering
-    // wheels (set_pad_excluded). Nothing is held while another window has the
-    // keyboard's focus.
+    // as of the last poll: every controller connected, together (the menu's),
+    // but those set_pad_excluded names. Nothing is held while another window
+    // has the keyboard's focus.
     uint32_t buttons() const;
     // A key by its SDL name ("X", "Space", "Left Shift"): a code for key_down,
     // or -1 if there's no such key. Whether it's held, as of the last poll
     // (never, headless).
     int key_code(const char* name) const;
     bool key_down(int code) const;
-    // The sticks, -1 to 1 each way (y up), dead zone removed.
+    // The sticks, -1 to 1 each way (y up), dead zone removed (set_stick_deadzone):
+    // of every controller's, the one pushed furthest.
     void right_stick(float& x, float& y) const;
     void left_stick(float& x, float& y) const;
-    // The triggers, 0 (let go) to 1 (pulled all the way), as of the last poll.
+    // The triggers, 0 (let go) to 1 (pulled all the way), as of the last poll: every controller's furthest.
     void triggers(float& left, float& right) const;
-    // If the mouse moved over the window since the last poll: where, over the
-    // picture last presented, -1 to 1 each way (y up; beyond 1 off the picture).
-    bool mouse_moved(float& x, float& y) const;
+    // The sticks' dead zone, as a percentage of their travel from the centre
+    // (analog.hpp: round, not per axis). 25 unless set; at most 50.
+    void set_stick_deadzone(unsigned percent);
+    // The first pad as it is, for consoles with analogue controls: the
+    // buttons (PadButton bits, the d-pad's alone: the stick isn't folded
+    // into it), the sticks -1 to 1 each way (y down, as SDL gives them, no
+    // dead zone) and the triggers 0 to 1. All zero with no pad.
+    struct PadState {
+        bool connected = false;
+        uint32_t buttons = 0;
+        float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
+    };
+    // A player's pad: port A's (0) or another player's (1-3). Every
+    // controller SDL lists is opened; each takes a place when it first has a
+    // button pressed (so a virtual pad or a wheel's base listed first doesn't
+    // take port A from the player's real one): the first place whose
+    // controller is unplugged, else the next. All zero for a place nobody
+    // has. buttons() is every controller's together (the menu's).
+    PadState pad_state() const;
+    PadState pad_state(unsigned player) const;
+    // The name of a place's controller (empty: nobody has it yet), how many
+    // controllers are connected, and the places given up (each controller
+    // joins again by pressing a button).
+    std::string player_controller(unsigned player) const;
+    unsigned controllers_connected() const;
+    void reset_player_order();
+    // Controllers the game reads some other way (its steering wheel: an SDL_JoystickID, which `excluded` says true
+    // for) aren't read as pads, nor rumbled, from the next poll; asked at every poll, so a binding changed in the
+    // menu takes effect at once. Empty: none.
+    void set_pad_excluded(std::function<bool(uint32_t)> excluded);
     // The pad's gyroscope, as of the last poll: radians a second about its
     // own axes (x to its right, y up, z towards the player; anticlockwise
     // looking down an axis is positive), as SDL gives them. False (and 0s)
     // without a pad that has one (the first that has, of several).
     bool gyro(float& x, float& y, float& z) const;
     bool has_gyro() const;
+    // Whether the window has the keyboard's focus (headless: always). While
+    // another window has it, the buttons, keys and pads all read as nothing
+    // held, and no pad rumbles.
+    bool focused() const;
+    // iPadOS and iOS: the app isn't in front (the system's "will enter the
+    // background" until "did enter the foreground", as of the last poll).
+    // Nothing is presented meanwhile (the system allows no GPU work there);
+    // the caller should stop its own drawing too. Always false elsewhere.
+    bool in_background() const;
+    // The screen's shape, width over height: the window's drawing area (the
+    // desktop's, fullscreen), or the headless target's. 0 while minimised.
+    float screen_aspect() const;
+    // Resize a headless target, for the same aspect/resize path used by a window.
+    // Returns false for a window or an empty extent. Call on the display thread.
+    bool resize_headless(uint32_t width, uint32_t height);
+    // The refresh rate of the display the window is on, in Hz (its current
+    // mode, fullscreen or not); 0 headless or when the system doesn't say.
+    double refresh_rate() const;
+    double refresh_hz() const { return refresh_rate(); }
+    // If the mouse moved over the window since the last poll: where, over the
+    // picture last presented, -1 to 1 each way (y up; beyond 1 off the picture).
+    bool mouse_moved(float& x, float& y) const;
     // How far the mouse moved over the window during the last poll (window
     // pixels, y down), and whether its right button is held.
     void mouse_delta(float& dx, float& dy) const;
@@ -77,27 +127,32 @@ public:
     // The pointer hidden and held in the window, its movement still
     // reported (for games that steer with the mouse), or let go.
     void capture_mouse(bool on);
-    // Rumble on every pad, on or off. While it is on, call it again at each
-    // poll: it is asked of the pad a quarter of a second at a time, so that a
-    // program that stops stops the rumble. Off while another window has the
-    // focus.
+    // Rumble. While it is on, call it again at each poll: it is asked of the
+    // pad a third of a second at a time, so that a program that stops stops
+    // the rumble. Nothing while another window has the focus.
+    // On or off, on every pad.
     void rumble(bool on);
-    // The same with the two motors' strengths, 0 (off) to 1: `low` the large, slow motor (a DualShock 2's right
-    // one, 0-255 in the game's terms), `high` the small, fast one (its on/off left motor). Both 0: off.
+    // On every pad, with the two motors' strengths, 0 (off) to 1: `low` the large, slow motor (a DualShock 2's right
+    // one), `high` the small, fast one. Both 0: off.
     void rumble(float low, float high);
-    // Controllers the game reads some other way (its steering wheel: an SDL_JoystickID, which `excluded` says true
-    // for) aren't read as pads, nor rumbled, from the next poll; asked at every poll, so a binding changed in the
-    // menu takes effect at once. Wheels, pedals and throttles (SDL's joystick types) are never pads anyway. Empty:
-    // none beyond those.
-    void set_pad_excluded(std::function<bool(uint32_t)> excluded);
+    // On a player's pad (0 the first, as pad_state), 0 (off) to 1 (full), both motors alike.
+    void rumble(unsigned player, float strength);
+    void rumble(int player, float strength) { rumble(static_cast<unsigned>(player), strength); }  // (rumble(0, 0.5f))
     // Show a frame of RGBA8 pixels, at `aspect` (displayed width / height);
     // `lines`: the console picture's height in its own pixels (whole
     // multiples and the CRT's raster go by it). Black around it.
     void present(uint32_t width, uint32_t height, const uint8_t* rgba, float aspect, uint32_t lines);
     // Show an image drawn on this display's GPU (in TRANSFER_SRC_OPTIMAL
     // layout, with sampled usage and a colour view, its work submitted to the
-    // same queue before this call), the same way. It's left as it was given.
-    void present_image(VkImage image, VkImageView view, uint32_t width, uint32_t height, float aspect, uint32_t lines);
+    // same queue before this call). It is left as it was given. False means
+    // the window could not accept it, so the caller can retry the latest frame.
+    // `new_picture` false: the same picture again (a paused game under the
+    // menu), not counted in frame_times(). A nonzero source_revision names the
+    // contents of the view: presented again with the same revision, SMAA's and
+    // FSR's results are kept rather than done again. Give a new revision
+    // whenever the contents change (0: always done again).
+    bool present_image(VkImage image, VkImageView view, uint32_t width, uint32_t height, float aspect, uint32_t lines,
+                       bool new_picture = true, uint64_t source_revision = 0);
     // Two pictures: the television's, placed as above, and a second (the
     // one) in the window's bottom-right corner over it, at the size
     // set_inset gives (not drawn while that is 0). Uploaded, or drawn on this
@@ -125,32 +180,32 @@ public:
     // isn't over it. False when it isn't on that picture.
     bool mouse_on_inset(float& u, float& v) const;
     bool mouse_on_picture(float& u, float& v) const;
-    // Whether FSR 1 can be had here (its passes are compute shaders: post.hpp).
-    bool fsr_available() const;
-    // Whether the window has the keyboard's focus (headless: always).
-    bool focused() const;
-    // The sticks' dead zone, as a percentage of their travel from the centre (analog.hpp: round, not per axis).
-    void set_stick_deadzone(unsigned percent);
-    // Show the last picture again: between a slow game's pictures, or for a
-    // menu over a paused game. Not a new picture, so not counted in
-    // frame_times() (the next new one counts the time since the last).
-    void present_again();
+    // Show the last picture again, not as a new one (not counted in
+    // frame_times(): the next new one counts the time since the last): for a
+    // menu over a paused game. The last uploaded one (with its second, if it
+    // had one), or black before any. `drawn_too`: the last picture whatever it
+    // was, a drawn image too, which the caller keeps alive and unchanged until
+    // its next present (else a drawn image is never shown again from here).
+    void present_again(bool drawn_too = false);
     // The time until the next new picture isn't a frame time (a pause).
     void pause_frame_times();
+    // Whether FSR 1 can be had here (its passes are compute shaders: post.hpp).
+    bool fsr_available() const;
     // The intervals between new pictures presented (present and
     // present_image), over the last 20 s (frame_times.hpp).
     const FrameTimes& frame_times() const;
     // Fullscreen's mode, when it isn't the desktop's (or why it couldn't be
     // even): for the log. Empty otherwise.
     const std::string& mode_note() const;
-    // The refresh rate of the screen the window is on, in Hz (0 headless, or not known).
-    double refresh_hz() const;
-    // Since the last call: frames presented and the time spent waiting to
-    // present them (for the previous one to reach the screen, and for a
-    // swapchain image): with vsync, mostly the wait for the display.
+    // Since the last call: frames presented, the time spent waiting to present
+    // them (for the GPU, for the previous one to reach the screen, for a
+    // swapchain image; with vsync, mostly the wait for the display; attempts
+    // that timed out included), the waits that timed out (the picture dropped),
+    // and the uploads and effect passes recorded.
     struct PresentStats {
-        uint32_t presents = 0;
-        double wait_ms = 0;  // in all
+        uint32_t presents = 0, gpu_timeouts = 0, present_timeouts = 0, acquire_timeouts = 0;
+        uint32_t uploads = 0, smaa_passes = 0, fsr_passes = 0;
+        double wait_ms = 0;
     };
     PresentStats take_present_stats();
     // The lock every use of the GPU's queue takes, when other threads use it
@@ -175,8 +230,8 @@ public:
     const Picture& picture() const;
     bool fullscreen() const;
     void set_fullscreen(bool on);
-    // Whether the window went into or out of full screen since the last call
-    // (F11, Alt+Enter, the window system's own way): for the settings to keep.
+    // The window went into or out of full screen since the last call (F11, Alt+Enter, the menu,
+    // the window manager), so the setting can follow it.
     bool take_fullscreen_changed();
     // The displays connected, by name, and moving the window to one (empty: the main one).
     std::vector<std::string> monitors() const;

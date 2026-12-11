@@ -1,5 +1,5 @@
-// FSR 1's shader constants, computed by AMD's own code (GPUOpen, MIT: fetched when
-// the build is configured, shaders/post/third_party.txt) built for the CPU, as its sample does.
+// FSR 1's shader constants, computed by AMD's own code (MIT, its headers
+// fetched at configure time: host/THIRD_PARTY.md) built for the CPU, as its sample does.
 #include "fsr_constants.hpp"
 
 #if defined(__clang__)
@@ -30,8 +30,8 @@
 #include <math.h>
 #include <stdlib.h>
 #define A_CPU 1
-#include "fsr1/ffx_a.h"
-#include "fsr1/ffx_fsr1.h"
+#include "ffx_a.h"
+#include "ffx_fsr1.h"
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #elif defined(__GNUC__)

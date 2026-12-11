@@ -19,7 +19,7 @@ if(TARGET tokyobus_sound_iop)
 endif()
 if(QILIN_HOST AND TARGET tokyobus_window)
     target_compile_definitions(tokyobus_main PRIVATE TOKYOBUS_WINDOW=1)
-    target_link_libraries(tokyobus_main PUBLIC tokyobus_window tokyobus_gs_vk tokyobus_sound_host qilin_host)
+    target_link_libraries(tokyobus_main PUBLIC tokyobus_window tokyobus_gs_vk tokyobus_sound_host qilin_host_tokyobus)
 endif()
 qilin_game_target(tokyobus_main)
 

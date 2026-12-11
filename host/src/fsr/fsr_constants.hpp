@@ -1,6 +1,6 @@
-// FSR 1 (AMD FidelityFX Super Resolution, GPUOpen, MIT): the
-// constants its two compute passes take (shaders/post/fsr.comp, compiled into
-// post_shaders.inc).
+// FSR 1 (AMD FidelityFX Super Resolution, MIT): the
+// constants its two compute passes take (fsr.comp, compiled into
+// fsr_spirv.inc).
 #pragma once
 
 #include <cstdint>

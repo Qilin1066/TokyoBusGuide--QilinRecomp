@@ -1,14 +1,19 @@
-# The data folder the game's program finds without TOKYOBUS_SAVE_DIR or
-# QILIN_SAVE_DIR (Windows, host/src/paths.cpp), from each layout a download or
-# a build puts it in: a kit's work\<game>\ (this download's: both games) and
-# work\ (one game), with game.txt's data_folder and games\<game>.txt's over
-# it, and a program outside a kit. An unrelated working directory and a
-# Unicode path throughout. No game data. (From 18 Wheeler's.)
-#   PROGRAM: qilin_paths_test   GAME: the launcher's game name (tokyobus1)
-#   EXE: the game's program name (tokyobus_tbg1)   WORK: an absolute scratch folder
+# The data folder the game's program finds without the game's own variable
+# or QILIN_SAVE_DIR (Windows, paths.cpp), from each layout a download or a
+# build puts it in: a kit's work\ (one game) and work\<game>\ (several), with
+# game.txt's data_folder and games\<game>.txt's over it, and a program outside
+# a kit. An unrelated working directory and a Unicode path throughout. No game
+# data.
+#   PROGRAM: qilin_paths_test   WORK: an absolute scratch folder
+#   GAME: the data folder's name (QILIN_APP, or the launcher's game name that
+#         a program carrying several games gives set_app_name)
+#   EXE: the game's program name (GAME if not given)
 #   BESIDE: ON if the build keeps data beside a program outside a kit (QILIN_DATA_BESIDE)
-if(NOT DEFINED PROGRAM OR NOT DEFINED GAME OR NOT DEFINED EXE OR NOT DEFINED WORK OR NOT IS_ABSOLUTE "${WORK}")
-    message(FATAL_ERROR "PROGRAM, GAME, EXE and an absolute WORK folder are required")
+if(NOT DEFINED PROGRAM OR NOT DEFINED GAME OR NOT DEFINED WORK OR NOT IS_ABSOLUTE "${WORK}")
+    message(FATAL_ERROR "PROGRAM, GAME and an absolute WORK folder are required")
+endif()
+if(NOT DEFINED EXE OR EXE STREQUAL "")
+    set(EXE "${GAME}")
 endif()
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}/cwd")
@@ -28,9 +33,10 @@ function(check_paths executable expected)
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "The data folder of ${executable} isn't ${expected} (${result})")
     endif()
-    file(READ "${expected}/portable.txt" saved)
-    if(NOT saved STREQUAL "saved\n")
-        message(FATAL_ERROR "The file written wasn't kept in ${expected}")
+    file(READ "${expected}/${GAME}.ini" settings)
+    file(SIZE "${expected}/memory_card_a1.bin" card_size)
+    if(NOT settings STREQUAL "msaa = 4\n" OR NOT card_size EQUAL 128)
+        message(FATAL_ERROR "The settings or memory card weren't kept in ${expected}")
     endif()
 endfunction()
 
@@ -95,6 +101,6 @@ check_layout(shared-own shared user beside beside)
 check_layout(shared-own-user shared beside user user)
 check_layout(shared-own-silent shared beside none beside)
 check_layout(single-bad single elsewhere - refused)
-if(EXISTS "${appdata}" AND NOT EXISTS "${per_user}/portable.txt")
+if(EXISTS "${appdata}" AND NOT EXISTS "${per_user}/${GAME}.ini")
     message(FATAL_ERROR "Something other than the data folder was written to AppData")
 endif()

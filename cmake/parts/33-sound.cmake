@@ -27,7 +27,7 @@ endif()
 
 if(QILIN_HOST)
     add_library(tokyobus_sound_host STATIC tokyobus/src/sound_output_host.cpp)
-    target_link_libraries(tokyobus_sound_host PUBLIC tokyobus_sound qilin_host PRIVATE qilin_warnings)
+    target_link_libraries(tokyobus_sound_host PUBLIC tokyobus_sound qilin_host_tokyobus PRIVATE qilin_warnings)
 endif()
 
 if(TARGET tokyobus_iop)

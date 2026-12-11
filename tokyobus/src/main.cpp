@@ -664,6 +664,7 @@ int run(int argc, char** argv) {
         opt.fullscreen = settings.fullscreen;
         opt.monitor = settings.monitor;
         opt.picture = picture_of(settings);
+        opt.wheels_as_pads = false;  // (the game reads a wheel itself: pad_wheel_sdl.hpp)
         qilin::host::Display display(opt);
         display.set_stick_deadzone(settings.stick_deadzone);
         std::mutex queue;
@@ -882,7 +883,7 @@ int run(int argc, char** argv) {
                     display.present_image(pic.image, pic.view, pic.width, pic.height, pic.aspect, pic.lines);
                     if (menu.ok()) menu.frame_shown();  // (F9: a capture takes it)
                 } else if (menu.ok() && menu.is_open()) {
-                    display.present_again();
+                    display.present_again(true);  // (the last picture is GsVk's drawn image, kept as it is)
                 }
             }
             if (!presented) std::this_thread::sleep_for(std::chrono::milliseconds(1));  // (presenting waits for the display)

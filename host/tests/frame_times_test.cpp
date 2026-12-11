@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 using qilin::host::FrameTimes;
 
@@ -59,6 +60,90 @@ int main() {
     check(audio_rate_ratio(80, 40) > 1.0 && near(audio_rate_ratio(80, 40), 1.004), "sound over target");
     check(audio_rate_ratio(0, 40) < 1.0 && near(audio_rate_ratio(0, 40), 0.996), "sound under target");
     check(near(audio_rate_ratio(1000, 40), 1.005) && near(audio_rate_ratio(-1000, 40), 0.995), "sound speed bounded");
+
+    // The sound queue itself (frames of left and right; 40 aimed for, 80 the cap).
+    {
+        using qilin::host::AudioQueue;
+        AudioQueue large_callback(40, 80);
+        std::vector<int16_t> large_input(120), large_output(120);
+        bool large_dry = false;
+        large_callback.push(large_input.data(), 40);
+        check(large_callback.pull(large_output.data(), 60, large_dry) == 0 && !large_dry, "large callback waits for a full first buffer");
+        large_callback.push(large_input.data(), 20);
+        check(large_callback.pull(large_output.data(), 60, large_dry) == 60 && !large_dry, "large callback starts without immediately underrunning");
+        large_callback.clear();
+        large_callback.push(large_input.data(), 40);
+        large_output.resize(200);
+        check(large_callback.pull(large_output.data(), 100, large_dry) == 40 && large_dry, "a callback over capacity still gets available sound");
+        AudioQueue q(40, 80);
+        std::vector<int16_t> in(400), out(400);
+        for (size_t i = 0; i < in.size(); ++i) in[i] = static_cast<int16_t>(i);
+        bool dry = false;
+        // Nothing plays until the target's worth has gathered.
+        check(q.push(in.data(), 30) == 0 && q.pull(out.data(), 10, dry) == 0 && !dry && !q.playing(), "sound waits for its cushion");
+        check(q.push(in.data() + 60, 10) == 0 && q.pull(out.data(), 10, dry) == 10 && !dry && q.playing(), "sound starts at the target");
+        check(out[0] == 0 && out[1] == 1 && out[19] == 19 && q.size() == 30, "sound comes out oldest first");
+        // Steady: 5 in, 5 out, nothing lost and nothing dry.
+        size_t dropped = 0, dries = 0;
+        for (int i = 0; i < 1000; ++i) {
+            dropped += q.push(in.data(), 5);
+            q.pull(out.data(), 5, dry);
+            dries += dry;
+        }
+        check(dropped == 0 && dries == 0 && q.size() == 30, "a steady sound queue keeps its length");
+        // The device stops for a while (a dropout): the queue passes the cap once and comes back
+        // to the target, instead of staying that much longer.
+        dropped = 0;
+        for (int i = 0; i < 20; ++i) dropped += q.push(in.data(), 5);
+        check(dropped == 90 && q.size() == 40, "sound over the cap is dropped to the target");
+        // The game stops for a while: the queue runs dry once, plays nothing until the cushion is
+        // back, and a burst that catches up is cut to the target.
+        size_t got = 0;
+        dries = 0;
+        for (int i = 0; i < 20; ++i) got += q.pull(out.data(), 5, dry), dries += dry;
+        check(dries == 1 && !q.playing() && q.size() == 0, "the sound queue runs dry once");
+        check(q.push(in.data(), 20) == 0 && q.pull(out.data(), 5, dry) == 0 && !dry, "after a gap, the cushion first");
+        dropped = 0;
+        for (int i = 0; i < 20; ++i) dropped += q.push(in.data(), 5);
+        check(q.size() <= 80 && dropped > 0 && q.pull(out.data(), 5, dry) == 5, "a catching-up burst is cut to the target");
+        (void)got;
+    }
+
+    {
+        using qilin::host::AudioQueue;
+        AudioQueue queue(4, 8);
+        int16_t input[32], output[32]{};
+        for (size_t i = 0; i < std::size(input); ++i) input[i] = static_cast<int16_t>(i + 1);
+        bool dry = false;
+        queue.push(input, 6);
+        check(queue.pull(output, 4, dry) == 4 && !dry, "the ring advances by a partial pull");
+        queue.push(input + 12, 4);
+        size_t spans = 0, written = 0;
+        const size_t drained = queue.drain(6, dry, [&](const int16_t* data, size_t frames) {
+            ++spans;
+            std::copy_n(data, frames * 2, output + written);
+            written += frames * 2;
+        });
+        check(drained == 6 && spans == 2 && !dry && std::equal(output, output + 12, input + 8),
+              "the SDL-style drain gets both sides of a wrapped ring in order");
+
+        queue.clear();
+        queue.push(input, 6);
+        queue.pull(output, 4, dry);
+        queue.push(input + 12, 3);
+        queue.push(input + 18, 3);  // grow a ring that already wraps
+        check(queue.pull(output, 8, dry) == 8 && !dry && std::equal(output, output + 16, input + 8),
+              "ring growth preserves queued samples across the wrap");
+
+        queue.clear();
+        queue.push(input, 8);
+        queue.pull(output, 3, dry);
+        queue.set_limits(3, 4);
+        check(queue.size() == 5 && queue.push(input + 16, 2) == 4,
+              "lowering limits applies the new drop policy on the next push");
+        check(queue.pull(output, 3, dry) == 3 && !dry && std::equal(output, output + 6, input + 14),
+              "dropping stale samples keeps the newest old frame and the submitted frames");
+    }
 
     if (failures) return EXIT_FAILURE;
     std::puts("frame_times_test: ok");
