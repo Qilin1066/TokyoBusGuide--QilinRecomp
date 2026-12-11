@@ -22,10 +22,10 @@ jobs:
         include:
           # (Also the launcher's build test, required natively, and qilin.exe as an artifact.)
           - { name: windows-x64-msvc,         os: windows-2022, artifact: build/Release/qilin.exe }
-          - { name: linux-x64-gcc14,          os: ubuntu-24.04,     cc: gcc-14,   cxx: g++-14 }
-          - { name: linux-arm64-gcc14,        os: ubuntu-24.04-arm, cc: gcc-14,   cxx: g++-14 }
+          - { name: linux-x64-gcc14,          os: avrea-ubuntu-24.04-2-vcpu,     cc: gcc-14,   cxx: g++-14 }
+          - { name: linux-arm64-gcc14,        os: avrea-ubuntu-24.04-arm-2-vcpu, cc: gcc-14,   cxx: g++-14 }
           # AddressSanitizer and UndefinedBehaviorSanitizer over every test (any report fails the run).
-          - { name: linux-x64-clang19-asan-ubsan, os: ubuntu-24.04, cc: clang-19, cxx: clang++-19, sanitize: true }
+          - { name: linux-x64-clang19-asan-ubsan, os: avrea-ubuntu-24.04-2-vcpu, cc: clang-19, cxx: clang++-19, sanitize: true }
           # macOS: the runtime is built for 10.15 (CMakeLists.txt's default), on Apple silicon and Intel.
           - { name: macos-arm64,              os: macos-15 }
           - { name: macos-x64,                os: macos-15-intel }
@@ -115,7 +115,7 @@ jobs:
   # TSan's memory layout allows: lowered for the run. No suppressions: a report fails the run.
   tsan:
     name: linux-x64-tsan
-    runs-on: ubuntu-24.04
+    runs-on: avrea-ubuntu-24.04-2-vcpu
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -151,7 +151,7 @@ jobs:
   ee-decoder:
     timeout-minutes: 60
     name: ee-decoder-sweep
-    runs-on: ubuntu-24.04
+    runs-on: avrea-ubuntu-24.04-2-vcpu
     steps:
       - uses: actions/checkout@v5
       - name: Annotate compiler messages
