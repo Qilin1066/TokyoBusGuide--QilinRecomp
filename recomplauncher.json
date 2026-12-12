@@ -1,0 +1,195 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Tokyo Bus Guide",
+  "repo": "Qilin1066/TokyoBusGuide--QilinRecomp",
+  "inputs": [
+    {
+      "id": "tokyobus1",
+      "label": "Tokyo Bus Guide (SLPM_650.32, revision 1.04)",
+      "help": "Select the ISO of the Japanese PS2 release. Keep the image for play and updates.",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso"
+          ]
+        }
+      ],
+      "check": {
+        "iso9660": "SLPM_650.32"
+      }
+    },
+    {
+      "id": "tokyobus2",
+      "label": "Tokyo Bus Guide 2 (SLPM_659.82, revision 1.02)",
+      "help": "Select the ISO of the Japanese PS2 release. Keep the image for play and updates.",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso"
+          ]
+        }
+      ],
+      "check": {
+        "iso9660": "SLPM_659.82"
+      }
+    }
+  ],
+  "start": {
+    "program": [
+      "Play Tokyo Bus Guide.exe",
+      "Play Tokyo Bus Guide",
+      "Tokyo Bus Guide.app"
+    ],
+    "args": [
+      "--recomplauncher-play"
+    ]
+  },
+  "prepare": {
+    "program": [
+      "Play Tokyo Bus Guide.exe",
+      "Play Tokyo Bus Guide",
+      "Tokyo Bus Guide.app"
+    ],
+    "args": [
+      "--recomplauncher-prepare",
+      "--disc=tokyobus1:{input:tokyobus1}",
+      "--disc=tokyobus2:{input:tokyobus2}"
+    ],
+    "label": "Build the recomp from your game files"
+  },
+  "config": [
+    {
+      "id": "tokyobus1",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/tokyobus1/tokyobus.ini"
+        }
+      ]
+    },
+    {
+      "id": "tokyobus2",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/tokyobus2/tokyobus.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "tokyobus1_fullscreen",
+      "label": "Fullscreen",
+      "in": "tokyobus1",
+      "group": "Tokyo Bus Guide",
+      "defaults": {
+        "display/fullscreen": "false"
+      },
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display/fullscreen": "false"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display/fullscreen": "true"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tokyobus1_volume",
+      "label": "Volume",
+      "in": "tokyobus1",
+      "group": "Tokyo Bus Guide",
+      "slider": {
+        "key": "sound/volume",
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    },
+    {
+      "id": "tokyobus2_fullscreen",
+      "label": "Fullscreen",
+      "in": "tokyobus2",
+      "group": "Tokyo Bus Guide 2",
+      "defaults": {
+        "display/fullscreen": "false"
+      },
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display/fullscreen": "false"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display/fullscreen": "true"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tokyobus2_volume",
+      "label": "Volume",
+      "in": "tokyobus2",
+      "group": "Tokyo Bus Guide 2",
+      "slider": {
+        "key": "sound/volume",
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    }
+  ],
+  "games": [
+    {
+      "id": "tokyobus1",
+      "name": "Tokyo Bus Guide",
+      "args": [
+        "--game=tokyobus1"
+      ],
+      "inputs": [
+        "tokyobus1"
+      ],
+      "saves": [
+        "{data}/tokyobus1/memcards"
+      ]
+    },
+    {
+      "id": "tokyobus2",
+      "name": "Tokyo Bus Guide 2",
+      "args": [
+        "--game=tokyobus2"
+      ],
+      "inputs": [
+        "tokyobus2"
+      ],
+      "saves": [
+        "{data}/tokyobus2/memcards"
+      ]
+    }
+  ],
+  "folders": {
+    "logs": [
+      {
+        "path": "{data}/tokyobus1"
+      },
+      {
+        "path": "{data}/tokyobus2"
+      }
+    ]
+  }
+}
