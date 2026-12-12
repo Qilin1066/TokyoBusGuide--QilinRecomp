@@ -184,6 +184,13 @@ the patched entries (`kEePatchedEntries`): the machine compares the code with th
 redirects an entry that holds `j target; nop` and stops the game on any other change to code (docs/machine.md).
 tbg2 has no such patcher.
 
+### Entries the port replaces
+
+`GameInfo::port_entries` (`recomp/src/identify.cpp`, per build) lists functions the port may run natively instead
+(tbg2: `0x194fe0` and `0x1c3990`, its frame rate: docs/machine.md, "Frame rate"). `qilin lift` gives them the patched
+entries' redirect check (`Cfg::set_port_entries`; an address that isn't a function start stops the lift) and lists
+them in `ee_functions.cpp` as `kEePortEntries`/`kEePortEntryCount`; nothing else changes in the lifted code.
+
 ## Verification
 
 - `qilin_ee_test`: decoder text, the control-flow pass and lifting shapes on small programs (switch, delay slot

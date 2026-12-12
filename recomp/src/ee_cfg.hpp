@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -101,6 +102,11 @@ public:
     // the patcher's shape (a function that builds `0x08000000 | x >> 2` and stores it) and the {site, target} table
     // it reads (pairs of function starts, ended by a zero word). tbg1: malloc/free/realloc/calloc to its pool.
     const std::map<uint32_t, uint32_t>& patched_entries() const { return patched_; }
+    // Functions the port may run natively in place of the game's (identify.hpp's GameInfo::port_entries: tbg2's
+    // frame rate, docs/machine.md "Frame rate"): lifted with the patched entries' redirect check, which the machine
+    // answers. Throws std::runtime_error for an address that isn't a function start.
+    void set_port_entries(std::span<const uint32_t> entries);
+    const std::set<uint32_t>& port_entries() const { return port_; }
     Insn insn(uint32_t a) const;
     uint32_t word(uint32_t a) const;
     std::string summary() const;
@@ -129,6 +135,7 @@ private:
     std::vector<DataPointer> data_pointers_;
     std::set<uint32_t> table_words_;  // addresses of jump table entries
     std::map<uint32_t, uint32_t> patched_;  // site -> target
+    std::set<uint32_t> port_;               // GameInfo::port_entries
     std::set<uint32_t> rejected_;     // weak starts whose code didn't decode or ran into the next function
     Coverage coverage_;
     int rounds_ = 0;

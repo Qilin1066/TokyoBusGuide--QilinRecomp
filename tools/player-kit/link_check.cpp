@@ -4,9 +4,8 @@
 // the lifted code. Started with no disc, the program stops at once with its usage (exit 2).
 //
 // The tables' names are docs/architecture.md's ("Interfaces between the parts"): kEeFunctions/kEeFunctionCount,
-// kEeCodeAreas and kEePatchedEntries (the lifter's, part C), kVuPrograms/kVuProgramCount (the VU translator's, part E)
-// and kTokyobusGameKey (main.cpp). If their declarations move, this
-// file follows them.
+// kEeCodeAreas, kEePatchedEntries and kEePortEntries (the lifter's, part C), kVuPrograms/kVuProgramCount (the VU
+// translator's, part E) and kTokyobusGameKey (main.cpp). If their declarations move, this file follows them.
 #include <cstddef>
 #include <cstdint>
 
@@ -19,6 +18,8 @@ extern const uint32_t kEeCodeAreas[][2] = {{0, 0}};
 extern const size_t kEeCodeAreaCount = 0;
 extern const uint32_t kEePatchedEntries[][2] = {{0, 0}};
 extern const size_t kEePatchedEntryCount = 0;
+extern const uint32_t kEePortEntries[] = {0};
+extern const size_t kEePortEntryCount = 0;
 extern const qilin::rt::vu::ProgramEntry kVuPrograms[] = {{}};
 extern const size_t kVuProgramCount = 0;
 // A real key, so that the program gets as far as its usage line (exit 2) rather than stopping at "unknown game key".

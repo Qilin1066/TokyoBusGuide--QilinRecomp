@@ -296,6 +296,26 @@ two images, which are left in TRANSFER_SRC_OPTIMAL for `present_image`. SMAA/FSR
 - Write-backs submit and wait, which is the only CPU/GPU stall.
 - vsync submits without waiting.
 
+### Anti-aliasing
+
+The renderer's own: supersampling by `render_resolution` (2-4x, or as the window holds), shown at the window's size
+by the host; SMAA 1x on the composed picture (the host's). MSAA was looked at (2026-12-12) and left out: every path
+that touches a target would need a multisampled form, and the GS's tricks lean on them every frame:
+- uploads from local memory go through a 1x staging image and `vkCmdBlitImage`, depth through
+  `vkCmdCopyBufferToImage`: neither takes a multisampled image, so both would become draws (depth through
+  `gl_FragDepth`);
+- write-backs (`vkCmdCopyImageToBuffer`) need a resolved image first, colour by `vkCmdResolveImage` (an average, where
+  the GS's sample at x.0 is what local memory should get), depth by a render pass's depth resolve (sample 0);
+- a target sampled as a texture (render-to-texture: tbg2's mirror and boarding panels, full-screen copies) and the
+  display's compose would read a resolved copy kept per target and made again whenever the target was drawn;
+- shader blending, DATE and feedback textures read a copy of the target as the framebuffer: per sample, that is a
+  multisampled copy read with `texelFetch(..., gl_SampleID)` and those pipelines run per sample (sample shading), so
+  each sample still reads what was there before it;
+- 16-bit targets' 5-bit values and alpha 0x80/0 averaged at edges, and every specialisation doubled by the sample
+  count (the pipeline cache).
+Supersampling has none of that (each scaled pixel is a real GS pixel, read back at x.0 as now) and costs only fill
+rate; a better downscale filter than the host's bilinear (host/, Toy Commander's) is where the gain is.
+
 ### Tests and tolerance
 
 `gs_vk_test` (headless, skipped with exit 77 when there is no Vulkan 1.3 device) runs the same scenes on a software

@@ -439,6 +439,7 @@ bool Menu::script(const std::string& action) {
         s_ = next;
         display_.set_picture(picture_of(s_));
         render_changed();
+        if (hooks_.game_frame_rate_changed) hooks_.game_frame_rate_changed(s_.game_frame_rate);
         controls_changed_ = true;
         return true;
     }
@@ -737,6 +738,15 @@ void Menu::performance_page() {
         if (ImGui::Combo("Frame rate", &rate, kRates, 2)) s_.frame_rate = rate ? kFrameRateDisplay : kFrameRateOriginal;
         ImGui::TextDisabled(s_.frame_rate == kFrameRateDisplay ? "(no judder on a 60 Hz display; the game runs 0.1%% faster)"
                                                                : "(the console's own pace)");
+        static const char* const kGameRates[] = {"Original (30 while driving, 60 in the menus)", "60 (driving too)"};
+        int game_rate = s_.game_frame_rate == kGameFrameRate60 ? 1 : 0;
+        if (ImGui::Combo("Game's frame rate", &game_rate, kGameRates, 2)) {
+            s_.game_frame_rate = game_rate ? kGameFrameRate60 : kGameFrameRateOriginal;
+            if (hooks_.game_frame_rate_changed) hooks_.game_frame_rate_changed(s_.game_frame_rate);
+        }
+        ImGui::TextDisabled(!hooks_.game_frame_rate_supported ? "(Tokyo Bus Guide 2 only: this game steps a fixed amount a picture)"
+                            : s_.game_frame_rate == kGameFrameRate60 ? "(the game's own timing follows; a slower PC keeps the game's speed)"
+                                                                     : "(the game's own)");
     }
     ImGui::SeparatorText("Latency");
     ImGui::Checkbox("Vsync (off: the lowest latency, may tear)", &s_.vsync);

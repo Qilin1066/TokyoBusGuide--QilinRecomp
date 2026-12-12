@@ -232,6 +232,45 @@ void test_scheduler() {
                 static_cast<unsigned long long>(kernel::stats().vblanks), static_cast<unsigned long long>(kernel::stats().interrupts));
 }
 
+// --- the port's natives (Machine::replace, call_game) ---------------------------------------------------------------
+
+int g_game_calls = 0, g_native_calls = 0;
+// A function as the lifter makes a port entry: the redirect check first.
+void port_game(Cpu& c) {
+    if (const qilin::rt::ee::GuestFn r = c.bus->redirect(0x00200000)) {
+        r(c);
+        return;
+    }
+    ++g_game_calls;
+    c.gpr[2].d[0] = 1;
+}
+void port_native(Cpu& c) {
+    ++g_native_calls;
+    machine().call_game(0x00200000, c);  // the game's own, once
+    c.gpr[2].d[0] += 10;
+}
+const FunctionEntry kPortFunctions[] = {{0x00200000, port_game}};
+
+void test_port_entries() {
+    Machine& m = machine();
+    m.set_functions(kPortFunctions, std::size(kPortFunctions));
+    const uint32_t entries[] = {0x00200000};
+    m.set_port_entries(entries);
+    Cpu c{};
+    m.init_cpu(c, nullptr);
+    port_game(c);
+    CHECK(g_game_calls == 1 && g_native_calls == 0 && c.gpr[2].d[0] == 1);
+    m.replace(0x00200000, port_native);
+    port_game(c);
+    CHECK(g_game_calls == 2 && g_native_calls == 1 && c.gpr[2].d[0] == 11);
+    port_game(c);  // the native again: call_game's way round was for one call only
+    CHECK(g_game_calls == 3 && g_native_calls == 2 && c.gpr[2].d[0] == 11);
+    m.replace(0x00200000, nullptr);
+    port_game(c);
+    CHECK(g_game_calls == 4 && g_native_calls == 2 && c.gpr[2].d[0] == 1);
+    m.set_port_entries({});
+}
+
 // --- DMA chains ------------------------------------------------------------------------------------------------------
 
 std::vector<U128> g_gif_out;
@@ -488,6 +527,7 @@ void test_vif_dma() {
 }  // namespace
 
 int main() {
+    test_port_entries();
     test_eret();
     test_perf_counters();
     test_unpack();

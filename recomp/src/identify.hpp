@@ -24,6 +24,9 @@ struct GameInfo {
     // Files a trimmed image may lack (padding the game never reads), and files a folder must hold (disc paths).
     std::span<const std::string_view> padding;
     std::span<const std::string_view> required;
+    // Functions the port may run natively in place of the game's (the lifter gives them the redirect check, the
+    // machine registers the natives: tbg2's frame rate, docs/machine.md "Frame rate").
+    std::span<const uint32_t> port_entries;
 };
 
 std::span<const GameInfo> known_games();

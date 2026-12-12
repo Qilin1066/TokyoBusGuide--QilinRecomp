@@ -23,7 +23,7 @@ running with this data folder" on stderr and in a message box (none with `TOKYOB
 | Section | Keys (default) |
 |---|---|
 | `[display]` | `preset` (original; low-end; desktop sets render 3x, anisotropy 16, SMAA), `fullscreen`, `monitor`, `scaling`, `smooth`, `look`, `scanlines`, `mask`, `render_resolution` (1; 1-4 or `window`), `aspect_ratio` (4:3; 16:9, 16:10, 21:9, 32:9, auto), `hud` (middle; edges, stretched), `hud_placement` (original; custom with `hud_inset_x`, `hud_inset_y` 0-25), `anisotropy` (1), `texture_packs` (true), `dump_textures`, `smaa`, `fsr`, `sharpness` (80), `gpu` |
-| `[performance]` | `frame_rate` (original; display), `vsync`, `low_latency`, `match_refresh`, `variable_refresh`, `performance_overlay` |
+| `[performance]` | `frame_rate` (original; display), `game_frame_rate` (original; 60: tbg2 only, docs/machine.md "Frame rate"), `vsync`, `low_latency`, `match_refresh`, `variable_refresh`, `performance_overlay` |
 | `[controls]` | `rumble` (true), `rumble_strength` (100), `stick_deadzone` (15), and one line per DualShock 2 control: a list of `pad:<button>`, `key:<name>`, `mouse` |
 | `[sound]` | `volume` (100), `stereo` (true), `mute_unfocused`, `device` |
 | `[console]` | `time_zone` (540 minutes: Japan, the console's) |

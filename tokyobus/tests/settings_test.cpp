@@ -85,6 +85,7 @@ int main() {
     changed.smooth = false;
     changed.smaa = true, changed.fsr = true, changed.sharpness = 35, changed.anisotropy = 8, changed.render_resolution = 3;
     changed.texture_packs = false, changed.dump_textures = true, changed.aspect_ratio = "21:9", changed.frame_rate = kFrameRateDisplay;
+    changed.game_frame_rate = kGameFrameRate60;
     changed.hud = "stretched", changed.hud_placement = "custom", changed.hud_inset_x = 12, changed.hud_inset_y = 25;
     changed.look = host::Look::crt;
     changed.scanlines = 45, changed.mask = 0;
@@ -100,7 +101,8 @@ int main() {
     check(settings_text(back) == settings_text(changed), "changed settings read back differently");
     check(back.fullscreen && back.monitor == "DELL U2720Q" && back.scaling == host::Scaling::integer && !back.smooth &&
               back.look == host::Look::crt && back.scanlines == 45 && back.mask == 0 && back.smaa && back.fsr && back.sharpness == 35 &&
-              back.anisotropy == 8 && back.render_resolution == 3 && !back.texture_packs && back.dump_textures && back.aspect_ratio == "21:9" && back.frame_rate == kFrameRateDisplay,
+              back.anisotropy == 8 && back.render_resolution == 3 && !back.texture_packs && back.dump_textures && back.aspect_ratio == "21:9" && back.frame_rate == kFrameRateDisplay &&
+              back.game_frame_rate == kGameFrameRate60 && d.game_frame_rate == kGameFrameRateOriginal,
           "the window and the picture");
     check(!back.vsync && !back.low_latency && !back.match_refresh && back.variable_refresh && back.gpu == "NVIDIA GeForce RTX 4070" && back.performance_overlay,
           "vsync, the refresh, the device, the frame times");
@@ -139,6 +141,7 @@ int main() {
     check(refused("[performance]\nvsync = yes\n", "line 2:"), "a switch that isn't true or false");
     check(refused("[display]\nvsync = true\n", "line 2:"), "vsync is [performance]'s now, not [display]'s");
     check(refused("[performance]\nframe_rate = 120\n", "line 2:"), "a frame rate there isn't");
+    check(refused("[performance]\ngame_frame_rate = 120\n", "line 2:"), "a game frame rate there isn't");
     check(refused("[display]\nrender_resolution = 5\n", "line 2:"), "a render resolution over 4");
     check(refused("[controls]\nrumble_strength = 101\n", "line 2:"), "a rumble over 100%");
     check(refused("[display]\n\nscanlines = 101\n", "line 3:"), "scanlines over 100");

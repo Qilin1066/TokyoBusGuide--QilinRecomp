@@ -25,6 +25,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - **The window shows a new picture as soon as the GS's thread composes it**, woken by it, instead of finding it after
   a 1 ms sleep (often 2 on Windows). Tbg2Drive in the window, two runs each: 1% low 36.7-38.7 to 41.1-42.6 fps
   presented (the lowest 20 s window 25.1-33.1 to 35.7-37.2), 59.83 to 59.90 fps.
+- **Smoother edges at a higher render resolution** (shared `host/shaders/plain.frag`, from Toy Commander): where the picture is drawn larger than the window shows it (`render_resolution` above the window's), each window pixel is now the average of the frame's pixels under it, in linear light, instead of one bilinear tap that skipped most of them. `qilin_vktest` checks a 4x picture of one-pixel stripes comes out as their average.
+- SMAA runs at its ULTRA preset (was HIGH): fainter edges found, and long and diagonal edges followed further.
 - tbg2 runs its street view at 24-26 game frames a second instead of 7.3 (the boarding view 21-23 instead of 8.3,
   the menus 53-58 instead of 28-57; docs/machine.md):
   - `qilin vu` computes the MAC and status flags only where a flag instruction (or the program's end, if any program
@@ -66,6 +68,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- `[performance] game_frame_rate = original | 60` (the Performance page's "Game's frame rate"): Tokyo Bus Guide 2
+  drives at 60 too, by its own frame-rate setting (`SetFrameRate` 0x194fe0 and the float its timing multiplies by,
+  0x1eaab8): the port gives the game one vertical blank a picture where it asks for two, and each frame the blanks the
+  last one took, so a PC that can't keep 60 still runs the game at its own speed (on the street, VU1-bound here:
+  30-31 game frames a second with the in-game clock on time; `original` made 23-30 in different runs, and at 23 its
+  clock ran 26% slow). Applies at once. Tokyo Bus Guide keeps its own rate: it steps everything a fixed amount a picture (docs/machine.md, "Frame
+  rate").
+- Functions the port runs in place of the game's: `GameInfo::port_entries` per build, lifted with the patched entries'
+  redirect check (`kEePortEntries` in `ee_functions.cpp`), `Machine::replace` and `Machine::call_game`. The games
+  must be lifted again with this `qilin`.
 - `qilin_vu_fast_test`: the VU fast path against the exact model over edge values and millions of random pairs.
   `qilin_vu_difftest` also runs programs whose flags are dead at the end. `gs_draw_test` covers block-aligned uploads.
 - `TOKYOBUS_VU_RECORD` / `TOKYOBUS_VU_REPLAY` (development aids): record VU1 runs from a game session, replay them with

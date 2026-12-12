@@ -4,6 +4,7 @@
 #include <cstring>
 #include <print>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -166,6 +167,29 @@ void test_cfg_and_lift() {
     if (failures) std::println(stderr, "{}", cfg.summary());
 }
 
+// A port entry (a function the port may run natively): lifted with the redirect check first; other functions without.
+void test_port_entries() {
+    const ps2::LoadedImage img = program();
+    ee::Cfg cfg(img);
+    const uint32_t entries[] = {0x00100050};
+    cfg.set_port_entries(entries);
+    CHECK(cfg.port_entries().contains(0x00100050));
+    const ee::Lifted leaf = ee::lift(cfg, cfg.functions().at(0x00100050));
+    CHECK(leaf.ok);
+    CHECK(leaf.code.find("c.bus->redirect(0x00100050u)") != std::string::npos);
+    const ee::Lifted main_fn = ee::lift(cfg, cfg.functions().at(0x00100000));
+    CHECK(main_fn.code.find("redirect") == std::string::npos);
+    bool threw = false;
+    try {
+        const uint32_t inside[] = {0x00100010};
+        cfg.set_port_entries(inside);
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    CHECK(threw);
+    if (failures) std::println(stderr, "{}", leaf.code);
+}
+
 // The shapes of non-local control and checked returns (their behaviour: qilin_ee_progtest):
 //   main: a frame pointer, a call to restore, an add that can overflow, and a landing pad after `b`;
 //   restore: s8 and sp from the buffer at a0, then `jr a1` (a longjmp's shape);
@@ -242,6 +266,7 @@ void test_nonlocal_shapes() {
 int main() {
     test_decoder();
     test_cfg_and_lift();
+    test_port_entries();
     test_nonlocal_shapes();
     if (failures) {
         std::println(stderr, "{} check(s) failed", failures);

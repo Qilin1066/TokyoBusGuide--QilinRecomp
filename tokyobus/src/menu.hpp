@@ -37,6 +37,10 @@ public:
         // The renderer's settings changed (anisotropy, texture packs; the rest are read at the start): the main loop
         // hands them to the renderer (part F).
         std::function<void(const RenderSettings&)> render_changed;
+        // The game's frame rate changed (game_frame_rate, frame_rate.hpp's set_game_frame_rate); `..._supported`: the
+        // game can run at 60 throughout (tbg2), else the choice is shown but the game keeps its own.
+        std::function<void(unsigned)> game_frame_rate_changed;
+        bool game_frame_rate_supported = false;
         // Read the texture packs' load folder again (texture_packs.hpp's reload).
         std::function<void()> reload_texture_packs;
         // What the machine knows, for F9's capture (info.txt): a few lines, or empty.

@@ -50,6 +50,13 @@ compared with the ELF's bytes. An entry the lifter lists as patched (`kEePatched
 realloc, calloc) that now holds `j target; nop` is redirected through `Bus::redirect` to the function lifted at the
 target (and back if restored); any other change to code stops the game naming the address.
 
+**Functions the port replaces** (`Machine::set_port_entries`, `replace`, `call_game`): the lifter gives the functions
+a game's `GameInfo::port_entries` lists (`recomp/src/identify.cpp`; `kEePortEntries` in `ee_functions.cpp`) the same
+redirect check as the patched entries. `Machine::replace(address, native)` makes the check run the native instead
+(only for a listed entry: any other address stops the game, naming the lifter as out of date), and the native calls
+the game's own function with `call_game`, which lets that one call through. A game lifted without the entry
+(an older `qilin`) stops at `replace` rather than running without the native.
+
 **Clock** (`kernel.cpp`, `timer.cpp`): the vertical blank from the host clock at 59.94 Hz (VBLANK start, the GS's
 vsync (present) and the IOP's frame work (pads) first; VBLANK end 22.5 lines later), the timers' compare/overflow
 interrupts (counters computed from the host clock at BUSCLK, /16, /256 or HBLANK; gating stops the game), alarms
@@ -77,6 +84,55 @@ interrupt bit raises the VIF's INTC cause and stalls the VIF (and its DMA channe
 
 **IPU**: not used by either game (no IPU register or IPU DMA channel reference in either ELF, no MPEG/PSS file on
 either disc listing, no MPEG library strings). Left out: an IPU register access or IPU DMA stops the game.
+
+## Frame rate
+
+`[performance] game_frame_rate` (`original`, `60`; `frame_rate.{hpp,cpp}`): the game's own pictures a second, or 60
+throughout where the game can do it. Neither game measures time: each steps its world by a fixed amount a picture.
+
+**tbg2: possible, by its own setting.** `SetFrameRate(n)` (EE `0x194fe0`, 11 callers) stores n, the vertical blanks
+a picture, at `0x1e54740` (the main loop `0x1c38f0` passes it to its wait `0x12faf0`: timer 1 until `table[n] - 30`
+lines, the table at `0x1f16b0` = 0, 260, 524, ...; then `0x1c3990` waits for the GS paths and sceGsSyncV and starts
+the frame's VIF1 chain), n as a float at `0x1eaab8` (1.0-6.0 through a jump table; anything else 1.0), and calls
+`0x1c3850` when n changes. The menus ask for 1, driving for 2. The float is read in 77 places in 26 functions (the
+most in `0x1676b0`, 19, and `0x163380`, 11): the game's timing is written for any n. At 60 both are natives:
+- `0x194fe0`: the game's own, given 1 where the game asks for 2-6, returning the n the game asked for before (callers
+  keep it to put it back: the scenes' records at +136, +176, +548, +6476);
+- `0x1c3990`: the game's own, then a changed choice applied through the game's setter (from the menu: at the next
+  frame, logged), then, while the game asked for more than 1 and runs at 1, the float set to the vertical blanks
+  the last frame took (counted at each frame's start, at least 1, at most what the game asked for). A frame that
+  takes two blanks is stepped two blanks' worth, so a PC that can't keep 60 still runs the game at its own speed
+  instead of slower.
+
+Measured (tbg2 1.02, the window, GTX 1080 Ti, Tbg2Drive's inputs to the street; the in-game clock (HUD "NOW") read
+from the game's pictures against the shots' wall times, one-second resolution):
+
+| | street, game frames a second (VIF1 chains) | in-game clock over 27 s of wall time |
+|---|---|---|
+| original, two runs | 22-23.6 (with the HUD clock: 20 s, the game 26% slow, its 2-blank frames often taking 3); another 28.8-30 | |
+| 60, two runs | 30.6-31.8 | 26-27 s, 27 s |
+| original, switched to 60 from the menu at 100 s and back at 115 s (`TOKYOBUS_MENU set=`) | 29.8-30 throughout | |
+
+The street is bound by VU1 on this PC (docs/vu.md), so at 60 it makes 30-31 game frames a second (frames of one
+and two blanks), stepped by the blanks they took; the menus run at 60 either way. The switch is logged ("frame
+rate: the game asked for a picture every 2 vertical blanks, runs at 1", then "at 2"). A street at 60 game frames a
+second needs the VU1 program about twice as fast; that, not the game, is what is left.
+The bus's physics follows the float: accelerating from the stop (R1 held 8 s from picture 8300), both read about
+38-40 km/h at the same in-game second (12:04:35) with the distance covered about the same (18.6 m at 40 km/h,
+20.7 m at 38 km/h), though `original` made 23 frames a second and `60` 31 of mixed one- and two-blank steps.
+
+**tbg1: not possible without rewriting its timing.** It paces itself (`0x139180`, once a frame from the main loop
+`0x11e1a0`): with the byte at `0x30a7d0` 1 (driving) it spins on PCR0 (`0x139174`) until 0x762400 cycles (26.25 ms),
+with 0 (menus) until 0x400000 (14.2 ms), then flips at the next vertical blank (30 and 60 pictures a second). Nothing
+else reads PCR0; the VBLANK counter its handler keeps (`gp-0x6e84`, set by `0x16a7b0`) is only waited on for the next
+blank (`0x16a760`, `0x168404`), never subtracted; there is no per-frame time float (none of 1/30, 1/60 or the frame
+count as a float in its code or data, no store of 1.0/2.0 to one place as tbg2's setter does). The mode byte's only
+other readers are the fades (`0x10f820`, `0x10f9a0`), which take a duration in pictures and double it in the menus:
+the game counts its time in pictures and adjusts by hand where it changes rate. Running it at 60 would mean finding
+and halving every per-picture step of the bus, the traffic, the passengers, the clock and the animations.
+Checked by running its driving at its menus' pace (a temporary native at `0x139180` clearing the mode byte for the
+call): 60 flips a second while driving, and the HUD clock went on 10 s every 300 pictures in both runs, so 2x
+real time at 60 (10 s of game time in 5 s of wall time) against 1x at 30.
 
 ## Kernel calls
 
@@ -107,7 +163,8 @@ kernel doesn't serve and the game installed a lifted handler for is called throu
 `tokyobus_machine_test` (ctest): the scheduler through the kernel's calls with C++ "guest functions" (priority
 preemption at StartThread and SignalSema, same-priority order and RotateThreadReadyQueue, sleep/wakeup, an alarm, a
 VBLANK handler signalling a semaphore, ReferThreadStatus, TerminateThread/DeleteThread, SetupThread/SetupHeap and argv,
-Exit); a DMA source chain through cnt/next/ref/call/cnt/ret/end, IRQ+TIE, normal mode, SPR interleave; 4000 random VIF
+Exit); a port entry's native run in place of the function, calling the game's own once through `call_game`, and
+the function's own again once the native is taken away; a DMA source chain through cnt/next/ref/call/cnt/ret/end, IRQ+TIE, normal mode, SPR interleave; 4000 random VIF
 UNPACKs (every format, mask, mode, cycle, FLG, split at random word boundaries) against `machine_vif_ref.hpp`, written
 separately (a bit-stream reader and an explicit write-cycle walk); a VIF1 chain with TTE, OFFSET/BASE double buffering,
 MPG, MSCAL with the interrupt bit (stall, FBRST.STC, the chain goes on), DIRECT.

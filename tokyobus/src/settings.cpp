@@ -215,6 +215,7 @@ host::Picture picture_of(const Settings& s) {
 }
 
 const char* frame_rate_text(unsigned frame_rate) { return frame_rate == kFrameRateDisplay ? "display" : "original"; }
+const char* game_frame_rate_text(unsigned game_frame_rate) { return game_frame_rate == kGameFrameRate60 ? "60" : "original"; }
 
 namespace {
 
@@ -354,6 +355,10 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (v == "original") s.frame_rate = kFrameRateOriginal;
                 else if (v == "display") s.frame_rate = kFrameRateDisplay;
                 else return fail("frame_rate is original or display");
+            } else if (name == "game_frame_rate") {
+                if (v == "original") s.game_frame_rate = kGameFrameRateOriginal;
+                else if (v == "60") s.game_frame_rate = kGameFrameRate60;
+                else return fail("game_frame_rate is original or 60");
             } else if (name == "vsync") {
                 if (!boolean(s.vsync)) return false;
             } else if (name == "low_latency") {
@@ -365,7 +370,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
             } else if (name == "performance_overlay") {
                 if (!boolean(s.performance_overlay)) return false;
             } else {
-                return fail("[performance] has no '" + name + "' (frame_rate vsync low_latency match_refresh variable_refresh performance_overlay)");
+                return fail("[performance] has no '" + name + "' (frame_rate game_frame_rate vsync low_latency match_refresh variable_refresh performance_overlay)");
             }
             return true;
         }
@@ -530,6 +535,9 @@ std::string settings_text(const Settings& s) {
         "# frame_rate: original (an NTSC console's 59.94 frames a second) or display (paced by a display near\n"
         "# 60 Hz instead: no judder there, the game 0.1% faster).\n"
         "frame_rate = " + frame_rate_text(s.frame_rate) + "\n"
+        "# game_frame_rate: original (the game's own: Tokyo Bus Guide 2 drives at 30 frames a second) or 60\n"
+        "# (Tokyo Bus Guide 2 drives at 60 too, by its own frame-rate setting; Tokyo Bus Guide has its own only).\n"
+        "game_frame_rate = " + game_frame_rate_text(s.game_frame_rate) + "\n"
         "# vsync: true, no tearing; false, the lowest latency. low_latency: with vsync, at most one frame\n"
         "# waiting for the display.\n"
         "vsync = " + b(s.vsync) + "\n"

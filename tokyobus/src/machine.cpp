@@ -109,6 +109,34 @@ void Machine::set_code_map(std::span<const uint32_t[2]> areas, std::span<const u
     patches_ = std::span<Patch>(patch_storage_.data(), n);
 }
 
+void Machine::set_port_entries(std::span<const uint32_t> entries) {
+    replacements_.clear();
+    for (const uint32_t a : entries) {
+        if (!a) continue;  // (the lifter's table for a game without any: one zero)
+        if (!find(a)) qilin::rt::fatal("the port entry %08x has no lifted function", a);
+        replacements_.push_back({a, nullptr});
+    }
+}
+
+void Machine::replace(uint32_t address, GuestFn native) {
+    for (Replacement& r : replacements_)
+        if (r.site == address) {
+            r.native = native;
+            return;
+        }
+    qilin::rt::fatal("the function at %08x isn't one of the lifter's port entries (qilin lift's GameInfo::port_entries): "
+                     "lift the game again with this version's qilin",
+                     address);
+}
+
+void Machine::call_game(uint32_t address, Cpu& c) {
+    const GuestFn f = find(address);
+    if (!f) qilin::rt::fatal("no lifted function at %08x", address);
+    t_game_own_ = address;
+    f(c);
+    t_game_own_ = 0;
+}
+
 void Machine::check_code() {
     size_t base = 0;
     for (const auto& [lo, hi] : code_areas_) {

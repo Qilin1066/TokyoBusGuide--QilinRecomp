@@ -1167,8 +1167,9 @@ Lifted Emitter::run() {
     }
     std::string& o = r.code;
     const std::string name = fn_name(f_.start);
-    // An entry the game overwrites at run time (`j target; nop`): the machine says whether it has, first thing.
-    const bool patched = cfg_.patched_entries().contains(f_.start);
+    // An entry the game overwrites at run time (`j target; nop`), or one the port runs natively: the machine says
+    // whether it has, first thing.
+    const bool patched = cfg_.patched_entries().contains(f_.start) || cfg_.port_entries().contains(f_.start);
     const std::string redirect =
         patched ? std::format("    if (const q::GuestFn redirected = c.bus->redirect({})) {{\n        redirected(c);\n        return;\n    }}\n",
                               hex32(f_.start))
@@ -1262,6 +1263,11 @@ LiftStats lift_program(const Cfg& cfg, const std::filesystem::path& out, size_t 
     for (const auto& [site, target] : cfg.patched_entries()) table += std::format("    {{0x{:08x}u, 0x{:08x}u}},\n", site, target);
     if (cfg.patched_entries().empty()) table += "    {0u, 0u},\n";
     table += std::format("}};\nextern const std::size_t kEePatchedEntryCount = {};\n", cfg.patched_entries().size());
+    // The functions the port may run natively in place of the game's (the same check as the patched entries).
+    table += "extern const uint32_t kEePortEntries[] = {\n";
+    for (const uint32_t a : cfg.port_entries()) table += std::format("    0x{:08x}u,\n", a);
+    if (cfg.port_entries().empty()) table += "    0u,\n";
+    table += std::format("}};\nextern const std::size_t kEePortEntryCount = {};\n", cfg.port_entries().size());
     write(out / "ee_functions.cpp", table);
     write(out / "ee_lift_report.txt", cfg.summary() + "\nnot lifted:\n" + failures);
     return st;
@@ -1381,7 +1387,8 @@ int cmd_lift(const cli::Args& a) {
     }
     const Game g = open_game(native_path(a.at(0)), a.has("any"));
     const auto t0 = std::chrono::steady_clock::now();
-    const Cfg cfg(g.image);
+    Cfg cfg(g.image);
+    if (g.info) cfg.set_port_entries(g.info->port_entries);
     size_t per_file = 400;
     if (auto p = a.option("per-file")) per_file = std::max<size_t>(1, std::stoul(*p));
     const LiftStats st = lift_program(cfg, native_path(*out), per_file);

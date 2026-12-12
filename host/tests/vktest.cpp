@@ -211,6 +211,28 @@ int main() {
             ++failures;
         }
     }
+    // Supersampling: a picture drawn at 4x the window's size (256x144 into 64x36) of one-pixel
+    // white and black columns is averaged under each window pixel (two white, two black: half the
+    // light, 186 encoded), even with nearest sampling, which alone would show only black or white.
+    {
+        std::vector<uint8_t> stripes(256 * 144 * 4);
+        for (size_t i = 0; i < stripes.size(); i += 4) {
+            const uint8_t v = (i / 4) % 2 ? 0 : 255;
+            stripes[i] = stripes[i + 1] = stripes[i + 2] = v, stripes[i + 3] = 255;
+        }
+        qilin::host::Picture down;
+        down.scaling = qilin::host::Scaling::stretch;
+        down.smooth = false;
+        d.set_picture(down);
+        d.present(256, 144, stripes.data(), 64.0f / 36.0f, 144);
+        const std::vector<uint8_t> s = d.read_back();
+        int off = 0;
+        for (size_t i = 0; i < s.size(); i += 4) off += std::abs(int(s[i]) - 186) > 4;
+        if (off) {
+            std::printf("vktest: downscaling: %d of %zu pixels aren't the stripes' average (first %u)\n", off, s.size() / 4, s[0]);
+            ++failures;
+        }
+    }
     // A paused picture keeps its upload and effect results. Sharpening
     // changes only RCAS, and a new upload invalidates the whole chain.
     {

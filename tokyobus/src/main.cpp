@@ -37,6 +37,7 @@
 
 #include "dmac.hpp"
 #include "fault.hpp"
+#include "frame_rate.hpp"
 #include "frame_tools.hpp"
 #include "gs.hpp"
 #include "host_profile.hpp"
@@ -83,6 +84,8 @@ extern const uint32_t kEeCodeAreas[][2];
 extern const std::size_t kEeCodeAreaCount;
 extern const uint32_t kEePatchedEntries[][2];
 extern const std::size_t kEePatchedEntryCount;
+extern const uint32_t kEePortEntries[];
+extern const std::size_t kEePortEntryCount;
 extern const qilin::rt::vu::ProgramEntry kVuPrograms[];
 extern const std::size_t kVuProgramCount;
 
@@ -474,6 +477,10 @@ int run(int argc, char** argv) {
     m.set_functions(kEeFunctions, kEeFunctionCount);
     m.set_code_map(std::span<const uint32_t[2]>(kEeCodeAreas, kEeCodeAreaCount),
                    std::span<const uint32_t[2]>(kEePatchedEntries, kEePatchedEntryCount));
+    // The functions the port runs in place of the game's (frame_rate.hpp: tbg2's frame rate).
+    m.set_port_entries(std::span<const uint32_t>(kEePortEntries, kEePortEntryCount));
+    install_frame_rate(game.key);
+    set_game_frame_rate(settings.game_frame_rate);
     qilin::rt::log("tokyobus_%s: %s, entry %08x, gp %08x, %zu lifted functions, %zu VU programs", game.key, m.boot.name.c_str(),
                    m.boot.entry, m.boot.gp, kEeFunctionCount, kVuProgramCount);
 
@@ -727,6 +734,8 @@ int run(int argc, char** argv) {
             gs.options.widescreen = wide.factor();
             set_hud(gs.options, r);
         };
+        hooks.game_frame_rate_changed = [](unsigned choice) { set_game_frame_rate(choice); };
+        hooks.game_frame_rate_supported = game_frame_rate_supported(game.key);
         hooks.capture_info = [] {
             const kernel::Stats st = kernel::stats();
             char line[160];

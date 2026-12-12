@@ -10,7 +10,8 @@
 //   (Menu::Hooks::render_changed).
 // - PadState (compose): the DualShock 2 as the game reads it, for the pad service (part G).
 // - rumble_strengths: the DualShock 2's two motors as the host's rumble (Display::rumble(low, high)).
-// - frame_rate, stereo, volume, time_zone: read by the machine (part I) and the sound (part H) from Settings itself.
+// - frame_rate, game_frame_rate, stereo, volume, time_zone: read by the machine (part I) and the sound (part H) from
+//   Settings itself.
 //
 // Runtime code: no std::format (macOS 10.15).
 #pragma once
@@ -47,6 +48,10 @@ bool key_reserved(const std::string& name);
 // frame_rate's choices: the console's own (an NTSC console's 59.94 vertical blanks a second), or the display's refresh
 // where it is near 60 Hz (the vertical blanks paced by the display: no judder on a 60 Hz screen, the game 0.1% faster).
 inline constexpr unsigned kFrameRateOriginal = 0, kFrameRateDisplay = 1;
+// game_frame_rate's choices: the game's own pictures a second (Tokyo Bus Guide 2: 30 while driving, 60 in the menus),
+// or 60 throughout (tbg2's driving too, its timing following its own frame-rate setting: frame_rate.hpp; tbg1 has no
+// such setting and keeps its own).
+inline constexpr unsigned kGameFrameRateOriginal = 0, kGameFrameRate60 = 1;
 
 struct Settings {
     // [wheel]: a steering wheel, its pedals and force feedback (settings_wheel.hpp, docs/wheels.md).
@@ -83,6 +88,7 @@ struct Settings {
     std::string gpu;                  // the graphics device's name (empty: the best one); from the next start
     // [performance]
     unsigned frame_rate = kFrameRateOriginal;
+    unsigned game_frame_rate = kGameFrameRateOriginal;  // applies at once (the game's next frame)
     bool vsync = true;                // at the display's refresh (no tearing); off: the lowest latency
     bool low_latency = true;          // with vsync: at most one frame waiting for the display
     bool match_refresh = true;        // fullscreen: a refresh that's a multiple of 60 Hz when the desktop's isn't
@@ -118,6 +124,8 @@ bool apply_preset(Settings& s, const std::string& name);
 std::string settings_text(const Settings& s);
 // frame_rate as the file writes it ("original", "display").
 const char* frame_rate_text(unsigned frame_rate);
+// game_frame_rate as the file writes it ("original", "60").
+const char* game_frame_rate_text(unsigned game_frame_rate);
 
 // tokyobus.ini in `folder`: read it, or write the defaults there if it's missing (a folder that can't be written: the
 // defaults, said in the log). Lines that don't read are left at their defaults: the file as it was is copied to

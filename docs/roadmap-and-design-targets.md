@@ -27,8 +27,9 @@ interfaces). This page holds the targets, the decisions behind them, and the roa
   16:10, 21:9, 32:9, auto), with the HUD kept in the middle 4:3 by default; anisotropic filtering; SMAA; FSR 1;
   texture packs keyed by the GS texture's contents. **Open:** how the renderer tells the HUD's 2D from the 3D on the
   GS (no separate 2D API as on the PS3), which decides whether `hud = edges` can work.
-- **Frame rate:** the games' own; **open:** whether an interpolated or unlocked mode is possible (the games' logic is
-  tied to the vertical blank).
+- **Frame rate:** the games' own, or 60 throughout for tbg2 (`game_frame_rate`, by the game's own frame-rate setting);
+  tbg1 steps everything a fixed amount a picture and keeps its own (docs/machine.md, "Frame rate"). Above 60 and
+  interpolation: open (both games' pictures are tied to the vertical blank).
 
 ## Roadmap
 

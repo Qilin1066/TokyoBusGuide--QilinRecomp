@@ -113,8 +113,26 @@ public:
     // that now holds `j target; nop` is redirected (Bus::redirect), one restored is not; any other change to code
     // stops the game naming it.
     void check_code();
-    // Bus::redirect: the function a patched entry now jumps to, or nullptr.
+    // The functions the port may run natively in place of the game's (the lifter's kEePortEntries, GameInfo::
+    // port_entries: lifted with the same redirect check as the patched entries). Call after set_functions.
+    void set_port_entries(std::span<const uint32_t> entries);
+    // `native` runs in place of the game's function at `address`, which must be one of the port entries (else the game
+    // stops). Before the game starts.
+    void replace(uint32_t address, GuestFn native);
+    // The game's own function at `address` (lifted), run on `c` even where `replace` put a native: how a native calls
+    // the function it stands in for.
+    void call_game(uint32_t address, Cpu& c);
+    // Bus::redirect: a port entry's native (but once, on this thread, right after call_game asked for the game's own),
+    // or the function a patched entry now jumps to, or nullptr.
     GuestFn redirect(uint32_t address) const {
+        for (const Replacement& r : replacements_)
+            if (r.site == address) {
+                if (t_game_own_ == address) {
+                    t_game_own_ = 0;
+                    return nullptr;
+                }
+                return r.native;
+            }
         for (const Patch& p : patches_)
             if (p.site == address) return p.active.load(std::memory_order_acquire);
         return nullptr;
@@ -154,6 +172,12 @@ private:
     std::span<Patch> patches_;
     std::vector<std::pair<uint32_t, uint32_t>> code_areas_;
     std::vector<uint8_t> code_original_;  // the areas' bytes as loaded, one after another
+    struct Replacement {
+        uint32_t site = 0;
+        GuestFn native = nullptr;  // nullptr: the game's own
+    };
+    std::vector<Replacement> replacements_;  // one per port entry (set before the game starts, read only after)
+    inline static thread_local uint32_t t_game_own_ = 0;  // call_game's entry, until its redirect check has run
 };
 
 // The one machine (made by the first call).

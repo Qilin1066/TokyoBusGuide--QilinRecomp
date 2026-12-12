@@ -13,11 +13,15 @@ namespace {
 // packs. tbg1 has no padding, and its data are 3,700 files in folders: a folder of it is not checked file by file.
 constexpr std::string_view kTbg2Padding[] = {"/NULL.1G", "/NULL.2G", "/DUMMY.DAT"};
 constexpr std::string_view kTbg2Required[] = {"/SOUND.FPD", "/CDROM.FPD"};
+// tbg2's frame rate (docs/machine.md, "Frame rate"): its setter (vertical blanks a picture, and the float the game's
+// timing reads) and the start of its frame (the GS waited for, the vertical blank, the frame's VIF1 chain started).
+constexpr uint32_t kTbg2PortEntries[] = {0x00194fe0, 0x001c3990};
 constexpr GameInfo kGames[] = {
     {"tbg1", "Tokyo Bus Guide: Kyou kara Kimi mo Untenshu (SuperLite 2000 Vol. 5)", "SLPM-65032", "1.04", "SLPM_650.32",
-     "28e9a95f45bc670f176e73215541ed2b8ab12088c32fd12145d285aa588e6cba", "Tokyo Bus Guide (Japan)", {}, {}},
+     "28e9a95f45bc670f176e73215541ed2b8ab12088c32fd12145d285aa588e6cba", "Tokyo Bus Guide (Japan)", {}, {}, {}},
     {"tbg2", "Tokyo Bus Guide 2 (SuperLite 2000 Vol. 41)", "SLPM-65982", "1.02", "SLPM_659.82",
-     "0d4640f3131ad1b778d944bd11bd68bfc9371d195a786363691498f3ef61c834", "Tokyo Bus Guide 2 (Japan)", kTbg2Padding, kTbg2Required},
+     "0d4640f3131ad1b778d944bd11bd68bfc9371d195a786363691498f3ef61c834", "Tokyo Bus Guide 2 (Japan)", kTbg2Padding, kTbg2Required,
+     kTbg2PortEntries},
 };
 }  // namespace
 
