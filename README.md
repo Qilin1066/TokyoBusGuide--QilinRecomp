@@ -27,6 +27,8 @@ stays 4:3 for it, and its memory card saves and wheels are not checked yet. What
 - the runtime's parts being written: the EE's semantics, the machine (kernel, DMA, VIF, timers), the GS renderer, the
   IOP services (disc, pad, memory card) and the SPU2.
 
+In F1, tick **Original** in Picture to preview the console?s picture. Untick it to restore your display settings.
+
 `docs/architecture.md` is the design and the work split; `docs/roadmap-and-design-targets.md` the roadmap;
 `CHANGELOG.md` what has changed.
 

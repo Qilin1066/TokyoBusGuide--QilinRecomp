@@ -187,7 +187,41 @@ Settings default_settings() {
     return s;
 }
 
-bool apply_preset(Settings& s, const std::string& name) {
+void set_original_display(Settings& s, bool original) {
+    if (original == bool(s.enhanced_display)) return;
+    if (original) {
+        s.enhanced_display = std::make_shared<Settings>(s);
+        s.anisotropy = 1;
+        s.smaa = false;
+        s.fsr = false;
+        s.smooth = false;
+        s.look = qilin::host::Look::plain;
+        s.render_resolution = 1;
+        s.frame_rate = kFrameRateOriginal;
+        s.texture_packs = false;
+        s.aspect_ratio = "4:3";
+        s.game_frame_rate = kGameFrameRateOriginal;
+        s.hud = Settings{}.hud;
+        s.hud_placement = "original";
+        return;
+    }
+    const auto enhanced = std::move(s.enhanced_display);
+    s.anisotropy = enhanced->anisotropy;
+    s.smaa = enhanced->smaa;
+    s.fsr = enhanced->fsr;
+    s.smooth = enhanced->smooth;
+    s.look = enhanced->look;
+    s.render_resolution = enhanced->render_resolution;
+    s.frame_rate = enhanced->frame_rate;
+    s.texture_packs = enhanced->texture_packs;
+    s.aspect_ratio = enhanced->aspect_ratio;
+    s.game_frame_rate = enhanced->game_frame_rate;
+    s.hud = enhanced->hud;
+    s.hud_placement = enhanced->hud_placement;
+}
+
+// Expand preset keys from older settings files.
+static bool read_legacy_preset(Settings& s, const std::string& name) {
     if (name == "original" || name == "low-end") {
         s.render_resolution = 1, s.anisotropy = 1, s.smaa = false, s.fsr = false;
     } else if (name == "desktop") {
@@ -195,7 +229,6 @@ bool apply_preset(Settings& s, const std::string& name) {
     } else {
         return false;
     }
-    s.preset = name;
     return true;
 }
 
@@ -289,7 +322,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         };
         if (section == "display") {
             if (name == "preset") {
-                if (!apply_preset(s, v)) return fail("the presets are original, low-end and desktop");
+                if (!read_legacy_preset(s, v)) return fail("the presets are original, low-end and desktop");
             } else if (name == "fullscreen") {
                 if (!boolean(s.fullscreen)) return false;
             } else if (name == "monitor") {
@@ -345,7 +378,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 s.gpu = value;
             } else {
                 return fail("[display] has no '" + name +
-                            "' (preset fullscreen monitor scaling smooth look scanlines mask render_resolution aspect_ratio hud "
+                            "' (fullscreen monitor scaling smooth look scanlines mask render_resolution aspect_ratio hud "
                             "hud_placement hud_inset_x hud_inset_y anisotropy texture_packs dump_textures smaa fsr sharpness gpu)");
             }
             return true;
@@ -466,6 +499,11 @@ Settings parse_settings_keeping_going(const std::string& text, std::vector<std::
 }
 
 std::string settings_text(const Settings& s) {
+    if (s.enhanced_display) {
+        Settings saved = s;
+        set_original_display(saved, false);
+        return settings_text(saved);
+    }
     const auto b = [](bool v) { return v ? "true" : "false"; };
     // A value as the file holds it: in quotes where it has a # (else a comment), opens with a
     // quote, or begins or ends with white space (a tab too), which reading would trim. A line
@@ -485,10 +523,6 @@ std::string settings_text(const Settings& s) {
         "# quotes (device = \"Speakers #2\"), and a quote inside those twice.\n"
         "\n"
         "[display]\n"
-        "# A preset sets the enhancements below it: original (the game's own picture), low-end (the same, for a\n"
-        "# Raspberry Pi 4-class board), desktop (three times the game's resolution, 16x anisotropic filtering, SMAA).\n"
-        "# Keys after it override it.\n"
-        "preset = " + s.preset + "\n"
         "# Borderless full screen (F11 or Alt+Enter switch it), and on which display (its name; empty: the main one).\n"
         "fullscreen = " + std::string(b(s.fullscreen)) + "\n"
         "monitor = " + q(s.monitor) + "\n"
