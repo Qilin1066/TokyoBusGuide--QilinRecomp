@@ -415,8 +415,8 @@ void test_identify() {
     static constexpr std::string_view padding[] = {"/MODULES/PAD.DAT"};
     static constexpr std::string_view required[] = {"/MODULES/TEST.IRX"};
     const GameInfo games[] = {
-        {"test", "Test", "SLPM-12345", "1.00", "SLPM_123.45", hash, "Test Game (Japan)", padding, required},
-        {"other", "Other", "SLES-99999", "1.01", "SLES_999.99", "00", "Other Game (Europe)", {}, {}},
+        {"test", "Test", "SLPM-12345", "1.00", "SLPM_123.45", hash, "Test Game (Japan)", padding, required, {}},
+        {"other", "Other", "SLES-99999", "1.01", "SLES_999.99", "00", "Other Game (Europe)", {}, {}, {}},
     };
     const Iso good = make_iso(elf);
     const fs::path iso = root / "good.iso";
