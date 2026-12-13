@@ -71,6 +71,7 @@ void AudioOut::close() {
     // invert the public-method lock order (device mutex -> SDL stream).
     if (stream_) SDL_DestroyAudioStream(stream_);
     stream_ = nullptr;
+    started_ = false;
     queue_.clear();
     if (audio_initialized_) SDL_QuitSubSystem(SDL_INIT_AUDIO);
     audio_initialized_ = false;
@@ -213,7 +214,7 @@ bool AudioOut::ready() {
 std::string AudioOut::keep_playing() {
     {
         const std::lock_guard lock(device_mutex_);
-        if (stream_) check_alive();
+        (void)ready();
     }
     std::string text;
     for (const std::string& n : take_notes()) text += (text.empty() ? "" : "\n") + n;
@@ -359,7 +360,9 @@ AudioOut::Stats AudioOut::take_stats() {
 
 void AudioOut::put(const int16_t* lr, size_t frames, size_t prime_frames) {
     if (frames && !lr) die("sound: no samples to put (%zu frames)", frames);
-    if (frames > size_t(std::numeric_limits<int>::max()) / 4) die("sound: too many frames to put at once (%zu)", frames);
+    constexpr size_t max_frames = static_cast<size_t>(std::numeric_limits<int>::max()) / 4;
+    if (frames > max_frames || prime_frames > max_frames)
+        die("sound: too many frames to put at once (%zu samples, %zu priming frames)", frames, prime_frames);
     const std::lock_guard device_lock(device_mutex_);
     expecting_.store(true, std::memory_order_relaxed);
     if (prime_frames) primed_ = prime_frames;
@@ -409,7 +412,7 @@ size_t AudioOut::pull_frames() const {
 void AudioOut::fade_out() {
     const std::lock_guard device_lock(device_mutex_);
     expecting_.store(false, std::memory_order_relaxed);
-    if (!started_) return;
+    if (!std::exchange(started_, false)) return;
     constexpr size_t kFrames = 256;  // 5.3 ms at 48 kHz
     silence_.resize(kFrames * 2);
     for (size_t i = 0; i < kFrames; ++i) {

@@ -34,6 +34,10 @@ int main() {
     check(!cache::write(root / "missing" / "cache", "bad") && read(path) == "newtail", "missing parent does not alter another cache");
     check(fs::remove(blocked), "remove blocked destination");
     check(cache::append(blocked, "retry") && read(blocked) == "retry", "failed destinations can be retried");
+    std::string journal(2 * 65536 + 31, '\0');
+    for (size_t i = 0; i < journal.size(); ++i) journal[i] = static_cast<char>(i % 251);
+    check(cache::write(path, journal) && cache::append(path, "batch") && read(path) == journal + "batch",
+          "a journal spanning multiple blocks is copied without changing binary data");
     const std::string first(10000, 'a'), second(10000, 'b');
     bool first_ok = false, second_ok = false;
     std::thread a([&] { first_ok = cache::write(path, first); });
@@ -41,6 +45,17 @@ int main() {
     a.join(); b.join();
     const auto result = read(path);
     check(first_ok && second_ok && (result == first || result == second), "concurrent replacements use separate temporaries");
+    {
+        auto parent = root;
+#ifdef _WIN32
+        const auto native = parent.native();
+        if (!native.starts_with(L"\\\\?\\"))
+            parent = native.starts_with(L"\\\\") ? L"\\\\?\\UNC\\" + native.substr(2) : L"\\\\?\\" + native;
+#endif
+        const auto long_name = parent / (std::string(250, 'w') + ".bin");
+        check(cache::write(long_name, "start") && cache::append(long_name, "end") && read(long_name) == "startend", "long cache filename");
+        fs::remove(long_name, ec);
+    }
     for (const auto& entry : fs::directory_iterator(root))
         check(entry.path().filename().native().find(fs::path(".tmp.").native()) == fs::path::string_type::npos, "no temporary files remain");
     fs::remove(path, ec);

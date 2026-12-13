@@ -6,8 +6,7 @@ namespace tokyobus::intc {
 namespace {
 
 std::atomic<uint32_t> g_stat{0}, g_mask{0}, g_dstat{0};
-std::atomic<bool> g_pending{false};
-void (*g_notify)() = nullptr;
+std::atomic<void (*)()> g_notify{nullptr};
 
 constexpr uint32_t kCisBits = 0x3FFu;
 
@@ -18,9 +17,8 @@ bool compute() {
 }
 
 void update() {
-    const bool p = compute();
-    g_pending.store(p, std::memory_order_release);
-    if (p && g_notify) g_notify();
+    const auto notify = g_notify.load(std::memory_order_acquire);
+    if (notify && compute()) notify();
 }
 
 }  // namespace
@@ -31,7 +29,7 @@ const char* cause_name(unsigned cause) {
     return cause < kCauseCount ? kNames[cause] : "?";
 }
 
-bool pending() { return g_pending.load(std::memory_order_relaxed); }
+bool pending() { return compute(); }
 
 void raise(unsigned cause) {
     g_stat.fetch_or(1u << cause, std::memory_order_acq_rel);
@@ -89,7 +87,6 @@ uint32_t take_intc() {
         taken = old & g_mask.load(std::memory_order_acquire);
         if (!taken || g_stat.compare_exchange_weak(old, old & ~taken, std::memory_order_acq_rel)) break;
     }
-    g_pending.store(compute(), std::memory_order_release);
     return taken;
 }
 
@@ -100,17 +97,15 @@ uint32_t take_dmac() {
         taken = old & (old >> 16) & kCisBits;
         if (!taken || g_dstat.compare_exchange_weak(old, old & ~taken, std::memory_order_acq_rel)) break;
     }
-    g_pending.store(compute(), std::memory_order_release);
     return taken;
 }
 
-void set_notify(void (*fn)()) { g_notify = fn; }
+void set_notify(void (*fn)()) { g_notify.store(fn, std::memory_order_release); }
 
 void reset() {
     g_stat = 0;
     g_mask = 0;
     g_dstat = 0;
-    g_pending = false;
 }
 
 }  // namespace tokyobus::intc

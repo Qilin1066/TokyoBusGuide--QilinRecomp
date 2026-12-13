@@ -180,7 +180,10 @@ bool Menu::take_controls_changed() {
 
 void Menu::save() {
     s_.fullscreen = display_.fullscreen();
-    if (!save_settings(folder_, s_)) qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
+    if (!save_settings(folder_, s_)) {
+        qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
+        notify("Settings changes couldn't be saved.");
+    }
 }
 
 bool Menu::handle(const void* event) {

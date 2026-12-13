@@ -37,14 +37,15 @@ int main() {
         out.set_volume(50);
         out.fade_out();
         check(out.queued_frames() == 0 && !out.playing() && out.take_notes().empty(), "sound put to it is let go, without another word");
-        // A sound system appears: found at the next try (every three seconds), and primed as it was asked at the start.
+        // Retry when the device appears, even before the producer has new samples.
         SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+        std::string recovery;
         for (int i = 0; i < 600 && !out.playing(); ++i) {
-            out.put(block.data(), kBlock);
+            recovery += out.keep_playing();
             SDL_Delay(10);
         }
-        check(out.playing(), "a device that appears later is played on");
-        check(said(out.take_notes(), "playing again"), "and that is said");
+        check(out.playing(), "a device that appears later opens even before new samples");
+        check(recovery.find("playing again") != std::string::npos, "and that is said");
         out.take_paced_stats();
         for (int i = 0; i < 60; ++i) {
             out.put(block.data(), kBlock);
@@ -56,6 +57,16 @@ int main() {
         // A device asked for by a name nothing has: the system's default.
         AudioOut out(48000, "A device that isn't there");
         check(out.playing() && out.device().empty(), "a device that isn't connected: the system's default");
+    }
+    {
+        AudioOut out(48000);
+        out.stop_device_for_test();
+        out.put(block.data(), kBlock);
+        const auto before = out.queued_frames();
+        out.fade_out();
+        const auto faded = out.queued_frames();
+        out.fade_out();
+        check(faded > before && out.queued_frames() == faded, "a stream fades only once until given new samples");
     }
     {
         // A device that stops asking for sound (unplugged) is left for the default, while the game puts on.
@@ -70,18 +81,19 @@ int main() {
         out.stop_device_for_test();
         std::vector<std::string> notes;
         for (int i = 0; i < 800 && notes.empty(); ++i) {
-            out.put(block.data(), kBlock);
+            out.put(nullptr, 0);
             notes = out.take_notes();
             SDL_Delay(5);
         }
         check(said(notes, "stopped taking sound"), "a device that goes silent is noticed within a few seconds");
         check(said(notes, "playing again") && out.playing(), "and another is opened in its place");
         out.take_paced_stats();
-        for (int i = 0; i < 60; ++i) {
-            out.put(block.data(), kBlock);
-            SDL_Delay(5);
-        }
-        check(out.take_paced_stats().pulls > 0, "which takes what is put");
+        SDL_Delay(300);
+        check(out.take_paced_stats().pulls > 0, "the new device asks for samples");
+        out.stop_device_for_test();
+        const auto restored = out.queued_frames();
+        out.fade_out();
+        check(out.queued_frames() == restored, "a replacement device does not fade samples from the old stream");
     }
     std::printf("audio_out_test: %s\n", g_failures ? "FAILED" : "passed");
     return g_failures ? 1 : 0;

@@ -21,7 +21,7 @@ enum Cause : unsigned {
 };
 const char* cause_name(unsigned cause);
 
-// Something to deliver: (I_STAT & I_MASK) != 0 or (D_STAT CIS & CIM) != 0. One relaxed load.
+// Something to deliver: (I_STAT & I_MASK) != 0 or (D_STAT CIS & CIM) != 0.
 bool pending();
 
 void raise(unsigned cause);

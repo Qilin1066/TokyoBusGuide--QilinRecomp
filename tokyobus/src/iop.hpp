@@ -135,10 +135,12 @@ public:
 
     // ---- Memory ----
     uint8_t* ram() { return ram_.get(); }
+    static bool iop_range(uint32_t address, uint32_t size);
     uint8_t* iop_ptr(uint32_t address, uint32_t size);  // fatal outside the IOP's 2 MiB
+    static bool ee_range(uint32_t address, uint32_t size);
     uint8_t* ee_ptr(uint32_t address, uint32_t size);   // fatal outside the EE's RDRAM
     uint32_t heap_alloc(uint32_t size);                 // 0 when full
-    void heap_free(uint32_t address);
+    int32_t heap_free(uint32_t address);
 
     // ---- For services that talk to the EE outside an RPC answer (docs/iop.md, "For the sound part") ----
     // EE memory written by the IOP at once (as if its SIF0 DMA had already landed): status blocks the EE polls.

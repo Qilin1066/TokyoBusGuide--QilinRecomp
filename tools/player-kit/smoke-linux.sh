@@ -23,6 +23,7 @@ set -eu
 tarball=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 floor=${2:-2.35}
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/smoke-flags.sh"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 fail() { echo "smoke test: $*" >&2; exit 1; }
@@ -74,7 +75,20 @@ zig_version=$("$zig" c++ --version) || fail "the bundled zig doesn't run"
 printf '%s\n' "$zig_version" | head -1
 
 # build-flags.txt as the launcher reads it (build.cpp): `name = value`, $kit the kit.
-flag() { sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$kit/build-flags.txt" | sed "s|\\\$kit|$kit|g"; }
+flags_file="$kit/build-flags.txt"
+flag() { smoke_flag_value "$1" "$flags_file" || true; }
+default_game=$(smoke_flag_value game "$kit/game.txt" || true)
+compile_cc() (
+    compile_flags=$1
+    shift
+    smoke_build "$kit" "$default_game" "$compile_flags" '' "$zig" c++ "$@"
+)
+link_cc() (
+    link_game=$1
+    shift
+    smoke_build "$kit" "${link_game:-$default_game}" "$ldflags" "$libs" "$zig" c++ "$@"
+)
+
 cxxflags=$(flag cxxflags)
 native=$(flag native)
 ldflags=$(flag ldflags)
@@ -112,11 +126,11 @@ int main() {
 EOF
 cd "$scratch"
 # shellcheck disable=SC2086
-"$zig" c++ $cxxflags $native -c hello.cpp -o hello.o
+compile_cc "$cxxflags $native" -c hello.cpp -o hello.o
 # Without the kit's libs: they hold the game's own main (linked whole), which
 # the stand-in game below links.
 # shellcheck disable=SC2086
-"$zig" c++ $ldflags -o hello hello.o -lpthread
+compile_cc "$ldflags" -o hello hello.o -lpthread
 said=$(./hello) || fail "the compiled program failed (exit $?): $said"
 [ "$said" = "hello 48 odd" ] || fail "the compiled program said: $said"
 echo "compile, link and run: ok"
@@ -125,9 +139,9 @@ echo "compile, link and run: ok"
 # with no folder, the stand-in game stops at once with its usage (exit 2,
 # tokyobus/src/main.cpp), having loaded everything it links.
 # shellcheck disable=SC2086
-"$zig" c++ $cxxflags $native -c "$here/link_check.cpp" -o link_check.o
+compile_cc "$cxxflags $native" -c "$here/link_check.cpp" -o link_check.o
 # shellcheck disable=SC2086
-"$zig" c++ $ldflags -o "$exe" link_check.o $libs
+link_cc '' -o "$exe" link_check.o
 set +e
 "./$exe" > run.txt 2>&1
 code=$?
@@ -143,9 +157,9 @@ if [ "${QILIN_ARM64_BASELINE_TEST:-0}" = 1 ]; then
 int main() { asm volatile("cntb x9" ::: "x9"); return 0; }
 EOF
     # shellcheck disable=SC2086
-    "$zig" c++ $cxxflags -mcpu=cortex_x3 -c sve-control.cpp -o sve-control.o
+    compile_cc "$cxxflags" -mcpu=cortex_x3 -c sve-control.cpp -o sve-control.o
     # shellcheck disable=SC2086
-    "$zig" c++ $ldflags -o sve-control sve-control.o
+    compile_cc "$ldflags" -o sve-control sve-control.o
     set +e
     (ulimit -c 0; qemu-aarch64 -cpu cortex-a53 ./sve-control) > sve-control.txt 2>&1
     code=$?

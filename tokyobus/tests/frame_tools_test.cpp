@@ -95,6 +95,10 @@ int main() {
     check(!parse_timed_presses("1-2", timed).empty() && !parse_timed_presses("1-2:8/0.1", timed).empty() &&
               !parse_timed_presses("1-2:8x", timed).empty() && timed.size() == 2,
           "bad timed presses refused, the list kept");
+    for (const auto bad : {"nan-2:8", "1-inf:8", "1-2:8/nan", "1-2:8/inf", "2-1:8", "1-2: -0", "1-2:ffffffffffffffffffffffff", "1-2:8,"})
+        check(!parse_timed_presses(bad, timed).empty() && timed.size() == 2, "invalid legacy timing or buttons leave the script intact");
+    const std::string_view embedded_null("1-2:8\0,3-4:4", 12);
+    check(!parse_timed_presses(embedded_null, timed).empty() && timed.size() == 2, "a null byte cannot cut the script short");
 
     // The pictures to save.
     std::vector<uint64_t> pictures;
@@ -102,6 +106,17 @@ int main() {
     check(!parse_pictures("", pictures) && !parse_pictures("1,,2", pictures) && !parse_pictures("1,x", pictures) &&
               pictures.size() == 3,
           "bad lists refused");
+    const uint8_t rgba[] = {1, 2, 3, 255, 4, 5, 6, 0};
+    const auto bmp = encode_bmp(rgba, 1, 2);
+    const std::string_view body("\x06\x05\x04\x00\x03\x02\x01\x00", 8);
+    check(bmp.size() == 62 && bmp.starts_with("BM") && bmp[2] == 62 && bmp[10] == 54 && bmp[28] == 24 &&
+              std::string_view(bmp).substr(54) == body,
+          "BMP rows are bottom-up with BGR pixels and padding");
+    check(encode_bmp(rgba, 2, 2).empty() && encode_bmp({}, 0, 0).empty(), "BMP rejects an unexpected pixel count");
+    const auto wav = wav_header(3);
+    check(wav && (*wav)[0] == 'R' && (*wav)[4] == 48 && (*wav)[24] == 0x80 && (*wav)[25] == 0xBB && (*wav)[40] == 12,
+          "WAV header describes the captured 48 kHz PCM frames");
+    check(wav_header(kMaxWavFrames).has_value() && !wav_header(uint64_t(kMaxWavFrames) + 1), "WAV rejects sizes that exceed RIFF limits");
     if (failures) return 1;
     std::printf("frame tools: ok\n");
     return 0;

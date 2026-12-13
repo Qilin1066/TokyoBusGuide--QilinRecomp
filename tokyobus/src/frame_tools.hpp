@@ -7,7 +7,10 @@
 // Runtime code: no std::format.
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -68,5 +71,12 @@ void apply_timed_presses(const std::vector<TimedPress>& presses, double seconds,
 
 // TOKYOBUS_SHOT_AT=<picture>[,...]: the pictures to save, sorted, each once. False for anything else.
 bool parse_pictures(std::string_view text, std::vector<uint64_t>& out);
+
+// Encode a bottom-up 24-bit BMP. An empty result means the input or BMP size is invalid.
+std::string encode_bmp(std::span<const uint8_t> rgba, uint32_t width, uint32_t height);
+
+// A RIFF header for 48 kHz, 16-bit stereo. RIFF's 32-bit size includes the rest of the header.
+inline constexpr uint32_t kMaxWavFrames = (UINT32_MAX - 36) / 4;
+std::optional<std::array<uint8_t, 44>> wav_header(uint64_t frames);
 
 }  // namespace tokyobus::frame_tools

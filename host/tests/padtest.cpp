@@ -98,6 +98,26 @@ int main() {
         SDL_SetKeyboardFocus(test_window);
         check(d.focused(), "test window has input focus");
 
+        SDL_Window* const other_window = SDL_CreateWindow("Unrelated window", 64, 64, SDL_WINDOW_HIDDEN);
+        check(other_window != nullptr, "create an unrelated SDL window");
+        if (other_window) {
+            SDL_Event close{};
+            close.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+            close.window.windowID = SDL_GetWindowID(other_window);
+            check(SDL_PushEvent(&close) && d.poll(), "another window can close without quitting the game");
+            SDL_DestroyWindow(other_window);
+        }
+        SDL_Event motion{};
+        motion.type = SDL_EVENT_MOUSE_MOTION;
+        motion.motion.windowID = SDL_GetWindowID(test_window);
+        motion.motion.xrel = 8;
+        SDL_SetKeyboardFocus(nullptr);
+        check(SDL_PushEvent(&motion) && d.poll(), "process queued motion after focus loss");
+        float dx = -1, dy = -1;
+        d.mouse_delta(dx, dy);
+        check(dx == 0 && dy == 0, "queued relative motion is suppressed once focus is lost");
+        SDL_SetKeyboardFocus(test_window);
+
         namespace h = qilin::host;
         check(reaches(d, 0), "connected before the window: nothing held");
         SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, true);

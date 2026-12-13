@@ -23,7 +23,7 @@ include(${qilin_src}/tools/shared/shared.cmake)
 add_executable(tokyobus_settings_test ${qilin_src}/tokyobus/tests/settings_test.cpp ${qilin_src}/tokyobus/src/settings.cpp
                ${qilin_src}/tokyobus/src/pause.cpp)
 target_include_directories(tokyobus_settings_test PRIVATE ${qilin_src}/tokyobus/src ${qilin_src}/host/include)
-target_link_libraries(tokyobus_settings_test PRIVATE qilin_report qilin_paths qilin_warnings Threads::Threads tokyobus_wheel_core)
+target_link_libraries(tokyobus_settings_test PRIVATE qilin_report qilin_paths qilin_file_store qilin_warnings Threads::Threads tokyobus_wheel_core)
 add_test(NAME tokyobus_settings_test COMMAND tokyobus_settings_test)
 set_tests_properties(tokyobus_settings_test PROPERTIES TIMEOUT 20)
 # The texture packs' worker: a replacement asked for while another is being read, and dumps finished at shutdown

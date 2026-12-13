@@ -182,7 +182,9 @@ void settle_swap(const fs::path& card) {
 
 fs::path card_folder_of(const fs::path& data) { return data / "memcards" / kCard; }
 
-bool backup_card(const fs::path& data, std::string& error) {
+namespace {
+
+bool snapshot_card(const fs::path& data, fs::path& snapshot, std::string& error) {
     const fs::path card = card_folder_of(data);
     std::error_code ec;
     const auto status = fs::symlink_status(card, ec);
@@ -226,6 +228,13 @@ bool backup_card(const fs::path& data, std::string& error) {
         fs::remove_all(temporary, ec);
         return fail(error, "cannot keep the card's copy", reason);
     }
+    snapshot = std::move(destination);
+    error.clear();
+    return true;
+}
+
+bool retain_backups(const fs::path& data, const fs::path& dir, std::string& error) {
+    std::error_code ec;
     std::vector<fs::path> copies;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         std::string why;
@@ -239,6 +248,13 @@ bool backup_card(const fs::path& data, std::string& error) {
     }
     error.clear();
     return true;
+}
+
+}  // namespace
+
+bool backup_card(const fs::path& data, std::string& error) {
+    fs::path snapshot;
+    return snapshot_card(data, snapshot, error) && (snapshot.empty() || retain_backups(data, snapshot.parent_path(), error));
 }
 
 std::vector<SaveBackup> save_backups(const fs::path& data) {
@@ -292,8 +308,7 @@ bool apply_save_restore(const fs::path& data, std::string& error) {
         return fail(error, "the restore request isn't one line");
     const fs::path backup = data / kHistory / qilin::native_path(relative);
     if (!backup_ok(data, backup, error)) return false;
-    // The copy is staged before the present card is kept: keeping it may remove the oldest copy, which may be the one
-    // asked for.
+    // Keep the requested backup until the live card has been replaced. It may be the oldest in the history.
     fs::path staged = card, aside = card;
     staged += ".restore.tmp";
     aside += ".old";
@@ -303,30 +318,43 @@ bool apply_save_restore(const fs::path& data, std::string& error) {
         fs::remove_all(staged, ec);
         return false;
     }
-    if (!backup_card(data, error)) {
+    fs::path snapshot;
+    if (!snapshot_card(data, snapshot, error)) {
         fs::remove_all(staged, ec);
         return false;
     }
+    const auto discard_staged = [&] {
+        std::error_code ignored;
+        fs::remove_all(staged, ignored);
+        if (!snapshot.empty()) fs::remove_all(snapshot, ignored);
+    };
     const bool had_card = fs::exists(card, ec);
+    if (ec) {
+        discard_staged();
+        return fail(error, "cannot inspect the present card", ec);
+    }
     if (had_card) {
         rename_retrying(card, aside, ec);
         if (ec) {
-            const auto reason = ec;
-            fs::remove_all(staged, ec);
-            return fail(error, "cannot move the present card aside", reason);
+            discard_staged();
+            return fail(error, "cannot move the present card aside", ec);
         }
     }
     rename_retrying(staged, card, ec);
     if (ec) {
         const auto reason = ec;
         if (had_card) rename_retrying(aside, card, ec);
-        fs::remove_all(staged, ec);
+        discard_staged();
         return fail(error, "cannot restore " + qilin::utf8_path(card), reason);
     }
     fs::remove_all(aside, ec);
     fs::remove(request, ec);
     if (ec) return fail(error, "the card was restored, but the request couldn't be removed", ec);
     qilin::rt::log("saves: the memory card restored from %s", relative.c_str());
+    if (!snapshot.empty() && !retain_backups(data, snapshot.parent_path(), error)) {
+        error = "the card was restored, but " + error;
+        return false;
+    }
     error.clear();
     return true;
 }

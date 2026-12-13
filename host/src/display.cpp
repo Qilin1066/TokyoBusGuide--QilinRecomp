@@ -382,7 +382,7 @@ struct Display::Impl {
         check(vkDeviceWaitIdle(gpu.device), why);
     }
 
-    bool show(const Src& main, const Src* second, const uint8_t* rgba, const uint8_t* rgba2);
+    bool show(Src main, const Src* second, const uint8_t* rgba, const uint8_t* rgba2);
     void fullscreen_on(bool on, SDL_DisplayID display);
     // An uploaded picture's pixels into its staging buffer, the image made at its size (the copy is recorded later).
     void stage(Buffer& buffer, Image& im, uint32_t width, uint32_t height, const uint8_t* rgba) {
@@ -686,17 +686,21 @@ struct Display::Impl {
 
     // The picture's place in a target this size: see Scaling.
     VkRect2D place(VkExtent2D size, float aspect, uint32_t lines) const {
-        const float W = float(size.width), H = float(size.height);
         if (picture.scaling == Scaling::stretch) return {{0, 0}, size};
-        if (picture.scaling == Scaling::integer && lines) {
-            const uint32_t bh = lines, bw = uint32_t(std::lround(lines * aspect));
-            const uint32_t k = bw ? std::min(size.width / bw, size.height / bh) : 0;  // (a picture too narrow to have a width: fit it)
-            if (k >= 1) return {{int32_t((size.width - bw * k) / 2), int32_t((size.height - bh * k) / 2)}, {bw * k, bh * k}};
+        if (picture.scaling == Scaling::integer && lines && lines <= size.height) {
+            const double rounded_width = std::round(static_cast<double>(lines) * aspect);
+            if (rounded_width >= 1.0 && rounded_width <= size.width) {
+                const auto base_width = static_cast<uint32_t>(rounded_width);
+                const uint32_t scale = std::min(size.width / base_width, size.height / lines);
+                const VkExtent2D placed_extent{base_width * scale, lines * scale};
+                return {{int32_t((size.width - placed_extent.width) / 2), int32_t((size.height - placed_extent.height) / 2)}, placed_extent};
+            }
         }
-        float w = W, h = W / aspect;  // fit, and whole multiples where even 1x doesn't fit
-        if (h > H) h = H, w = H * aspect;
-        const int32_t x = int32_t((W - w) / 2), y = int32_t((H - h) / 2);
-        return {{x, y}, {uint32_t(std::lround(w)), uint32_t(std::lround(h))}};
+        double w = size.width, h = w / aspect;
+        if (h > size.height) h = size.height, w = h * aspect;
+        const VkExtent2D placed_extent{static_cast<uint32_t>(std::max(1.0, std::round(w))),
+                                static_cast<uint32_t>(std::max(1.0, std::round(h)))};
+        return {{int32_t((size.width - placed_extent.width) / 2), int32_t((size.height - placed_extent.height) / 2)}, placed_extent};
     }
 
     // A source ready to sample: an upload copied in (`upload`: new pixels in its staging buffer; else it is already
@@ -746,20 +750,24 @@ struct Display::Impl {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[picture.look == Look::crt ? 1 : 0]);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &slot.set, 0, nullptr);
         const uint32_t lines = main.lines;
-        const Push p{{lines ? float(std::lround(lines * main.aspect)) : pic_w, lines ? float(lines) : pic_h}, picture.scanlines,
+        const double raster_width = std::round(static_cast<double>(lines) * main.aspect);
+        const Push p{{lines ? static_cast<float>(std::clamp(raster_width, 1.0, double{UINT32_MAX})) : pic_w, lines ? float(lines) : pic_h}, picture.scanlines,
                      picture.mask};
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         inset = {};
         if (second) {  // plain, always: the CRT look is the television's
-            inset = corner_inset(float(dst_size.width), float(dst_size.height), inset_fraction, second->aspect);
-            const VkViewport ivp{std::round(inset.x), std::round(inset.y), std::round(inset.w), std::round(inset.h), 0, 1};
-            vkCmdSetViewport(cmd, 0, 1, &ivp);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[0]);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &slot.set2, 0, nullptr);
-            const Push q{{ivp.width, ivp.height}, 0, 0};
-            vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof q, &q);
-            vkCmdDraw(cmd, 3, 1, 0, 0);
+            const Rect corner = corner_inset(float(dst_size.width), float(dst_size.height), inset_fraction, second->aspect);
+            const VkViewport ivp{std::round(corner.x), std::round(corner.y), std::round(corner.w), std::round(corner.h), 0, 1};
+            if (ivp.width > 0 && ivp.height > 0) {
+                inset = {ivp.x, ivp.y, ivp.width, ivp.height};
+                vkCmdSetViewport(cmd, 0, 1, &ivp);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[0]);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &slot.set2, 0, nullptr);
+                const Push q{{ivp.width, ivp.height}, 0, 0};
+                vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof q, &q);
+                vkCmdDraw(cmd, 3, 1, 0, 0);
+            }
         }
         if (overlay) {
             const VkViewport full{0, 0, float(dst_size.width), float(dst_size.height), 0, 1};
@@ -778,7 +786,7 @@ struct Display::Impl {
 Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
     Impl& d = *impl_;
     d.options = options;
-    d.picture = options.picture;
+    set_picture(options.picture);
     if (options.headless) {
         d.gpu = Gpu::create({}, false);
         d.target = Image::create(d.gpu, options.width, options.height, kFrameFormat,
@@ -904,7 +912,9 @@ bool Display::poll() {
     SDL_Event e;
     d.moved = false;
     d.mouse_dx = d.mouse_dy = 0;
+    const SDL_WindowID window_id = SDL_GetWindowID(d.window);
     while (SDL_PollEvent(&e)) {
+        if (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST && e.window.windowID != window_id) continue;
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return false;
         // A new size, or a display with another mode or scale (moved, or changed under it): a new swapchain.
         if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
@@ -940,7 +950,7 @@ bool Display::poll() {
             continue;
         }
         if (d.hook && d.hook(&e)) continue;
-        if (e.type == SDL_EVENT_MOUSE_MOTION) {
+        if (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.windowID == window_id) {
             const float density = SDL_GetWindowPixelDensity(d.window);
             d.mouse_x = e.motion.x * density;
             d.mouse_y = e.motion.y * density;
@@ -955,6 +965,7 @@ bool Display::poll() {
     // Another window has the keyboard: the game sees nothing held, and no pad rumbles.
     if (!focused()) {
         d.buttons = 0, d.moved = false, d.mouse_right = false;
+        d.mouse_dx = d.mouse_dy = 0;
         for (Impl::Pad& pad : d.pads) {
             pad.state = {};
             pad.state.connected = true;
@@ -1155,8 +1166,7 @@ bool Display::mouse_right() const { return impl_->mouse_right; }
 void Display::capture_mouse(bool on) {
     Impl& d = *impl_;
     if (!d.window || on == d.mouse_captured) return;
-    SDL_SetWindowRelativeMouseMode(d.window, on);
-    d.mouse_captured = on;
+    if (SDL_SetWindowRelativeMouseMode(d.window, on)) d.mouse_captured = on;
 }
 
 void Display::rumble(bool on) { rumble(on ? 1.0f : 0.0f, on ? 1.0f : 0.0f); }
@@ -1168,9 +1178,19 @@ void Display::rumble(unsigned player, float strength) {
     if (Impl::Pad* p = player < Impl::kPlaces ? d.at_place(player) : nullptr) d.rumble_pad(*p, strength, strength);
 }
 
-bool Display::Impl::show(const Src& main, const Src* second, const uint8_t* rgba, const uint8_t* rgba2) {
+bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const uint8_t* rgba2) {
     Impl& d = *this;
     if (second && inset_fraction <= 0) second = nullptr, rgba2 = nullptr;  // not wanted
+    const auto valid_aspect = [](const Src& src) {
+        return std::isfinite(src.aspect) && src.aspect > 0 ? src.aspect : float(src.w) / float(src.h);
+    };
+    main.aspect = valid_aspect(main);
+    Src adjusted_second;
+    if (second) {
+        adjusted_second = *second;
+        adjusted_second.aspect = valid_aspect(adjusted_second);
+        second = &adjusted_second;
+    }
     // (Before anything can fail: a drawn picture the caller has presented is the one present_again(true) shows.)
     last = main;
     last_had_second = second != nullptr;
@@ -1181,6 +1201,7 @@ bool Display::Impl::show(const Src& main, const Src* second, const uint8_t* rgba
     VkImageView dst_view;
     VkExtent2D dst_size;
     uint32_t index = 0;
+    VkResult acquired_result = VK_SUCCESS;
     // A drawn picture without effects can be recorded while the one before is in flight (the slot's own
     // fence only). An upload (one staging buffer) and the effects (one set of images) wait for both.
     const bool drawn_only = main.image && !rgba && (!second || (second->image && !rgba2));
@@ -1227,6 +1248,7 @@ bool Display::Impl::show(const Src& main, const Src* second, const uint8_t* rgba
         }
         const VkResult r = vkAcquireNextImageKHR(d.gpu.device, d.swapchain, remaining_ns(deadline),
                                                slot.acquired, VK_NULL_HANDLE, &index);
+        acquired_result = r;
         record_wait();
         if (r == VK_TIMEOUT || r == VK_NOT_READY) {  // (the semaphore wasn't signalled: nothing to undo)
             ++d.present_stats.acquire_timeouts;
@@ -1359,7 +1381,12 @@ bool Display::Impl::show(const Src& main, const Src* second, const uint8_t* rgba
     }
     if (d.window) {
         // (After the queue's lock is let go: a lost surface is made again, which takes it.)
-        if (presented == VK_SUBOPTIMAL_KHR) d.need_rebuild = d.suboptimal_rebuilds++ < 3;  // (see suboptimal_rebuilds)
+        if (presented == VK_SUBOPTIMAL_KHR || (presented == VK_SUCCESS && acquired_result == VK_SUBOPTIMAL_KHR)) {
+            if (d.suboptimal_rebuilds < 3) {
+                ++d.suboptimal_rebuilds;
+                d.need_rebuild = true;
+            }
+        }
         else if (!d.surface_ready(presented, "vkQueuePresentKHR")) return false;
         d.waitable_id = id;
         d.surfaces_lost = 0;
@@ -1378,6 +1405,8 @@ void Display::present(uint32_t width, uint32_t height, const uint8_t* rgba, floa
 bool Display::present_image(VkImage image, VkImageView view, uint32_t width, uint32_t height, float aspect, uint32_t lines,
                             bool new_picture, uint64_t source_revision) {
     Impl& d = *impl_;
+    const auto limit = d.gpu.properties.limits.maxImageDimension2D;
+    if (!image || !view || !width || !height || width > limit || height > limit) return false;
     if (!new_picture) d.counting = false;  // a paused menu isn't a frame time
     if (!d.show({image, view, width, height, aspect, lines, source_revision}, nullptr, nullptr, nullptr)) return false;
     if (new_picture) d.count_new();
@@ -1398,13 +1427,18 @@ void Display::present_pair(const Frame& main, const Frame& second) {
 
 void Display::present_images(const Drawn& main, const Drawn& second) {
     Impl& d = *impl_;
+    const auto limit = d.gpu.properties.limits.maxImageDimension2D;
+    const auto fits = [limit](const Drawn& frame) {
+        return frame.image && frame.view && frame.width && frame.height && frame.width <= limit && frame.height <= limit;
+    };
+    if (!fits(main)) return;
     const Impl::Src b{second.image, second.view, second.width, second.height, second.aspect, second.lines, 0};
-    if (d.show({main.image, main.view, main.width, main.height, main.aspect, main.lines, 0}, second.image ? &b : nullptr, nullptr,
+    if (d.show({main.image, main.view, main.width, main.height, main.aspect, main.lines, 0}, fits(second) ? &b : nullptr, nullptr,
                nullptr))
         d.count_new();
 }
 
-void Display::set_inset(float fraction) { impl_->inset_fraction = fraction; }
+void Display::set_inset(float fraction) { impl_->inset_fraction = std::isfinite(fraction) ? fraction : 0.0f; }
 
 bool Display::mouse_on_inset(float& u, float& v) const {
     const Impl& d = *impl_;
@@ -1498,7 +1532,16 @@ void Display::read_window_next(std::function<void(std::vector<uint8_t> rgba, uin
 
 const std::string& Display::device_name() const { return impl_->gpu.name; }
 
-void Display::set_picture(const Picture& p) { impl_->picture = p; }
+void Display::set_picture(const Picture& p) {
+    const Picture defaults;
+    const auto strength = [](float value, float fallback) {
+        return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : fallback;
+    };
+    impl_->picture = p;
+    impl_->picture.scanlines = strength(p.scanlines, defaults.scanlines);
+    impl_->picture.mask = strength(p.mask, defaults.mask);
+    impl_->picture.sharpness = strength(p.sharpness, defaults.sharpness);
+}
 const Picture& Display::picture() const { return impl_->picture; }
 bool Display::fsr_available() const { return impl_->post.fsr_available(); }
 

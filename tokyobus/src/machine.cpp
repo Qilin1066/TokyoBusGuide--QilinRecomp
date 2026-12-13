@@ -3,10 +3,12 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 
+#include "iso9660.hpp"
+#include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 
 namespace tokyobus {
@@ -51,6 +53,7 @@ void Machine::set_functions(const qilin::rt::ee::FunctionEntry* table, size_t co
     fns_ = table;
     fn_count_ = count;
     fn_dense_.clear();
+    aliases_.clear();
     if (!count) return;
     for (size_t i = 1; i < count; ++i)
         if (table[i].address <= table[i - 1].address) qilin::rt::fatal("the lifted functions' table is not in address order at %08x", table[i].address);
@@ -63,14 +66,11 @@ void Machine::set_functions(const qilin::rt::ee::FunctionEntry* table, size_t co
 }
 
 GuestFn Machine::find_slow(uint32_t address) const {
-    // Kernel-segment and uncached addresses of the same code (0x80100000, 0x20100000): the lifter's are kuseg.
-    const uint32_t seg = address >> 28;
-    if (seg == 0x8 || seg == 0xA || seg == 0x2 || seg == 0x3) {
-        const uint32_t a = address & 0x0FFFFFFFu & 0x01FFFFFFu;
-        if (a != address) return find(a);
-    }
     for (const auto& e : aliases_)
         if (e.address == address) return e.fn;
+    // Apply the same RDRAM mirror rules to code as to loads and stores.
+    const uint32_t offset = qilin::rt::ee::ram_offset(address);
+    if (offset != ~0u && offset != address) return find(offset);
     if (fn_dense_.empty() && fns_) {
         const auto* end = fns_ + fn_count_;
         const auto* it = std::lower_bound(fns_, end, address, [](const qilin::rt::ee::FunctionEntry& e, uint32_t a) { return e.address < a; });
@@ -192,6 +192,19 @@ void Machine::check_code() {
 void Machine::alias_function(uint32_t to, uint32_t from) {
     const GuestFn f = find(from);
     if (!f) qilin::rt::fatal("code copied to %08x from %08x: nothing is lifted at %08x", to, from, from);
+    const uint32_t offset = qilin::rt::ee::ram_offset(to);
+    if (offset != ~0u) to = offset;
+    const uint32_t index = (to - fn_base_) >> 2;
+    if ((to & 3u) == 0 && index < fn_dense_.size()) {
+        fn_dense_[index] = f;
+        return;
+    }
+    for (auto& e : aliases_) {
+        if (e.address == to) {
+            e.fn = f;
+            return;
+        }
+    }
     aliases_.push_back({to, f});
 }
 
@@ -208,10 +221,10 @@ void Machine::init_cpu(Cpu& cpu, void* thread) const {
 
 uint8_t* Machine::host(uint32_t address, uint32_t size) {
     const uint32_t o = qilin::rt::ee::ram_offset(address);
-    if (o != ~0u) return o + size <= qilin::rt::ee::kRamSize + kRamGuard ? ram_ + o : nullptr;
-    if (address - qilin::rt::ee::kScratchBase < qilin::rt::ee::kScratchSize &&
-        address - qilin::rt::ee::kScratchBase + size <= qilin::rt::ee::kScratchSize)
-        return scratch_ + (address - qilin::rt::ee::kScratchBase);
+    if (o != ~0u) return size <= qilin::rt::ee::kRamSize + kRamGuard - o ? ram_ + o : nullptr;
+    const uint32_t scratch_offset = address - qilin::rt::ee::kScratchBase;
+    if (scratch_offset < qilin::rt::ee::kScratchSize && size <= qilin::rt::ee::kScratchSize - scratch_offset)
+        return scratch_ + scratch_offset;
     return nullptr;
 }
 
@@ -230,33 +243,49 @@ BootImage Machine::load_elf(std::span<const uint8_t> elf) {
     b.entry = le32(&elf[24]);
     const uint32_t phoff = le32(&elf[28]), shoff = le32(&elf[32]);
     const uint16_t phentsize = le16(&elf[42]), phnum = le16(&elf[44]), shentsize = le16(&elf[46]), shnum = le16(&elf[48]);
+    const auto in_file = [size = elf.size()](size_t offset, size_t bytes) {
+        return offset <= size && bytes <= size - offset;
+    };
+    if (phentsize < 32 || !in_file(phoff, size_t{phnum} * phentsize))
+        qilin::rt::fatal("the boot ELF has an invalid program header table");
+    if (shnum && (shentsize < 40 || !shoff || !in_file(shoff, size_t{shnum} * shentsize)))
+        qilin::rt::fatal("the boot ELF has an invalid section header table");
+    bool has_gp = false;
+    const auto read_reginfo = [&](uint32_t offset, uint32_t size) {
+        if (size < 24 || !in_file(offset, size))
+            qilin::rt::fatal("the boot ELF has invalid MIPS register information");
+        b.gp = le32(elf.data() + offset + 20);
+        has_gp = true;
+    };
     b.low = ~0u;
     for (uint16_t i = 0; i < phnum; ++i) {
-        const size_t at = phoff + size_t{i} * phentsize;
-        if (at + 32 > elf.size()) qilin::rt::fatal("the boot ELF's program header %u is past its end", i);
-        const uint8_t* ph = &elf[at];
-        if (le32(ph) != 1) continue;  // PT_LOAD
-        const uint32_t off = le32(ph + 4), va = le32(ph + 8), filesz = le32(ph + 16), memsz = le32(ph + 20);
-        if (size_t{off} + filesz > elf.size()) qilin::rt::fatal("the boot ELF's segment at %08x is past the file's end", va);
-        uint8_t* dst = host(va, memsz);
-        if (!dst) qilin::rt::fatal("the boot ELF's segment %08x+%x is not in RDRAM", va, memsz);
-        std::memcpy(dst, &elf[off], filesz);
+        const uint8_t* ph = elf.data() + phoff + size_t{i} * phentsize;
+        const uint32_t type = le32(ph), off = le32(ph + 4), va = le32(ph + 8),
+                       filesz = le32(ph + 16), memsz = le32(ph + 20);
+        if (type == 0x70000000u) {  // PT_MIPS_REGINFO works with no section table.
+            read_reginfo(off, filesz);
+            continue;
+        }
+        if (type != 1) continue;  // PT_LOAD
+        if (filesz > memsz || (filesz && !in_file(off, filesz)))
+            qilin::rt::fatal("the boot ELF's segment at %08x has invalid file and memory sizes", va);
+        if (!memsz) continue;
+        const uint32_t offset = qilin::rt::ee::ram_offset(va);
+        if (offset == ~0u || memsz > qilin::rt::ee::kRamSize - offset)
+            qilin::rt::fatal("the boot ELF's segment %08x+%x is not in RDRAM", va, memsz);
+        uint8_t* dst = ram_ + offset;
+        if (filesz) std::memcpy(dst, elf.data() + off, filesz);
         std::memset(dst + filesz, 0, memsz - filesz);
         b.low = std::min(b.low, va);
         b.high = std::max(b.high, va + memsz);
     }
     if (b.low == ~0u) qilin::rt::fatal("the boot ELF has nothing to load");
-    // .reginfo (SHT_MIPS_REGINFO, 0x70000006): ri_gp_value at +20.
-    for (uint16_t i = 0; i < shnum && shoff; ++i) {
-        const size_t at = shoff + size_t{i} * shentsize;
-        if (at + 40 > elf.size()) break;
-        const uint8_t* sh = &elf[at];
-        if (le32(sh + 4) == 0x70000006u) {
-            const uint32_t off = le32(sh + 16);
-            if (off + 24 <= elf.size()) b.gp = le32(&elf[off + 20]);
-        }
+    for (uint16_t i = 0; i < shnum && !has_gp; ++i) {
+        const uint8_t* sh = elf.data() + shoff + size_t{i} * shentsize;
+        if (le32(sh + 4) == 0x70000006u)  // SHT_MIPS_REGINFO
+            read_reginfo(le32(sh + 16), le32(sh + 20));
     }
-    if (!b.gp) qilin::rt::fatal("the boot ELF has no .reginfo with the gp value");
+    if (!has_gp) qilin::rt::fatal("the boot ELF has no .reginfo with the gp value");
     return b;
 }
 
@@ -264,63 +293,76 @@ BootImage Machine::load_elf(std::span<const uint8_t> elf) {
 
 std::vector<uint8_t> read_disc_file(const std::string& image, const std::string& path, bool& found) {
     found = false;
-    std::FILE* f = std::fopen(image.c_str(), "rb");
-    if (!f) qilin::rt::fatal("can't open the disc image %s", image.c_str());
-    auto sector = [&](uint32_t lba, uint32_t count) {
-        std::vector<uint8_t> buf(size_t{count} * 2048);
-#if defined(_WIN32)
-        const bool ok = _fseeki64(f, static_cast<long long>(lba) * 2048, SEEK_SET) == 0;
-#else
-        const bool ok = fseeko(f, static_cast<off_t>(lba) * 2048, SEEK_SET) == 0;
-#endif
-        if (!ok || std::fread(buf.data(), 1, buf.size(), f) != buf.size()) {
-            std::fclose(f);
-            qilin::rt::fatal("the disc image %s can't be read at sector %u", image.c_str(), lba);
+    std::ifstream file(qilin::native_path(image), std::ios::binary | std::ios::ate);
+    if (!file) qilin::rt::fatal("can't open the disc image %s", image.c_str());
+    const std::streamoff bytes = file.tellg();
+    if (bytes < 0) qilin::rt::fatal("can't determine the size of the disc image %s", image.c_str());
+    const uint64_t image_sectors = uint64_t(bytes) / iso9660::sector_size;
+    const auto sector = [&](uint32_t lba, uint32_t count) {
+        if (uint64_t(lba) + count > image_sectors)
+            qilin::rt::fatal("the disc image %s ends before the extent at sector %u", image.c_str(), lba);
+        std::vector<uint8_t> buf(size_t{count} * iso9660::sector_size);
+        if (count) {
+            file.seekg(static_cast<std::streamoff>(uint64_t{lba} * iso9660::sector_size));
+            if (!file.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size())))
+                qilin::rt::fatal("the disc image %s can't be read at sector %u", image.c_str(), lba);
         }
         return buf;
     };
-    const std::vector<uint8_t> pvd = sector(16, 1);
-    if (pvd[0] != 1 || std::memcmp(&pvd[1], "CD001", 5) != 0) {
-        std::fclose(f);
-        qilin::rt::fatal("%s is not an ISO 9660 image with 2048-byte sectors", image.c_str());
-    }
-    uint32_t dir_lba = le32(&pvd[156 + 2]), dir_size = le32(&pvd[156 + 10]);
-    std::string rest = path;
-    std::vector<uint8_t> out;
+    iso9660::Sector pvd;
+    if (!iso9660::read_primary(file, image_sectors, pvd) || !(pvd[181] & 2u))
+        qilin::rt::fatal("%s is not an ISO 9660 image with a valid root directory", image.c_str());
+    const auto root = iso9660::record_extent(pvd, 156);
+    if (!root || root->size == 0)
+        qilin::rt::fatal("%s is not an ISO 9660 image with a valid root directory", image.c_str());
+    std::string_view rest = path;
+    const auto skip_separators = [&] {
+        while (!rest.empty() && (rest.front() == '/' || rest.front() == '\\')) rest.remove_prefix(1);
+    };
+    skip_separators();
+    if (rest.empty()) return {};
+    uint32_t dir_lba = root->sector, dir_size = root->size;
     while (!rest.empty()) {
         const size_t slash = rest.find_first_of("/\\");
-        std::string part = rest.substr(0, slash);
-        rest = slash == std::string::npos ? std::string() : rest.substr(slash + 1);
+        std::string part(rest.substr(0, slash));
+        const bool descend = slash != std::string_view::npos;
+        rest.remove_prefix(descend ? slash + 1 : rest.size());
+        skip_separators();
+        if (descend && rest.empty()) return {};  // this API reads files, not directories
         if (const size_t semi = part.find(';'); semi != std::string::npos) part.resize(semi);
+        if (!part.empty() && part.back() == '.') part.pop_back();  // ISO names without extensions may end in a dot.
         for (char& ch : part) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-        const std::vector<uint8_t> dir = sector(dir_lba, (dir_size + 2047) / 2048);
+        const std::vector<uint8_t> dir = sector(dir_lba, iso9660::sector_count(dir_size));
+        const auto entries = std::span(dir).first(dir_size);
         bool hit = false;
-        for (size_t at = 0; at < dir.size();) {
-            const uint8_t len = dir[at];
+        for (size_t at = 0; at < entries.size();) {
+            const uint8_t len = entries[at];
             if (len == 0) {
-                at = (at / 2048 + 1) * 2048;
+                at = (at / iso9660::sector_size + 1) * iso9660::sector_size;
                 continue;
             }
-            const uint8_t nlen = dir[at + 32];
+            const auto extent = iso9660::record_extent(entries, at);
+            if (!extent)
+                qilin::rt::fatal("%s contains an invalid ISO directory record at sector %u", image.c_str(), dir_lba);
+            const uint8_t nlen = entries[at + 32];
             std::string name(reinterpret_cast<const char*>(&dir[at + 33]), nlen);
             if (const size_t semi = name.find(';'); semi != std::string::npos) name.resize(semi);
+            if (!name.empty() && name.back() == '.') name.pop_back();
             for (char& ch : name) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
             if (name == part) {
-                dir_lba = le32(&dir[at + 2]);
-                dir_size = le32(&dir[at + 10]);
+                const bool directory = (entries[at + 25] & 2u) != 0;
+                if (directory != descend) return {};
+                dir_lba = extent->sector;
+                dir_size = extent->size;
                 hit = true;
                 break;
             }
             at += len;
         }
-        if (!hit) {
-            std::fclose(f);
-            return {};
-        }
+        if (!hit) return {};
     }
-    out = sector(dir_lba, (dir_size + 2047) / 2048);
+    auto out = sector(dir_lba, iso9660::sector_count(dir_size));
     out.resize(dir_size);
-    std::fclose(f);
     found = true;
     return out;
 }

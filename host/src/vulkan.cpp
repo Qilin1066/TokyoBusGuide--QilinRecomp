@@ -84,17 +84,18 @@ void check(VkResult r, const char* what) {
 
 namespace {
 
-bool has_extension(VkPhysicalDevice pd, const char* name) {
-    uint32_t n = 0;
-    check(vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, nullptr), "vkEnumerateDeviceExtensionProperties");
-    std::vector<VkExtensionProperties> ext(n);
-    // (VK_INCOMPLETE: fewer than first said, the list as far as it goes.)
-    if (const VkResult r = vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, ext.data()); r != VK_INCOMPLETE)
-        check(r, "vkEnumerateDeviceExtensionProperties");
-    ext.resize(std::min<size_t>(n, ext.size()));
-    for (const auto& e : ext)
+bool has_extension(std::span<const VkExtensionProperties> extensions, const char* name) {
+    for (const auto& e : extensions)
         if (std::strcmp(e.extensionName, name) == 0) return true;
     return false;
+}
+
+std::vector<VkExtensionProperties> device_extensions(VkPhysicalDevice device) {
+    std::vector<VkExtensionProperties> extensions;
+    check(detail::enumerate(extensions, [&](uint32_t* count, VkExtensionProperties* entries) {
+        return vkEnumerateDeviceExtensionProperties(device, nullptr, count, entries);
+    }), "vkEnumerateDeviceExtensionProperties");
+    return extensions;
 }
 
 // What the renderer requires beyond 1.3's mandatory features: each is in
@@ -134,19 +135,10 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     // What the instance offers: a missing extension is named, not a bare
     // VK_ERROR_EXTENSION_NOT_PRESENT.
     std::vector<VkExtensionProperties> offered;
-    {
-        uint32_t n = 0;
-        check(vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr), "vkEnumerateInstanceExtensionProperties");
-        offered.resize(n);
-        if (const VkResult r = vkEnumerateInstanceExtensionProperties(nullptr, &n, offered.data()); r != VK_INCOMPLETE)
-            check(r, "vkEnumerateInstanceExtensionProperties");
-        offered.resize(std::min<size_t>(n, offered.size()));
-    }
-    const auto offers = [&](const char* name) {
-        for (const auto& e : offered)
-            if (std::strcmp(e.extensionName, name) == 0) return true;
-        return false;
-    };
+    check(detail::enumerate(offered, [](uint32_t* count, VkExtensionProperties* entries) {
+        return vkEnumerateInstanceExtensionProperties(nullptr, count, entries);
+    }), "vkEnumerateInstanceExtensionProperties");
+    const auto offers = [&](const char* name) { return has_extension(offered, name); };
     for (const char* name : ext)
         if (!offers(name)) die("Vulkan: the instance has no %s, which the window needs", name);
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -175,12 +167,11 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
 
     // The first device with 1.3, the features, a queue for graphics (and the
     // surface), preferring a discrete GPU, then an integrated one.
-    uint32_t n = 0;
-    check(vkEnumeratePhysicalDevices(g.instance, &n, nullptr), "vkEnumeratePhysicalDevices");
-    std::vector<VkPhysicalDevice> devices(n);
-    if (const VkResult r = vkEnumeratePhysicalDevices(g.instance, &n, devices.data()); r != VK_INCOMPLETE)
-        check(r, "vkEnumeratePhysicalDevices");
-    devices.resize(std::min<size_t>(n, devices.size()));
+    std::vector<VkPhysicalDevice> devices;
+    check(detail::enumerate(devices, [&](uint32_t* count, VkPhysicalDevice* entries) {
+        return vkEnumeratePhysicalDevices(g.instance, count, entries);
+    }), "vkEnumeratePhysicalDevices");
+    std::vector<VkExtensionProperties> selected_extensions;
     std::string rejected;
     int best_score = -1;
     for (VkPhysicalDevice pd : devices) {
@@ -203,7 +194,8 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
             reject((std::string("no ") + missing->name).c_str());
             continue;
         }
-        if (want_swapchain && !has_extension(pd, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+        auto candidate_extensions = want_swapchain ? device_extensions(pd) : std::vector<VkExtensionProperties>{};
+        if (want_swapchain && !has_extension(candidate_extensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
             reject("no swapchain");
             continue;
         }
@@ -233,12 +225,14 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
             g.physical = pd;
             g.family = static_cast<uint32_t>(family);
             g.properties = p;
+            selected_extensions.swap(candidate_extensions);
         }
     }
     if (!g.physical)
         die("no GPU here has what the renderer needs (Vulkan 1.3 with dynamic rendering and synchronization2)%s",
             rejected.empty() ? ": no Vulkan devices at all" : rejected.c_str());
     g.name = g.properties.deviceName;
+    if (!want_swapchain) selected_extensions = device_extensions(g.physical);
     if (!g_preferred.empty() && g.name != g_preferred)
         std::fprintf(stderr, "the settings' graphics device \"%s\" isn't here: using %s\n", g_preferred.c_str(), g.name.c_str());
     vkGetPhysicalDeviceMemoryProperties(g.physical, &g.memory);
@@ -283,7 +277,7 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     if (g.large_points) g.max_point_size = g.properties.limits.pointSizeRange[1];
     std::vector<const char*> dext;
     if (want_swapchain) dext.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-    if (g.fragment_atomics && has_extension(g.physical, VK_EXT_POST_DEPTH_COVERAGE_EXTENSION_NAME)) {
+    if (g.fragment_atomics && has_extension(selected_extensions, VK_EXT_POST_DEPTH_COVERAGE_EXTENSION_NAME)) {
         g.post_depth_coverage = true;
         dext.push_back(VK_EXT_POST_DEPTH_COVERAGE_EXTENSION_NAME);
     }
@@ -294,8 +288,8 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     VkPhysicalDeviceExtendedDynamicState2FeaturesEXT feds2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT};
     {
         const char* off = std::getenv("QILIN_NO_DYNAMIC_BLEND");
-        if (!(off && *off && *off != '0') && has_extension(g.physical, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME)) {
-            const bool has2 = has_extension(g.physical, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
+        if (!(off && *off && *off != '0') && has_extension(selected_extensions, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME)) {
+            const bool has2 = has_extension(selected_extensions, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
             feds3.pNext = has2 ? &feds2 : nullptr;
             VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &feds3};
             vkGetPhysicalDeviceFeatures2(g.physical, &q);
@@ -328,8 +322,8 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     VkPhysicalDevicePresentWaitFeaturesKHR fwait{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR};
     {
         const char* off = std::getenv("QILIN_NO_PRESENT_WAIT");
-        if (want_swapchain && !(off && *off && *off != '0') && has_extension(g.physical, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
-            has_extension(g.physical, VK_KHR_PRESENT_WAIT_EXTENSION_NAME)) {
+        if (want_swapchain && !(off && *off && *off != '0') && has_extension(selected_extensions, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+            has_extension(selected_extensions, VK_KHR_PRESENT_WAIT_EXTENSION_NAME)) {
             fid.pNext = &fwait;
             VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &fid};
             vkGetPhysicalDeviceFeatures2(g.physical, &q);
@@ -343,7 +337,7 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
         }
     }
 #if defined(__APPLE__)
-    if (has_extension(g.physical, "VK_KHR_portability_subset")) dext.push_back("VK_KHR_portability_subset");
+    if (has_extension(selected_extensions, "VK_KHR_portability_subset")) dext.push_back("VK_KHR_portability_subset");
 #endif
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2};
     dci.queueCreateInfoCount = 1;
@@ -434,14 +428,15 @@ Buffer Buffer::readback(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags us
 }
 
 void Buffer::invalidate(const Gpu& gpu, VkDeviceSize offset, VkDeviceSize bytes) const {
-    if (coherent || !mapped || bytes == 0) return;
+    if (coherent || !mapped || !bytes || offset >= allocated) return;
     // Whole atoms (nonCoherentAtomSize), or to the end of the memory.
     const VkDeviceSize atom = std::max<VkDeviceSize>(gpu.properties.limits.nonCoherentAtomSize, 1);
     VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
     r.memory = memory;
     r.offset = offset / atom * atom;
-    const VkDeviceSize end = (offset + bytes + atom - 1) / atom * atom;
-    r.size = end >= allocated ? VK_WHOLE_SIZE : end - r.offset;
+    const VkDeviceSize last = offset + std::min(bytes, allocated - offset) - 1;
+    const VkDeviceSize last_atom = last / atom * atom;
+    r.size = allocated - last_atom <= atom ? VK_WHOLE_SIZE : last_atom + atom - r.offset;
     check(vkInvalidateMappedMemoryRanges(gpu.device, 1, &r), "vkInvalidateMappedMemoryRanges");
 }
 
@@ -453,7 +448,7 @@ void Buffer::destroy(const Gpu& gpu) {
 
 bool is_depth(VkFormat f) {
     return f == VK_FORMAT_D32_SFLOAT || f == VK_FORMAT_X8_D24_UNORM_PACK32 || f == VK_FORMAT_D16_UNORM ||
-           f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D32_SFLOAT_S8_UINT;
+           f == VK_FORMAT_D16_UNORM_S8_UINT || f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D32_SFLOAT_S8_UINT;
 }
 
 Image Image::create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, uint32_t levels,
@@ -488,7 +483,8 @@ Image Image::create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat fo
     vci.image = im.image;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vci.format = format;
-    const bool stencil = format == VK_FORMAT_D24_UNORM_S8_UINT || format == VK_FORMAT_D32_SFLOAT_S8_UINT;
+    const bool stencil = format == VK_FORMAT_D16_UNORM_S8_UINT || format == VK_FORMAT_D24_UNORM_S8_UINT ||
+                         format == VK_FORMAT_D32_SFLOAT_S8_UINT;
     vci.subresourceRange = {is_depth(format) ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT | (stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0))
                                              : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT),
                             0, levels, 0, 1};

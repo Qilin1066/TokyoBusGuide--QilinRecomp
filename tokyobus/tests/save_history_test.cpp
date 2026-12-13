@@ -8,6 +8,13 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include "qilin/path.hpp"
 #include "save_history.hpp"
 
@@ -78,6 +85,17 @@ int main(int argc, char** argv) {
     // A restore of the oldest kept: at the next start, the present card kept first.
     check(tokyobus::request_save_restore(root, list[4].dir, error) && fs::exists(root / "restore-save.txt"), "a restore asked for");
     write(card / "extra" / "file", "a folder the copy hadn't");
+#if defined(_WIN32)
+    const HANDLE card_lock = CreateFileW(card.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    check(card_lock != INVALID_HANDLE_VALUE, "the live card can be locked against rename");
+    if (card_lock != INVALID_HANDLE_VALUE) {
+        check(!tokyobus::apply_save_restore(root, error) && saved(card) == "save 7", "a locked card prevents replacement");
+        check(saved(list[4].dir) == "save 2" && fs::exists(root / "restore-save.txt"), "a failed restore keeps the requested old copy");
+        check(tokyobus::save_backups(root).size() == 5, "a failed restore leaves no extra copy");
+        CloseHandle(card_lock);
+    }
+#endif
     check(tokyobus::apply_save_restore(root, error) && saved(card) == "save 2", "the copy restored at the start");
     check(!fs::exists(card / "extra"), "the card is the copy, nothing of the present one left in it");
     check(!fs::exists(root / "restore-save.txt") && !fs::exists(root / "memcards" / "card0.old") &&

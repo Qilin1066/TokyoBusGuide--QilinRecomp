@@ -2,11 +2,13 @@
 #include "frame_tools.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -168,26 +170,36 @@ void InputScript::apply(uint64_t picture, WheelState& wheel) const {
 }
 
 std::string parse_timed_presses(std::string_view text, std::vector<TimedPress>& out) {
+    if (text.find('\0') != std::string_view::npos) return "TOKYOBUS_PRESS: unexpected null byte";
     std::vector<TimedPress> parsed;
     const std::string all(text);
     const char* list = all.c_str();
     while (*list) {
         TimedPress pr;
-        unsigned buttons = 0;
         int used = 0;
-        if (std::sscanf(list, "%lf-%lf:%x%n", &pr.from, &pr.to, &buttons, &used) != 3 || buttons > 0xFFFF)
-            return "TOKYOBUS_PRESS: can't read \"" + std::string(list) + "\" (<from>-<to>:<buttons hex>[/<period>][,...], or events <control>@<picture>)";
-        pr.buttons = static_cast<uint16_t>(buttons);
+        if (std::sscanf(list, "%lf-%lf:%n", &pr.from, &pr.to, &used) != 2 || !used ||
+            !std::isfinite(pr.from) || !std::isfinite(pr.to) || pr.from > pr.to)
+            return "TOKYOBUS_PRESS: expected finite, ordered times in <from>-<to>:<buttons hex>";
         list += used;
+        while (std::isspace(static_cast<unsigned char>(*list))) ++list;
+        if (*list == '-') return "TOKYOBUS_PRESS: expected a 16-bit hexadecimal button mask";
+        char* end = nullptr;
+        const unsigned long buttons = std::strtoul(list, &end, 16);
+        if (end == list || buttons > 0xFFFFu) return "TOKYOBUS_PRESS: expected a 16-bit hexadecimal button mask";
+        pr.buttons = static_cast<uint16_t>(buttons);
+        list = end;
         if (*list == '/') {
-            char* end = nullptr;
             pr.period = std::strtod(list + 1, &end);
-            if (end == list + 1 || pr.period < 0.5) return "TOKYOBUS_PRESS: a period of at least 0.5 s after '/'";
+            if (end == list + 1 || !std::isfinite(pr.period) || pr.period < 0.5)
+                return "TOKYOBUS_PRESS: expected a finite period of at least 0.5 s after '/'";
             list = end;
         }
         if (*list && *list != ',') return "TOKYOBUS_PRESS: can't read \"" + std::string(list) + "\"";
         parsed.push_back(pr);
-        if (*list == ',') ++list;
+        if (*list == ',') {
+            ++list;
+            if (!*list) return "TOKYOBUS_PRESS: expected a timed press after ','";
+        }
     }
     out = std::move(parsed);
     return {};
@@ -218,6 +230,55 @@ bool parse_pictures(std::string_view text, std::vector<uint64_t>& out) {
     parsed.erase(std::unique(parsed.begin(), parsed.end()), parsed.end());
     out = std::move(parsed);
     return true;
+}
+
+std::string encode_bmp(std::span<const uint8_t> rgba, uint32_t width, uint32_t height) {
+    constexpr uint32_t header_size = 54;
+    const uint64_t pixels = uint64_t(width) * height;
+    if (!pixels || rgba.size() % 4 != 0 || rgba.size() / 4 != pixels) return {};
+    const uint64_t stride = (uint64_t{width} * 3 + 3) & ~uint64_t{3};
+    if (height > (std::numeric_limits<uint32_t>::max() - header_size) / stride) return {};
+    const size_t file_size = static_cast<size_t>(header_size + stride * height);
+    std::string bmp(file_size, '\0');
+    auto* encoded = reinterpret_cast<uint8_t*>(bmp.data());
+    const auto put32 = [encoded](size_t at, uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i) encoded[at + i] = static_cast<uint8_t>(value >> (8 * i));
+    };
+    encoded[0] = 'B';
+    encoded[1] = 'M';
+    put32(2, static_cast<uint32_t>(file_size));
+    put32(10, header_size);
+    put32(14, 40);
+    put32(18, width);
+    put32(22, height);
+    encoded[26] = 1;
+    encoded[28] = 24;
+
+    uint8_t* row = encoded + header_size;
+    for (uint32_t y = height; y-- > 0;) {
+        const uint8_t* source = rgba.data() + size_t{y} * width * 4;
+        for (uint32_t x = 0; x < width; ++x) {
+            row[size_t{x} * 3] = source[size_t{x} * 4 + 2];
+            row[size_t{x} * 3 + 1] = source[size_t{x} * 4 + 1];
+            row[size_t{x} * 3 + 2] = source[size_t{x} * 4];
+        }
+        row += stride;
+    }
+    return bmp;
+}
+
+std::optional<std::array<uint8_t, 44>> wav_header(uint64_t frames) {
+    if (frames > kMaxWavFrames) return std::nullopt;
+    std::array<uint8_t, 44> header = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ',
+                                      16, 0, 0, 0, 1, 0, 2, 0, 0x80, 0xBB, 0, 0, 0x00, 0xEE, 0x02, 0, 4, 0, 16, 0,
+                                      'd', 'a', 't', 'a', 0, 0, 0, 0};
+    const auto put32 = [&header](size_t at, uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i) header[at + i] = static_cast<uint8_t>(value >> (8 * i));
+    };
+    const uint32_t data_bytes = static_cast<uint32_t>(frames * 4);
+    put32(4, data_bytes + 36);
+    put32(40, data_bytes);
+    return header;
 }
 
 }  // namespace tokyobus::frame_tools

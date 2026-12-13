@@ -1,7 +1,9 @@
 #pragma once
+#include <cstdio>
 #include <cstdint>
 #include <limits>
 #include <filesystem>
+#include <functional>
 #include <string_view>
 #include <string>
 
@@ -12,7 +14,10 @@ bool read_file(const std::filesystem::path& path, std::string& bytes, bool* miss
 // Stream a regular file through the same checked replacement path.
 bool atomic_copy(const std::filesystem::path& source, const std::filesystem::path& destination);
 // Checked in-place updates for the VMU's small packets; a new file gets the
-// complete image. Existing files must already have the expected size.
+// complete image without replacing a file created concurrently. Existing files
+// must already have the expected size.
 bool write_range(const std::filesystem::path& destination, const uint8_t* image, size_t size, size_t offset, size_t count);
 bool atomic_write(const std::filesystem::path& destination, std::string_view text);
+// The writer borrows the file. Publish only if writing, flushing, and closing all succeed.
+bool atomic_write(const std::filesystem::path& destination, const std::function<bool(std::FILE*)>& write);
 }

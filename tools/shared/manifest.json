@@ -16,6 +16,8 @@
         "host/",
         "tools/fsr_spirv.sh",
         "tools/smaa_spirv.sh",
+        "tools/shader_include.sh",
+        "tools/shader_build_common.py",
         "tools/shared/",
         "docs/shared-code.md"
       ]
@@ -46,6 +48,7 @@
         "tools/player-kit/check-macos.sh",
         "tools/player-kit/check-ios-kit.sh",
         "tools/player-kit/smoke-linux.sh",
+        "tools/player-kit/smoke-flags.sh",
         "tools/player-kit/README.txt.in",
         "tools/player-kit/README-linux.txt.in",
         "tools/player-kit/README-macos.txt.in",

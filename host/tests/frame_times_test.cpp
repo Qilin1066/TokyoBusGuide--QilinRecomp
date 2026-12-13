@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <vector>
 
 using qilin::host::FrameTimes;
@@ -24,6 +25,9 @@ int main() {
     t.add(std::nan(""));
     t.add(0);
     t.add(-1);
+    t.add(std::numeric_limits<double>::denorm_min());
+    t.add(std::numeric_limits<double>::infinity());
+    t.add(std::numeric_limits<double>::max());
     check(t.size() == 0, "invalid frame times cannot poison the summary");
 
     // 990 frames at 16 ms and 10 at 50 ms: the 1% low is exactly the 50 ms frames.

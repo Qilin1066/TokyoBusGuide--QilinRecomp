@@ -35,7 +35,7 @@ public:
     void install_mcxserv();
     void reset();
     std::filesystem::path card_folder(unsigned port) const;
-    bool inserted(unsigned port) const { return port == 0; }
+    bool inserted(unsigned port, unsigned slot = 0) const { return port == 0 && slot == 0; }
     uint32_t free_clusters(unsigned port) const;
     // Called once a run, before the first change to the card (a folder or file made, written, renamed or deleted, the
     // card formatted). False: the change is refused (the game is told kMcDenied) and it is asked again at the next.
@@ -49,6 +49,7 @@ private:
         std::filesystem::path host;
         uint32_t flags = 0;
         uint32_t pos = 0;
+        bool directory = false;
     };
     struct Entry {  // one sceMcTblGetDir
         std::string name;
@@ -62,7 +63,7 @@ private:
     // if it climbs above the root.
     bool resolve(unsigned port, const std::string& name, std::string& out) const;
     std::filesystem::path host_of(unsigned port, const std::string& card_path) const;
-    int32_t open(unsigned port, const std::string& name, uint32_t flags);
+    int32_t open(unsigned port, unsigned slot, const std::string& name, uint32_t flags);
     int32_t get_dir(RpcCall& c);
     std::vector<uint8_t> table_entry(const Entry& e) const;
     bool changing();
@@ -72,9 +73,9 @@ private:
 
     Iop& iop_;
     std::map<int32_t, Handle> handles_;
-    int32_t next_fd_ = 1;
     std::array<std::string, 2> cwd_{"/", "/"};
     std::array<bool, 2> reported_{};  // GetInfo said "new card" once
+    bool dir_search_ = false;
     std::vector<Entry> dir_rest_;     // sceMcGetDir's entries not yet returned (mode 1 continues)
 };
 

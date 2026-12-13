@@ -32,6 +32,7 @@ private:
         enum Kind { kDisc, kTty, kRom } kind = kDisc;
         DiscFile file;  // kRom: size only, the bytes are kRomVersion
         uint32_t pos = 0;
+        bool writable = false;
     };
     void old_protocol(RpcCall& c);
     void new_protocol(RpcCall& c);
@@ -45,7 +46,7 @@ private:
 
     Iop& iop_;
     std::map<int32_t, Open> files_;
-    int32_t next_fd_ = 3;
+
 };
 
 }  // namespace tokyobus::iop

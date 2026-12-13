@@ -120,21 +120,29 @@ void Iop::boot_services() {
 
 // ---- Memory ----
 
-uint8_t* Iop::iop_ptr(uint32_t address, uint32_t size) {
+bool Iop::iop_range(uint32_t address, uint32_t size) {
     const uint32_t a = address & 0x1FFFFF;  // the IOP's RAM mirrors through its kseg0/kseg1 windows
-    if ((address & 0x1FFFFFFF) >= kIopRamSize * 4 || a + uint64_t{size} > kIopRamSize)
+    return (address & 0x1FFFFFFF) < kIopRamSize * 4 && a + uint64_t{size} <= kIopRamSize;
+}
+
+uint8_t* Iop::iop_ptr(uint32_t address, uint32_t size) {
+    if (!iop_range(address, size))
         rt::fatal("IOP: access to IOP memory 0x%08x (+%u bytes) outside its 2 MiB", address, size);
-    return ram_.get() + a;
+    return ram_.get() + (address & 0x1FFFFF);
+}
+
+bool Iop::ee_range(uint32_t address, uint32_t size) {
+    return (address & 0x1FFFFFFF) + uint64_t{size} <= (32u << 20);
 }
 
 uint8_t* Iop::ee_ptr(uint32_t address, uint32_t size) {
-    const uint32_t p = address & 0x1FFFFFFF;
-    if (p + uint64_t{size} > (32u << 20))
+    if (!ee_range(address, size))
         rt::fatal("IOP: transfer to EE address 0x%08x (+%u bytes) outside its 32 MiB", address, size);
-    return host_.ee_ram + p;
+    return host_.ee_ram + (address & 0x1FFFFFFF);
 }
 
 uint32_t Iop::heap_alloc(uint32_t size) {
+    if (size > kIopHeapEnd - kIopHeapBase) return 0;
     size = (size + 63) & ~63u;
     if (size == 0) size = 64;
     for (size_t i = 0; i < heap_.size(); ++i) {
@@ -150,7 +158,7 @@ uint32_t Iop::heap_alloc(uint32_t size) {
     return 0;
 }
 
-void Iop::heap_free(uint32_t address) {
+int32_t Iop::heap_free(uint32_t address) {
     for (size_t i = 0; i < heap_.size(); ++i) {
         if (heap_[i].address != address || !heap_[i].used) continue;
         heap_[i].used = false;
@@ -162,9 +170,9 @@ void Iop::heap_free(uint32_t address) {
             heap_[i - 1].size += heap_[i].size;
             heap_.erase(heap_.begin() + static_cast<std::ptrdiff_t>(i));
         }
-        return;
+        return 0;
     }
-    rt::fatal("IOP: sceSifFreeIopHeap(0x%08x): not a block the heap gave", address);
+    return -1;
 }
 
 uint32_t Iop::server_alloc(uint32_t size) {
@@ -249,11 +257,11 @@ int32_t Iop::sif_set_dma(uint32_t list, uint32_t count) {
             std::memcpy(iop_ptr(t.addr, t.size), ee_ptr(t.data, t.size), t.size);
         }
         const uint32_t at = t.addr & 0x1FFFFF;
-        for (size_t w = 0; w < watches_.size(); ++w)  // (by index: a watch may add or remove watches)
-            if (at < watches_[w].end && at + t.size > watches_[w].begin) {
-                const DmaWatch on_dma = watches_[w].on_dma;
-                on_dma(at, t.size);
-            }
+        // Callbacks can change the subscription list. Use the observers subscribed for this transfer.
+        std::vector<DmaWatch> observers;
+        for (const Watch& watch : watches_)
+            if (at < watch.end && at + t.size > watch.begin) observers.push_back(watch.on_dma);
+        for (const auto& observer : observers) observer(at, t.size);
         if (at == kIopCmdBuffer) {
             if (t.size < 16 || t.size > kMaxPacket) rt::fatal("IOP: SIF command packet of %u bytes", t.size);
             uint8_t packet[kMaxPacket] = {};
@@ -529,6 +537,10 @@ void Iop::reset(std::string_view args) {
     rt::log("IOP: reboot%s%s", image.empty() ? "" : " with ", image.c_str());
     ioprp_ = image;
     for (auto& hook : reset_hooks_) hook();
+    {
+        const std::lock_guard lock(async_lock_);
+        async_writes_.clear();
+    }
     servers_.clear();
     records_.clear();
     server_top_ = kIopServerArea;
@@ -677,7 +689,7 @@ void Iop::install_iopheap() {
     add_server({0x80000003, 0x100, [](RpcCall& c) {
                     switch (c.fn) {
                     case 1: c.ret(0, c.iop.heap_alloc(c.arg(0))); return;  // sceSifAllocIopHeap(size)
-                    case 2: c.iop.heap_free(c.arg(0)); c.ret(0, 0); return;  // sceSifFreeIopHeap(address)
+                    case 2: c.ret(0, static_cast<uint32_t>(c.iop.heap_free(c.arg(0)))); return;  // sceSifFreeIopHeap
                     default: rt::fatal("IOP: IOP heap function 0x%x is not implemented", c.fn);
                     }
                 }, "iopheap"});

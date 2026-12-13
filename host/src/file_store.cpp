@@ -3,7 +3,6 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
-#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -19,6 +18,9 @@
 #include <process.h>
 #else
 #include <fcntl.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -55,9 +57,28 @@ bool read_file(const std::filesystem::path& path, std::string& bytes, bool* miss
 }
 
 namespace {
+std::atomic<uint64_t> serial{0};
+enum class Publish { replace, create };
+enum class WriteResult { failed, written, already_exists };
+
+#ifndef _WIN32
+bool publish_new(const std::filesystem::path& source, const std::filesystem::path& destination) {
+#if defined(__linux__) && defined(SYS_renameat2)
+    constexpr unsigned rename_noreplace = 1;
+    if (syscall(SYS_renameat2, AT_FDCWD, source.c_str(), AT_FDCWD, destination.c_str(), rename_noreplace) == 0) return true;
+    if (errno != ENOSYS && errno != EINVAL && errno != EOPNOTSUPP) return false;
+#elif defined(__APPLE__) && defined(RENAME_EXCL)
+    if (renamex_np(source.c_str(), destination.c_str(), RENAME_EXCL) == 0) return true;
+    if (errno != EINVAL && errno != EOPNOTSUPP && errno != ENOTSUP) return false;
+#endif
+    if (link(source.c_str(), destination.c_str()) != 0) return false;
+    (void)unlink(source.c_str());
+    return true;
+}
+#endif
+
 template <typename Write>
-bool replace_file(const std::filesystem::path& destination, Write write) {
-    static std::atomic<unsigned> serial{0};
+WriteResult replace_file(const std::filesystem::path& destination, Write write, Publish mode = Publish::replace) {
 #ifdef _WIN32
     const int pid = _getpid();
 #else
@@ -66,8 +87,8 @@ bool replace_file(const std::filesystem::path& destination, Write write) {
     std::filesystem::path temporary;
     std::FILE* file = nullptr;
     for (int attempt = 0; attempt < 32 && !file; ++attempt) {
-        temporary = destination;
-        temporary += ".tmp." + std::to_string(pid) + "." + std::to_string(serial.fetch_add(1));
+        temporary = destination.parent_path() /
+                    (".qilin.tmp.save." + std::to_string(pid) + "." + std::to_string(serial.fetch_add(1, std::memory_order_relaxed)));
 #ifdef _WIN32
         file = _wfopen(temporary.c_str(), L"wbx");
 #else
@@ -75,21 +96,39 @@ bool replace_file(const std::filesystem::path& destination, Write write) {
 #endif
         if (!file && errno != EEXIST) break;
     }
-    if (!file) return false;
-    bool ok = write(file) && std::fflush(file) == 0;
+    if (!file) return WriteResult::failed;
+    bool ok;
+    try {
+        ok = write(file) && std::fflush(file) == 0 && std::ferror(file) == 0;
+    } catch (...) {
+        std::fclose(file);
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        throw;
+    }
 #ifdef _WIN32
     if (ok) ok = _commit(_fileno(file)) == 0;
 #else
     if (ok) ok = fsync(fileno(file)) == 0;
 #endif
     if (std::fclose(file) != 0) ok = false;
+    bool exists = false;
     if (ok) {
 #ifdef _WIN32
-        ok = MoveFileExW(temporary.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+        const DWORD flags = MOVEFILE_WRITE_THROUGH | (mode == Publish::replace ? MOVEFILE_REPLACE_EXISTING : 0);
+        ok = MoveFileExW(temporary.c_str(), destination.c_str(), flags) != 0;
+        if (!ok && mode == Publish::create) {
+            const DWORD error = GetLastError();
+            exists = error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS ||
+                     GetFileAttributesW(destination.c_str()) != INVALID_FILE_ATTRIBUTES;
+        }
 #else
-        std::error_code ec;
-        std::filesystem::rename(temporary, destination, ec);
-        ok = !ec;
+        if (mode == Publish::create) {
+            ok = publish_new(temporary, destination);
+            exists = !ok && errno == EEXIST;
+        } else {
+            ok = rename(temporary.c_str(), destination.c_str()) == 0;
+        }
         if (ok) {
             const auto parent = destination.has_parent_path() ? destination.parent_path() : std::filesystem::path(".");
             const int directory = open(parent.c_str(), O_RDONLY | O_DIRECTORY);
@@ -101,31 +140,53 @@ bool replace_file(const std::filesystem::path& destination, Write write) {
         std::error_code ignored;
         std::filesystem::remove(temporary, ignored);
     }
-    return ok;
+    return ok ? WriteResult::written : exists ? WriteResult::already_exists : WriteResult::failed;
+}
+
+#ifdef _WIN32
+using FileOffset = int64_t;
+int seek_file(std::FILE* file, FileOffset offset, int origin) { return _fseeki64(file, offset, origin); }
+FileOffset tell_file(std::FILE* file) { return _ftelli64(file); }
+#else
+using FileOffset = off_t;
+int seek_file(std::FILE* file, FileOffset offset, int origin) { return fseeko(file, offset, origin); }
+FileOffset tell_file(std::FILE* file) { return ftello(file); }
+#endif
+
+std::FILE* open_existing_range(const std::filesystem::path& destination) {
+#ifdef _WIN32
+    return _wfopen(destination.c_str(), L"r+b");
+#else
+    return std::fopen(destination.c_str(), "r+b");
+#endif
 }
 } // namespace
 
 bool atomic_write(const std::filesystem::path& destination, std::string_view text) {
     return replace_file(destination, [&](std::FILE* file) {
         return std::fwrite(text.data(), 1, text.size(), file) == text.size();
-    });
+    }) == WriteResult::written;
+}
+
+bool atomic_write(const std::filesystem::path& destination, const std::function<bool(std::FILE*)>& write) {
+    return replace_file(destination, write) == WriteResult::written;
 }
 
 bool write_range(const std::filesystem::path& destination, const uint8_t* image, size_t size, size_t offset, size_t count) {
-    if ((!image && size) || offset > size || count > size - offset) return false;
+    if ((!image && size) || offset > size || count > size - offset ||
+        size > static_cast<uint64_t>(std::numeric_limits<FileOffset>::max())) return false;
     if (size == 0) return true;
-#ifdef _WIN32
-    std::FILE* file = _wfopen(destination.c_str(), L"r+b");
-#else
-    std::FILE* file = std::fopen(destination.c_str(), "r+b");
-#endif
+    std::FILE* file = open_existing_range(destination);
     if (!file) {
         if (errno != ENOENT) return false;  // never truncate an unreadable existing file
-        return atomic_write(destination, {reinterpret_cast<const char*>(image), size});
+        const auto result = replace_file(destination, [&](std::FILE* staged) {
+            return std::fwrite(image, 1, size, staged) == size;
+        }, Publish::create);
+        if (result == WriteResult::written) return true;
+        if (result != WriteResult::already_exists || !(file = open_existing_range(destination))) return false;
     }
-    // VMU images are 128 KiB; long offsets are sufficient on every target.
-    bool ok = size <= static_cast<size_t>(LONG_MAX) && std::fseek(file, 0, SEEK_END) == 0 && std::ftell(file) == static_cast<long>(size);
-    if (ok && count) ok = std::fseek(file, static_cast<long>(offset), SEEK_SET) == 0 && std::fwrite(image + offset, 1, count, file) == count;
+    bool ok = seek_file(file, 0, SEEK_END) == 0 && tell_file(file) == static_cast<FileOffset>(size);
+    if (ok && count) ok = seek_file(file, static_cast<FileOffset>(offset), SEEK_SET) == 0 && std::fwrite(image + offset, 1, count, file) == count;
     if (std::fflush(file) != 0) ok = false;
     if (std::fclose(file) != 0) ok = false;
     return ok;
@@ -147,6 +208,6 @@ bool atomic_copy(const std::filesystem::path& source, const std::filesystem::pat
         // Close before replacement, including when source == destination on Windows.
         input.clear(); input.close();
         return !input.fail();
-    });
+    }) == WriteResult::written;
 }
 } // namespace qilin::host

@@ -163,7 +163,7 @@ add_library(tokyobus_settings STATIC
 # (host/include for picture.hpp, pad.hpp and image.hpp. texture_packs.cpp's PNG reader and writer are qilin_host_tokyobus's
 # image.cpp, linked by the game; the texture tests stand in their own.)
 target_include_directories(tokyobus_settings PUBLIC ${CMAKE_SOURCE_DIR}/tokyobus/src ${CMAKE_SOURCE_DIR}/host/include)
-target_link_libraries(tokyobus_settings PUBLIC qilin_report qilin_paths Threads::Threads tokyobus_wheel_core PRIVATE qilin_warnings)
+target_link_libraries(tokyobus_settings PUBLIC qilin_report qilin_paths Threads::Threads tokyobus_wheel_core PRIVATE qilin_file_store qilin_warnings)
 if(WIN32)
     target_link_libraries(tokyobus_settings PRIVATE dbghelp)  # (TOKYOBUS_PROFILE's names of the host's own functions)
 endif()
