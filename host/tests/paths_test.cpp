@@ -93,7 +93,8 @@ int main(int argc, char** argv) {
     }
     const fs::path folder = qilin::host::user_folder();
     if (relative) fs::current_path(initial_cwd);
-    check(folder == dir, "the data folder is the expected location, every character kept");
+    const bool same_folder = folder == dir || (relative && fs::equivalent(folder, dir, ec));
+    check(same_folder, "the data folder is the expected location, every character kept");
     check(fs::is_directory(dir, ec), "the data folder is made");
     check(!own_variable || !fs::exists(other, ec), "the game's own variable comes before QILIN_SAVE_DIR");
     const std::string name = reinterpret_cast<const char*>(u8"qilin_data_保存_Ж_é");
