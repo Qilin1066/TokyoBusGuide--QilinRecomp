@@ -1,4 +1,6 @@
 #include "qilin/host/analog.hpp"
+#include "qilin/host/controller_key.hpp"
+#include "qilin/host/pad.hpp"
 #include <cstdio>
 #include <cmath>
 #include <limits>
@@ -42,5 +44,35 @@ int main() {
     const auto inf = stick(1.0f, std::numeric_limits<float>::infinity(), 20);
     check(nan == std::pair<float, float>(0.0f, 0.0f) && inf == std::pair<float, float>(0.0f, 0.0f),
           "nonfinite controller samples return to centre");
+    const auto active = analog_pad_buttons(-18000, 18000, 18000, 0, true, 0);
+    check(active == (kPadLeft | kPadDown | kPadLT), "menu input presses past half travel");
+    check(analog_pad_buttons(-15500, 15500, 15500, 0, true, active) == active,
+          "menu buttons stay held through stick and trigger jitter");
+    check(analog_pad_buttons(-15500, 15500, 15500, 0, true, 0) == 0,
+          "menu buttons do not reactivate until the press threshold");
+    check(analog_pad_buttons(-14000, 14000, 14000, 0, true, active) == 0,
+          "menu buttons release below the hysteresis band");
+    check(analog_pad_buttons(18000, -18000, 0, 18000, true, active) == (kPadRight | kPadUp | kPadRT),
+          "a change of direction or trigger releases the previous inputs");
+    check(analog_pad_buttons(-18000, 18000, 18000, 0, false, active) == kPadLT,
+          "disabling stick navigation leaves the triggers available");
+
+    std::map<std::string, std::string> paths;
+    std::vector<std::string> open;
+    const auto connect = [&](const char* family, const char* path) {
+        auto key = controller_key(family, path, open, paths);
+        open.push_back(key);
+        if (path && *path) paths[key] = path;
+        return key;
+    };
+    check(connect("controller", "usb1") == "controller:0" && connect("controller", "usb2") == "controller:1",
+          "identical controllers initially get distinct numbers");
+    open.clear();
+    check(connect("controller", "usb2") == "controller:1" && connect("controller", "usb1") == "controller:0",
+          "identical controllers keep their numbers when reconnected in reverse order");
+    open.clear();
+    check(connect("controller", nullptr) == "controller:0" && connect("controller", "usb1") == "controller:1",
+          "missing paths and occupied numbers fall back to an available number");
+    check(connect("another", "usb2") == "another:0", "a different controller family keeps its own numbers");
     return failures ? 1 : 0;
 }

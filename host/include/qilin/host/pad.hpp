@@ -3,6 +3,8 @@
 
 #include <cstdint>
 
+#include "qilin/host/analog.hpp"
+
 namespace qilin::host {
 
 // The pad's buttons, by an Xbox pad's names (any SDL gamepad maps onto them).
@@ -17,5 +19,18 @@ enum PadButton : uint32_t {
     kPadLT = 1u << 14, kPadRT = 1u << 15,  // the triggers, past half way
     kPadL3 = 1u << 16, kPadR3 = 1u << 17,  // the sticks, pressed in
 };
+
+// The menu's half-travel threshold, with a lower release point so jitter
+// doesn't repeatedly activate a direction or trigger. SDL stick y grows down.
+inline uint32_t analog_pad_buttons(int x, int y, int left_trigger, int right_trigger, bool stick_as_dpad,
+                                   uint32_t previous) {
+    const auto held = [previous](int value, PadButton bit) -> uint32_t {
+        return axis_pressed(value, 50, (previous & bit) != 0) ? bit : 0u;
+    };
+    uint32_t buttons = held(left_trigger, kPadLT) | held(right_trigger, kPadRT);
+    if (stick_as_dpad)
+        buttons |= held(-x, kPadLeft) | held(x, kPadRight) | held(-y, kPadUp) | held(y, kPadDown);
+    return buttons;
+}
 
 }  // namespace qilin::host

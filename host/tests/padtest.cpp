@@ -59,7 +59,13 @@ SDL_JoystickID attach_pad(const char* name, Rumble* rumble = nullptr, bool gyro 
             return true;
         };
     }
-    return SDL_AttachVirtualJoystick(&desc);
+    const auto id = SDL_AttachVirtualJoystick(&desc);
+    if (SDL_Joystick* joystick = SDL_OpenJoystick(id)) {
+        SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -32768);
+        SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -32768);
+        SDL_CloseJoystick(joystick);
+    }
+    return id;
 }
 
 // Poll until the buttons are `want` (events take a pass or two to arrive).
@@ -181,8 +187,11 @@ int main() {
         SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, -32767);
         SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 32767);
         check(reaches(d, h::kPadLeft | h::kPadRT), "the left stick as the D-pad, the trigger as a button");
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, -15500);
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -1768);
+        check(reaches(d, h::kPadLeft | h::kPadRT), "the menu retains its held stick direction and trigger through jitter");
         SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, 0);
-        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0);
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -32768);
         check(reaches(d, 0), "let go");
 
         // A second controller, pressed: port B's, port A's staying where it is.

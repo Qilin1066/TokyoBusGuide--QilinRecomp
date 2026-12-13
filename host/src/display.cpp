@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <span>
 #include <thread>
@@ -28,6 +29,7 @@
 
 #include "post.hpp"
 #include "qilin/host/analog.hpp"
+#include "qilin/host/controller_key.hpp"
 #include "qilin/host/layout.hpp"
 #include "qilin/host/vulkan.hpp"
 #include "shaders.inc"
@@ -245,6 +247,7 @@ struct Display::Impl {
         std::string key;
         Display::PadState state;  // as of the last poll
         uint32_t buttons = 0;     // with the stick's ways and the triggers as buttons
+        uint32_t analog_held = 0; // separate from the physical D-pad's buttons
         uint16_t rumble_low = 0, rumble_high = 0;  // the strengths last asked of it
         uint64_t rumble_refreshed = 0;             // when (SDL's ticks, ns)
         uint64_t join_order = 0;  // first observed press, including while all ports are occupied
@@ -253,6 +256,7 @@ struct Display::Impl {
         bool excluded = false;  // the game reads it some other way (set_pad_excluded), as of the last poll
     };
     std::vector<Pad> pads;
+    std::map<std::string, std::string> last_paths;
     uint64_t next_join_order = 0;
     std::vector<std::string> joined;  // the places' controllers, by key, in the order they joined
     std::function<bool(uint32_t)> pad_excluded;  // set_pad_excluded's
@@ -281,12 +285,12 @@ struct Display::Impl {
         constexpr char hex[] = "0123456789abcdef";
         if (identity)
             for (const unsigned char* at = reinterpret_cast<const unsigned char*>(identity); *at; ++at) key += hex[*at >> 4], key += hex[*at & 15];
-        // Two of the same kind without serials: told apart by their order.
-        const std::string family = key;
-        for (unsigned index = 0;; ++index) {
-            key = family + ":" + std::to_string(index);
-            if (std::none_of(pads.begin(), pads.end(), [&](const Pad& o) { return o.key == key; })) break;
-        }
+        std::vector<std::string> open;
+        open.reserve(pads.size());
+        for (const Pad& existing : pads) open.push_back(existing.key);
+        const char* path = SDL_GetGamepadPath(pad);
+        key = controller_key(key, path, open, last_paths);
+        if (path && *path) last_paths[key] = path;
         Pad entry;
         entry.pad = pad, entry.id = id, entry.key = key;
         pads.push_back(std::move(entry));
@@ -1016,7 +1020,7 @@ bool Display::poll() {
         for (Impl::Pad& pad : d.pads) {
             pad.state = {};
             pad.state.connected = !pad.excluded;
-            pad.buttons = 0;
+            pad.buttons = pad.analog_held = 0;
             d.rumble_pad(pad, 0.0f, 0.0f);
         }
         return true;
@@ -1026,7 +1030,7 @@ bool Display::poll() {
         SDL_Gamepad* const p = pad.pad;
         if (pad.excluded) {
             pad.state = {};
-            pad.buttons = 0;
+            pad.buttons = pad.analog_held = 0;
             continue;
         }
         if (d.gyro_wanted && !pad.gyro_tried) {  // (turned on only once a game asks for it)
@@ -1051,23 +1055,19 @@ bool Display::poll() {
         uint32_t held = 0;
         for (const Map& m : kMap)
             if (SDL_GetGamepadButton(p, m.sdl)) held |= m.bit;
-        const auto unit = [p](SDL_GamepadAxis ax) { return std::clamp(SDL_GetGamepadAxis(p, ax) / 32767.0f, -1.0f, 1.0f); };
+        const auto unit = [](int v) { return std::clamp(v / 32767.0f, -1.0f, 1.0f); };
+        const int x = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTY);
+        const int lt = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+        const int rt = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
         Display::PadState& r = pad.state;
         r.connected = true;
-        r.lx = unit(SDL_GAMEPAD_AXIS_LEFTX), r.ly = unit(SDL_GAMEPAD_AXIS_LEFTY);
-        r.rx = unit(SDL_GAMEPAD_AXIS_RIGHTX), r.ry = unit(SDL_GAMEPAD_AXIS_RIGHTY);
-        r.lt = std::max(0.0f, unit(SDL_GAMEPAD_AXIS_LEFT_TRIGGER)), r.rt = std::max(0.0f, unit(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+        r.lx = unit(x), r.ly = unit(y);
+        r.rx = unit(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX));
+        r.ry = unit(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY));
+        r.lt = std::max(0.0f, unit(lt)), r.rt = std::max(0.0f, unit(rt));
         r.buttons = held;
-        // The triggers and (Options::stick_as_dpad) the left stick's four ways, as buttons too (half way).
-        if (SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16384) held |= kPadLT;
-        if (SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16384) held |= kPadRT;
-        const int x = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTY);
-        if (d.options.stick_as_dpad) {
-            if (x < -16384) held |= kPadLeft;
-            if (x > 16384) held |= kPadRight;
-            if (y < -16384) held |= kPadUp;
-            if (y > 16384) held |= kPadDown;
-        }
+        pad.analog_held = analog_pad_buttons(x, y, lt, rt, d.options.stick_as_dpad, pad.analog_held);
+        held |= pad.analog_held;
         pad.buttons = held;
         b |= held;
         if (held && !pad.join_order) pad.join_order = ++d.next_join_order;
