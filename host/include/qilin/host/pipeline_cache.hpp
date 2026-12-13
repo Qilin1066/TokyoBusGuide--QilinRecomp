@@ -4,9 +4,8 @@
 // device, driver version, pipelineCacheUUID) and the data's length and hash: one another device or driver wrote, or a
 // damaged one, is not given to the driver (drivers check their own header too, but not every driver checks it well).
 // It is read when the cache is made and merged in (vkMergePipelineCaches). It is written by a thread of its own, below
-// the threads that pace frames, `delay` after the last new pipeline (a new scene's pipelines come together and are
-// written once), and when the cache goes. Written whole or not at all (cache_file::write); a write that fails stays
-// pending and is tried again.
+// the threads that pace frames. After a short burst, writes are delayed; continuous pipeline creation gets periodic
+// writes. Pending pipelines are also written when the cache goes. A failed write stays pending and is retried.
 //
 // Runtime code: no std::format (macOS 10.15).
 #pragma once
@@ -28,6 +27,7 @@ namespace qilin::host {
 namespace pipeline_cache {
 // The header's size: what a file holds before the driver's data.
 inline constexpr size_t kHeaderBytes = 56;
+inline constexpr size_t kMaxPayloadBytes = 256u << 20;
 // The file's bytes for the driver's `data` on device `p`.
 std::string file_bytes(const VkPhysicalDeviceProperties& p, std::span<const uint8_t> data);
 // The driver's data in a file's bytes, if its header names device `p` and its driver and the data is whole; empty
@@ -50,7 +50,7 @@ public:
     size_t loaded() const { return loaded_; }
     const std::filesystem::path& file() const { return file_; }
 
-    // After new pipelines were made (any thread; cheap): written `delay` after the last one.
+    // After new pipelines were made (any thread; cheap).
     void created();
     // Written now on the calling thread, if anything is pending. False if the write failed: it stays pending (the
     // thread tries again `delay` later).
@@ -60,6 +60,7 @@ public:
 
 private:
     void save_loop();
+    bool save(bool only_due);
     bool write();
 
     const Gpu& gpu_;
@@ -68,11 +69,11 @@ private:
     std::chrono::milliseconds delay_;
     size_t loaded_ = 0;
     std::thread saver_;
-    mutable std::mutex mutex_;  // wanted_, quit_, saves_
+    mutable std::mutex mutex_;  // pending work, schedule, and count
     std::mutex file_mutex_;     // one write at a time
     std::condition_variable wake_;
     bool wanted_ = false, quit_ = false;
-    std::chrono::steady_clock::time_point due_{};  // when the thread writes what is wanted
+    std::chrono::steady_clock::time_point due_{}, latest_{}, retry_after_{};
     uint64_t saves_ = 0;
 };
 

@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string_view>
 #include <vector>
 
@@ -19,6 +20,18 @@ bool near(float a, float b) { return std::fabs(a - b) < 1e-6f; }
 int main() {
     using namespace tokyobus;
     using namespace tokyobus::frame_tools;
+    uint64_t unsigned_value = 77;
+    int64_t signed_value = -77;
+    check(!number("1suffix", unsigned_value) && unsigned_value == 77 &&
+          !signed_number("-1suffix", signed_value) && signed_value == -77 &&
+          signed_number("-1", signed_value) && signed_value == -1,
+          "failed decimal parses keep the caller's value");
+    for (uint64_t flip = 0; flip < 10000; ++flip) {
+        check(picture_ticks(flip, 0) == flip, "each flip maps to its own integer tick");
+    }
+    check(picture_ticks(123, 0.1) == 129 && picture_ticks(UINT64_MAX - 1, 0.1) == UINT64_MAX &&
+          picture_ticks(20, std::numeric_limits<double>::quiet_NaN()) == 20,
+          "idle time adds whole ticks without overflow");
     InputScript script;
     check(script.load("cross@10,circle@15+2,r2@14,l2=85@16+2,lx=220@15-76/20,ly=4@15,start@20").empty(),
           "buttons, pressures and sticks accepted");
@@ -47,7 +60,13 @@ int main() {
           "added to the player's buttons, active values over theirs");
     script.apply(1000, live);
     check(live.left_x == 220, "an inactive script leaves the player's values");
-    check(script.load("l1=40@0,l1=0@0").empty() && pad_at(0).pressure[kPressL1] == 0, "a later event over an earlier one, zero too");
+    check(script.load("l1=40@0,l1=0@0+1").empty() && pad_at(0).pressure[kPressL1] == 0 &&
+          !(pad_at(0).buttons & kPs2L1) && (pad_at(1).buttons & kPs2L1),
+          "zero pressure releases an earlier scripted press for the duration of the override");
+    PadState held;
+    held.buttons = kPs2L1;
+    script.apply(0, held);
+    check(held.buttons & kPs2L1, "a scripted release preserves the live digital input");
 
     // The wheel.
     check(script.load("steer=-50@10+5,accel@12,brake=30@20,wheel-cross@30,wheel-extra2@40,cross@40").empty() && script.drives_wheel(),
@@ -95,6 +114,14 @@ int main() {
     check(!parse_timed_presses("1-2", timed).empty() && !parse_timed_presses("1-2:8/0.1", timed).empty() &&
               !parse_timed_presses("1-2:8x", timed).empty() && timed.size() == 2,
           "bad timed presses refused, the list kept");
+    for (const auto bad : {"nan-2:8", "1-inf:8", "1-2:8/nan", "1-2:8/inf", "2-1:8", "1-2: -0", "1-2:ffffffffffffffffffffffff", "1-2:8,"})
+        check(!parse_timed_presses(bad, timed).empty() && timed.size() == 2, "invalid legacy timing or buttons leave the script intact");
+    const std::string_view embedded_null("1-2:8\0,3-4:4", 12);
+    check(!parse_timed_presses(embedded_null, timed).empty() && timed.size() == 2, "a null byte cannot cut the script short");
+
+    p = {};
+    apply_timed_presses(timed, std::numeric_limits<double>::quiet_NaN(), p);
+    check(p.buttons == 0, "an invalid clock sample does not activate timed presses");
 
     // The pictures to save.
     std::vector<uint64_t> pictures;
@@ -102,6 +129,31 @@ int main() {
     check(!parse_pictures("", pictures) && !parse_pictures("1,,2", pictures) && !parse_pictures("1,x", pictures) &&
               pictures.size() == 3,
           "bad lists refused");
+    ShotSchedule shots;
+    check(!shots.due(0, 3, 0) && !shots.due(0, 3, 4) && shots.due(0, 4, 4) == 4 &&
+          shots.due(0, 5, 4) == 4, "a periodic shot stays due until it is saved");
+    shots.saved(4);
+    check(!shots.due(0, 5, 4), "a saved periodic shot is not scheduled again");
+    check(shots.set_exact("8,0") && shots.pending() && shots.due(0, 0, 0) == 0,
+          "explicit frame zero is scheduled ahead of later requests");
+    shots.saved(8);
+    check(shots.pending() && shots.due(9, 9, 4) == 0, "an unrelated output cannot claim an exact request");
+    shots.saved(0);
+    check(shots.pending() && !shots.due(7, 7, 4) && shots.due(9, 9, 4) == 8,
+          "a missed readback retries the same request on the next available picture");
+    shots.saved(8);
+    check(!shots.pending() && !shots.due(10, 10, 4), "the last saved request permits the run to end");
+    const uint8_t rgba[] = {1, 2, 3, 255, 4, 5, 6, 0};
+    const auto bmp = encode_bmp(rgba, 1, 2);
+    const std::string_view body("\x06\x05\x04\x00\x03\x02\x01\x00", 8);
+    check(bmp.size() == 62 && bmp.starts_with("BM") && bmp[2] == 62 && bmp[10] == 54 && bmp[28] == 24 &&
+              std::string_view(bmp).substr(54) == body,
+          "BMP rows are bottom-up with BGR pixels and padding");
+    check(encode_bmp(rgba, 2, 2).empty() && encode_bmp({}, 0, 0).empty(), "BMP rejects an unexpected pixel count");
+    const auto wav = wav_header(3);
+    check(wav && (*wav)[0] == 'R' && (*wav)[4] == 48 && (*wav)[24] == 0x80 && (*wav)[25] == 0xBB && (*wav)[40] == 12,
+          "WAV header describes the captured 48 kHz PCM frames");
+    check(wav_header(kMaxWavFrames).has_value() && !wav_header(uint64_t(kMaxWavFrames) + 1), "WAV rejects sizes that exceed RIFF limits");
     if (failures) return 1;
     std::printf("frame tools: ok\n");
     return 0;

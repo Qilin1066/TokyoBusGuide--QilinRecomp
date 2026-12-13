@@ -7,7 +7,11 @@
 // Runtime code: no std::format.
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,6 +24,8 @@ namespace tokyobus::frame_tools {
 // A whole decimal number, nothing before or after it (a sign only for signed_number).
 bool number(std::string_view text, uint64_t& value);
 bool signed_number(std::string_view text, int64_t& value);
+// Count complete idle ticks without rounding the integer flip count through seconds.
+uint64_t picture_ticks(uint64_t flips, double idle_seconds);
 
 // TOKYOBUS_PRESS with events (any '@' in it): comma-separated <control>[=<value>]@<when>, all valid or none taken.
 //   DualShock 2: cross circle square triangle l1 r1 l2 r2 l3 r3 start select up down left right. A bare button is
@@ -68,5 +74,26 @@ void apply_timed_presses(const std::vector<TimedPress>& presses, double seconds,
 
 // TOKYOBUS_SHOT_AT=<picture>[,...]: the pictures to save, sorted, each once. False for anything else.
 bool parse_pictures(std::string_view text, std::vector<uint64_t>& out);
+
+class ShotSchedule {
+public:
+    // Configure before rendering starts. Only the rendering thread checks and marks shots;
+    // the main thread can query pending() to decide when to exit.
+    bool set_exact(std::string_view text);
+    std::optional<uint64_t> due(uint64_t picture_clock, uint64_t periodic_picture, uint64_t every) const;
+    void saved(uint64_t key);
+    bool pending() const;
+private:
+    std::vector<uint64_t> exact_;
+    std::atomic<size_t> next_{0};
+    uint64_t last_periodic_ = 0;
+};
+
+// Encode a bottom-up 24-bit BMP. An empty result means the input or BMP size is invalid.
+std::string encode_bmp(std::span<const uint8_t> rgba, uint32_t width, uint32_t height);
+
+// A RIFF header for 48 kHz, 16-bit stereo. RIFF's 32-bit size includes the rest of the header.
+inline constexpr uint32_t kMaxWavFrames = (UINT32_MAX - 36) / 4;
+std::optional<std::array<uint8_t, 44>> wav_header(uint64_t frames);
 
 }  // namespace tokyobus::frame_tools

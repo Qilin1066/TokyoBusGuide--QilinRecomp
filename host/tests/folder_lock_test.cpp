@@ -1,9 +1,12 @@
 // The data folder's lock (host/include/qilin/host/paths.hpp): taken once, refused to a second taker while held (the
-// second open of the lock file is what another copy of the game would make), given up and taken again. Billy Hatcher's.
+// folder lock is exclusive), then given up and taken again. Billy Hatcher's.
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <thread>
 
 #include "qilin/host/paths.hpp"
 
@@ -24,8 +27,9 @@ void set_env(const std::string& name, const std::string& value) {
 }  // namespace
 
 int main() {
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("qilin_folder_lock_test_" QILIN_APP);
-    std::filesystem::remove_all(dir);
+    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("qilin_folder_lock_test_" QILIN_APP "_" + std::to_string(nonce));
+    if (!std::filesystem::create_directory(dir)) return 1;
     // The launcher's variable, the game's own cleared (it would come first).
     set_env(qilin::host::save_dir_variable(), "");
     set_env("QILIN_SAVE_DIR", dir.string());
@@ -36,6 +40,17 @@ int main() {
     check(!qilin::host::lock_user_folder(200), "and still refused after waiting");
     qilin::host::unlock_user_folder();
     check(qilin::host::lock_user_folder(0), "once let go, it can be taken again");
+    qilin::host::unlock_user_folder();
+    std::atomic<bool> start{false};
+    bool background = false;
+    std::thread contender([&] {
+        while (!start) std::this_thread::yield();
+        background = qilin::host::lock_user_folder(0);
+    });
+    start = true;
+    const bool foreground = qilin::host::lock_user_folder(0);
+    contender.join();
+    check(foreground != background, "simultaneous callers cannot both own the lock");
     qilin::host::unlock_user_folder();
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);

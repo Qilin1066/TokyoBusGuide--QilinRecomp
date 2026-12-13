@@ -23,7 +23,7 @@ The two `recomp/` trees (decoder, CFG, lifter, `guest.hpp`, `dispatch.cpp`, `bus
 
 A planned group is skipped by the tool until its members have adopted it; the master then sets its `status` to `active` (in Toy Commander's manifest, which is the master of the manifest itself) and records it. A repository carries only its groups: Tokyo Bus Guide has `host` (and with it the tool, this file and the manifest), and its own `.gitattributes`, workflows, player kit and `tools/build_shaders.py` (which writes only `host/src/shaders.inc` there, the same text from the same sources). The player-kit scripts, the iOS project, the game shaders' script and the CI workflows (`.github/workflows/`, `.github/matchers/compilers.json`) are in the `dreamcast` group: each project's differences are in its own `tools/game.conf` (POSIX sh, read by `tools/player-kit/games.sh`; its `ci_checks()` holds CI's project-only checks). `tools/player-kit/link_check.cpp` depends on the family's runtime and stays per project, as does `tools/check/` but for `lsan.supp`.
 
-Every group's files are recorded, with the SHA-256 of their text with LF line ends, in `tools/shared/<group>.sha256`, which every member carries.
+Every member carries `tools/shared/<group>.sha256` with the SHA-256 of each shared file. The check hashes UTF-8 text with LF line endings and hashes binary files byte for byte.
 
 ## What stays in each repository
 
@@ -75,7 +75,9 @@ Tokyo Bus Guide includes `host/host.cmake` from `cmake/parts/00-base.cmake` (its
 
 - Change a shared file only in its group's master: Toy Commander for `host` and `dreamcast`, Metropolis Street Racer for `lifted-shinobi`. A fix found in a sister goes to the master first.
 - In the master: make the change, `python3 tools/shared/sync.py --record`, build and test, commit. Then `python3 tools/shared/sync.py --to <each sister>` (for `lifted-shinobi`: from Metropolis Street Racer's checkout, or `--from <it> --to <18 Wheeler>`), build and test there, commit.
+- Use `--dry-run` to see the planned changes. A copy stops before writing if it would replace local work in the destination checkout. Use `--overwrite-local` only when you intend to discard those changes.
 - `python3 tools/shared/sync.py --check <repo> <repo> …` checks several checkouts at once: each one's files against its record, and each record against the master's.
+- In a sparse checkout, `--check` reads excluded tracked files from Git's index. Include the complete shared group in the checkout before recording or copying it.
 - A game-specific need in a shared file is a parameter, a hook, a CMake argument or an entry in the game's own table, never an `#if` on the game's name.
 - The launcher (`tools/player-kit/launcher/`) keeps its own rule as well: bump `LAUNCHER_VERSION` on every change (`ADOPTING.md`).
 

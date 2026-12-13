@@ -79,7 +79,7 @@ public:
     // button pressed (so a virtual pad or a wheel's base listed first doesn't
     // take port A from the player's real one): the first place whose
     // controller is unplugged, else the next. All zero for a place nobody
-    // has. buttons() is every controller's together (the menu's).
+    // has. Waiting controllers join in first-press order. buttons() is every controller's together (the menu's).
     PadState pad_state() const;
     PadState pad_state(unsigned player) const;
     // The name of a place's controller (empty: nobody has it yet), how many
@@ -95,7 +95,7 @@ public:
     // The pad's gyroscope, as of the last poll: radians a second about its
     // own axes (x to its right, y up, z towards the player; anticlockwise
     // looking down an axis is positive), as SDL gives them. False (and 0s)
-    // without a pad that has one (the first that has, of several).
+    // without a finite sample from a pad. has_gyro reports sensor availability.
     bool gyro(float& x, float& y, float& z) const;
     bool has_gyro() const;
     // Whether the window has the keyboard's focus (headless: always). While

@@ -131,9 +131,11 @@ bool set_wheel_setting(WheelSettings& s, std::string_view key, std::string_view 
         error = std::string(key) + ": " + what;
         return false;
     };
-    auto binding = [&](WheelBinding& b) {
+    auto binding = [&](WheelBinding& b, bool analog = false) {
         WheelBinding p = WheelBinding::parse(value);
         if (p.empty() && value != "none" && !value.empty()) return bad("none, button:<device>:<n>, axis:<device>:<n>:<dir> or hat:<device>:<n>:<dir>");
+        if (analog && !p.empty() && (p.kind != WheelBinding::Kind::axis || p.value != 0))
+            return bad("none or an analog axis (axis:<device>:<n>:0)");
         b = p;
         return true;
     };
@@ -156,7 +158,7 @@ bool set_wheel_setting(WheelSettings& s, std::string_view key, std::string_view 
         return true;
     };
     if (key == "enabled") return boolean(s.enabled);
-    if (key == "steering") return binding(s.steering);
+    if (key == "steering") return binding(s.steering, true);
     if (key == "angle_source") {
         if (value != "axis" && value != "moza") return bad("axis or moza");
         s.angle_source = value;
@@ -173,7 +175,7 @@ bool set_wheel_setting(WheelSettings& s, std::string_view key, std::string_view 
         const std::string_view base = p == &s.accelerator ? "accelerator" : "brake";
         if (!key.starts_with(base)) continue;
         const std::string_view rest = key.substr(base.size());
-        if (rest.empty()) return binding(p->axis);
+        if (rest.empty()) return binding(p->axis, true);
         if (rest == "_rest") return real(p->rest, -1, 1, "-1 to 1 (axis reading)");
         if (rest == "_full") return real(p->full, -1, 1, "-1 to 1 (axis reading)");
         if (rest == "_deadzone_low") return percent(p->deadzone_low);

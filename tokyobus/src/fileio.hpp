@@ -32,11 +32,12 @@ private:
         enum Kind { kDisc, kTty, kRom } kind = kDisc;
         DiscFile file;  // kRom: size only, the bytes are kRomVersion
         uint32_t pos = 0;
+        bool writable = false;
     };
     void old_protocol(RpcCall& c);
     void new_protocol(RpcCall& c);
     int32_t open(const std::string& path, uint32_t mode);
-    int32_t read(Open& f, uint32_t buf, uint32_t size, RpcCall& c);
+    int32_t read(Open& f, uint32_t buf, uint32_t size, RpcCall& c, uint32_t align = 0);
     int32_t close(int32_t fd);
     int32_t lseek(int32_t fd, int32_t offset, uint32_t whence);
     void complete(RpcCall& c, int32_t result);  // the 3000 protocol's completion
@@ -45,7 +46,7 @@ private:
 
     Iop& iop_;
     std::map<int32_t, Open> files_;
-    int32_t next_fd_ = 3;
+
 };
 
 }  // namespace tokyobus::iop

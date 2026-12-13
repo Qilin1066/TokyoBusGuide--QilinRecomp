@@ -256,6 +256,17 @@ void test_cnf() {
     CHECK(throws([&] { parse("VER = 1.00\r\n"); }));
     CHECK(throws([&] { parse("BOOT2 cdrom0:\\X;1\r\n"); }));
     CHECK(throws([&] { parse("BOOT2 = host:X\r\n"); }));
+    CHECK(throws([&] { parse("BOOT2 = cdrom0:\\;1\r\n"); }));
+    CHECK(throws([&] { parse("MYBOOT2 = cdrom0:\\X.ELF;1\r\n"); }));
+    const SystemCnf with_bom = parse("\xEF\xBB\xBF" "boot2 = CDROM0:/sub//a.elf;1\n");
+    CHECK(with_bom.elf == "/SUB/A.ELF");
+    const SystemCnf with_comments = parse("# BOOT2 = host:wrong\r\n; ignored\nBOOT2=cdrom0:\\A.ELF;1\rVER=2\r");
+    CHECK(with_comments.elf == "/A.ELF" && with_comments.version == "2" && with_comments.entries.size() == 2);
+    std::string padded = "BOOT2 = cdrom0:\\X.ELF;1";
+    padded.append(32, '\0');
+    CHECK(parse(padded).elf == "/X.ELF");
+    padded += "VER=1";
+    CHECK(throws([&] { parse(padded); }));
 }
 
 void test_elf() {

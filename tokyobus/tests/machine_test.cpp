@@ -3,10 +3,13 @@
 //
 // The "guest functions" here are C++ functions of the lifted functions' shape at made-up addresses.
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <random>
 #include <string>
 #include <thread>
@@ -17,6 +20,7 @@
 #include "kernel.hpp"
 #include "machine.hpp"
 #include "machine_vif_ref.hpp"
+#include "qilin/path.hpp"
 #include "thread.hpp"
 #include "vif.hpp"
 
@@ -49,6 +53,123 @@ uint32_t get32(uint32_t a) {
     uint32_t v;
     std::memcpy(&v, machine().host(a, 4), 4);
     return v;
+}
+
+void test_disc_path() {
+    namespace fs = std::filesystem;
+    const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+    fs::path image = fs::temp_directory_path() / u8"tokyobus-disc_保_é_";
+    image += std::to_string(tick) + ".iso";
+    constexpr size_t sector_bytes = 2048;
+    constexpr uint32_t directory_sector = 19, file_sector = 21;
+    constexpr char name[] = "SYSTEM.CNF";
+    constexpr char contents[] = "BOOT2 = cdrom0:\\TEST.ELF;1";
+    std::vector<uint8_t> iso((file_sector + 1) * sector_bytes);
+    uint8_t* boot_record = iso.data() + 16 * sector_bytes;
+    std::memcpy(boot_record + 1, "CD001", 5);
+    boot_record[6] = 1;
+    uint8_t* descriptor = iso.data() + 17 * sector_bytes;
+    descriptor[0] = 1;
+    std::memcpy(descriptor + 1, "CD001", 5);
+    descriptor[6] = 1;
+    descriptor[129] = descriptor[130] = 8;
+    const auto put_both32 = [](uint8_t* bytes, uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i) bytes[i] = bytes[7 - i] = uint8_t(value >> (8 * i));
+    };
+    descriptor[156] = 34;  // root record length
+    descriptor[157] = 1;   // one extended attribute block before the directory
+    put_both32(descriptor + 158, directory_sector - 1);
+    put_both32(descriptor + 166, sector_bytes + 42);
+    descriptor[181] = 2;  // directory flag
+    descriptor[188] = 1;  // root identifier length
+    uint8_t* record = iso.data() + directory_sector * sector_bytes;
+    record[0] = 44;
+    record[1] = 1;  // one extended attribute block before the file
+    put_both32(record + 2, file_sector - 1);
+    put_both32(record + 10, sizeof contents - 1);
+    record[32] = sizeof name - 1;
+    std::memcpy(record + 33, name, sizeof name - 1);
+    constexpr char extensionless[] = "TRACK.;1";
+    uint8_t* other = record + sector_bytes;  // padding in the first directory sector
+    other[0] = 42;
+    put_both32(other + 2, file_sector);
+    put_both32(other + 10, sizeof contents - 1);
+    other[32] = sizeof extensionless - 1;
+    std::memcpy(other + 33, extensionless, sizeof extensionless - 1);
+    std::memcpy(iso.data() + file_sector * sector_bytes, contents, sizeof contents - 1);
+    {
+        std::ofstream file(image, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(iso.data()), static_cast<std::streamsize>(iso.size()));
+        file.close();
+        CHECK(file.good());
+        if (!file) return;
+    }
+    bool found = false;
+    const auto file = read_disc_file(qilin::utf8_path(image), name, found);
+    CHECK(found && std::string(file.begin(), file.end()) == contents);
+    CHECK(read_disc_file(qilin::utf8_path(image), "SYSTEM.CNF/OTHER", found).empty() && !found);
+    CHECK(read_disc_file(qilin::utf8_path(image), "SYSTEM.CNF/", found).empty() && !found);
+    CHECK(read_disc_file(qilin::utf8_path(image), "\\/system.cnf;1", found) == file && found);
+    CHECK(read_disc_file(qilin::utf8_path(image), "track", found) == file && found);
+    fs::remove(image);
+}
+
+void test_launch_image() {
+    Machine local;
+    const GuestFn a = [](Cpu&) {};
+    const GuestFn b = [](Cpu& c) { c.gpr[2].d[0] = 1; };
+    constexpr uint32_t start = 0x00100000;
+    const FunctionEntry entries[] = {{start, a}, {start + 8, b}};
+    local.set_functions(entries, std::size(entries));
+    CHECK(local.find(0x80100000) == a && local.find(0xA0100000) == a);
+    CHECK(local.find(0x82100000) == nullptr && local.find(0x30100000) == nullptr);
+    CHECK(local.find(start + 4) == nullptr);
+    local.alias_function(0x80100004, start);
+    CHECK(local.find(start + 4) == a && local.find(0xA0100004) == a);
+    local.alias_function(0x80100004, start + 8);
+    CHECK(local.find(start + 4) == b);
+    local.alias_function(start + 0x100, start);
+    CHECK(local.find(start + 0x100) == a);
+    local.set_functions(entries, std::size(entries));
+    CHECK(local.find(start + 4) == nullptr && local.find(start + 0x100) == nullptr);
+    CHECK(local.host(qilin::rt::ee::kScratchBase + qilin::rt::ee::kScratchSize - 4, 4));
+    CHECK(!local.host(qilin::rt::ee::kScratchBase + qilin::rt::ee::kScratchSize - 4, 5));
+
+    // A stripped ELF with PT_MIPS_REGINFO and two loadable segments.
+    std::vector<uint8_t> elf(0xD4, 0);
+    const auto field = [&](size_t at, uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i) elf[at + i] = static_cast<uint8_t>(value >> (8u * i));
+    };
+    std::memcpy(elf.data(), "\x7F" "ELF\1\1\1", 7);
+    field(16, 2u | (8u << 16));  // ET_EXEC, EM_MIPS
+    field(20, 1);
+    field(24, start);
+    field(28, 0x34);
+    field(40, 0x34u | (32u << 16));
+    field(44, 3);  // three program entries, no section table
+    field(0x34, 0x70000000u);
+    field(0x38, 0xB4);
+    field(0x44, 24);
+    field(0x48, 24);
+    field(0xC8, 0x00104000u);
+    field(0x54, 1);
+    field(0x58, 0xCC);
+    field(0x5C, start);
+    field(0x64, 8);
+    field(0x68, 12);
+    field(0x74, 1);
+    field(0x78, 0xD4);  // a BSS-only load, with the file offset exactly at EOF
+    field(0x7C, start + 0x20);
+    field(0x88, 4);     // memory size
+    field(0xCC, 0x11223344u);
+    field(0xD0, 0x55667788u);
+    std::memset(local.host(start, 0x24), 0xAA, 0x24);
+    const BootImage loaded = local.load_elf(elf);
+    CHECK(loaded.gp == 0x00104000u && loaded.low == start && loaded.high == start + 0x24);
+    CHECK(local.host(start, 1)[0] == 0x44 && local.host(start + 7, 1)[0] == 0x55);
+    CHECK(local.host(start + 8, 1)[0] == 0 && local.host(start + 0x20, 1)[0] == 0);
+    field(0xC8, 0);
+    CHECK(local.load_elf(elf).gp == 0);
 }
 
 // --- the scheduler -------------------------------------------------------------------------------------------------
@@ -394,6 +515,79 @@ void test_dma() {
     std::printf("dma: %s\n", g_failures ? "FAILED" : "ok");
 }
 
+void test_dma_edges() {
+    Machine& m = machine();
+    dmac::reset();
+    g_gif_out.clear();
+    m.ports().gif = [](int, std::span<const U128> q) { g_gif_out.assign(q.begin(), q.end()); };
+
+    put32(0x400000, 0xA1B2C3D4u);
+    put32(0x4FFFF0, 0x55667788u);
+    dma_write(0x1000A010, 0x400000);
+    dma_write(0x1000A020, 0);
+    dma_write(0x1000A000, 0x100);  // normal DMA with zero QWC wraps the 16-bit count
+    CHECK(g_gif_out.size() == 0x10000 && g_gif_out.front().w[0] == 0xA1B2C3D4u &&
+          g_gif_out.back().w[0] == 0x55667788u && dmac::read(0x1000A010) == 0x500000);
+    m.ports().gif = nullptr;
+
+    data(0x320000, 2, 0xB00);
+    dma_write(0x1000E030, 2);  // SQWC 2, TQWC 0: one uninterrupted block
+    dma_write(0x1000D410, 0x320000);
+    dma_write(0x1000D420, 2);
+    dma_write(0x1000D480, 0xFFFF3F01u);
+    CHECK(dmac::read(0x1000D480) == 0x3F00);
+    dma_write(0x1000D400, 0x100 | (2u << 2));
+    uint32_t first = 0, second = 0;
+    std::memcpy(&first, m.scratch() + 0x3F00, 4);
+    std::memcpy(&second, m.scratch() + 0x3F10, 4);
+    CHECK(first == 0xB00 && second == 0xB04 && dmac::read(0x1000D410) == 0x320040);
+
+    // Destination-chain tags and payload are in scratchpad, with SADR wrapping at 16 KiB.
+    const auto spr_word = [&](unsigned at, uint32_t value) { std::memcpy(m.scratch() + at, &value, 4); };
+    spr_word(0x3FE0, 1);            // CNTS: one quadword
+    spr_word(0x3FE4, 0x330000);
+    spr_word(0x3FF0, 0x11223344u);
+    spr_word(0, (7u << 28) | 1u);  // END: one more quadword
+    spr_word(4, 0x330040);
+    spr_word(0x10, 0x55667788u);
+    dma_write(0x1000E000, 1 | (2u << 4));  // SPR_FROM controls the stall address
+    dma_write(0x1000D080, 0x3FE0);
+    dma_write(0x1000D000, 0x100 | (1u << 2));
+    CHECK(get32(0x330000) == 0x11223344u && get32(0x330040) == 0x55667788u);
+    CHECK(dmac::read(0x1000D080) == 0x20 && dmac::read(0x1000E060) == 0x330010);
+    CHECK(!(dmac::read(0x1000D000) & 0x100) && (intc::d_stat() & (1u << dmac::kSprFrom)));
+
+    // An interrupt at the last VIF word still stalls DMA completion.
+    Vif& v = vif(0);
+    v.reset();
+    intc::write_d_stat(1);
+    std::memset(m.host(0x340000, 32), 0, 32);
+    put32(0x34000c, 0x80000000u);
+    dma_write(0x10008010, 0x340000);
+    dma_write(0x10008020, 1);
+    dma_write(0x10008000, 0x101);
+    CHECK(v.stalled() && (dmac::read(0x10008000) & 0x100) && !(intc::d_stat() & 1));
+    dma_write(0x10008000, 0x1FD);
+    CHECK(dmac::read(0x10008000) == 0x101);
+    dma_write(0x10003810, 8);
+    CHECK(!(dmac::read(0x10008000) & 0x100) && (intc::d_stat() & 1));
+
+    // No pending words from an aborted transfer may leak into the next one.
+    put32(0x340000, 0x80000000u);
+    put32(0x340004, (5u << 24) | 2u);  // STMOD 2, left in the DMA buffer by the interrupt
+    dma_write(0x10008010, 0x340000);
+    dma_write(0x10008020, 1);
+    dma_write(0x10008000, 0x101);
+    CHECK(v.stalled() && v.mode == 0);
+    dma_write(0x10008000, 0);
+    CHECK(dmac::read(0x10008000) == 1);
+    dma_write(0x10003810, 8);
+    dma_write(0x10008010, 0x340010);
+    dma_write(0x10008020, 1);
+    dma_write(0x10008000, 0x101);
+    CHECK(v.mode == 0);
+}
+
 // --- VIF UNPACK --------------------------------------------------------------------------------------------------
 
 void test_unpack() {
@@ -464,6 +658,297 @@ void test_unpack() {
     std::printf("unpack: %d cases, %s\n", cases, g_failures ? "FAILED" : "ok");
 }
 
+void test_dmac_registers() {
+    Machine& m = machine();
+    dmac::reset();
+    for (const uint32_t reg : {0x1000A010u, 0x1000A030u, 0x1000A040u, 0x1000A050u}) {
+        dma_write(reg, UINT32_MAX);
+        CHECK(dmac::read(reg) == 0xFFFFFFF0u);
+    }
+    dma_write(0x1000E000, UINT32_MAX);
+    CHECK(dmac::read(0x1000E000) == 0x7FFu);
+    for (const uint32_t reg : {0x1000E040u, 0x1000E050u, 0x1000E060u}) {
+        dma_write(reg, UINT32_MAX);
+        CHECK(dmac::read(reg) == 0x7FFFFFF0u);
+    }
+    dma_write(0x1000E030, UINT32_MAX);
+    CHECK(dmac::read(0x1000E030) == 0x00FF00FFu);
+
+    dma_write(0x1000E000, 1);
+    dma_write(0x1000E020, 0xFC00FC00u);  // global priority on, all channel priorities off
+    CHECK(dmac::read(0x1000E020) == 0x80000000u);
+    intc::write_d_stat(1u << dmac::kSprTo);
+    put32(0x00328000, 0x11223344);
+    std::memset(m.scratch(), 0, 16);
+    dma_write(0x1000D410, 0x00328000);
+    dma_write(0x1000D420, 1);
+    dma_write(0x1000D480, 0);
+    dma_write(0x1000D400, 0x100);
+    CHECK((dmac::read(0x1000D400) & 0x100) && !(intc::d_stat() & (1u << dmac::kSprTo)));
+    dma_write(0x1000E020, 0x80000000u | (1u << (16 + dmac::kSprTo)));
+    uint32_t copied = 0;
+    std::memcpy(&copied, m.scratch(), sizeof copied);
+    CHECK(copied == 0x11223344 && !(dmac::read(0x1000D400) & 0x100) && (intc::d_stat() & (1u << dmac::kSprTo)));
+}
+
+void test_gif_masked_fifo() {
+    Machine& m = machine();
+    dmac::reset();
+    Vif& v = vif(1);
+    v.reset();
+    g_gif_out.clear();
+    m.ports().gif = [](int path, std::span<const U128> packets) {
+        CHECK(path == 3);
+        g_gif_out.insert(g_gif_out.end(), packets.begin(), packets.end());
+    };
+    const uint32_t mask[] = {0x06008000}, unmask[] = {0x06000000};
+    CHECK(v.feed(mask) == 1 && v.path3_masked());
+    constexpr uint32_t first = 0x00318000;
+    data(first, 20, 0x100);
+    const auto start = [](uint32_t address, uint32_t count) {
+        intc::write_d_stat(1u << dmac::kGif);
+        dma_write(0x1000A010, address);
+        dma_write(0x1000A020, count);
+        dma_write(0x1000A000, 0x100);
+    };
+    start(first, 2);
+    CHECK(g_gif_out.empty() && (intc::d_stat() & (1u << dmac::kGif)));
+    start(first + 32, 18);
+    CHECK(g_gif_out.empty() && dmac::read(0x1000A010) == first + 16 * 16 && dmac::read(0x1000A020) == 4);
+    CHECK((dmac::read(0x1000A000) & 0x100) && !(intc::d_stat() & (1u << dmac::kGif)));
+    CHECK(v.feed(unmask) == 1 && !v.path3_masked());
+    CHECK(!(dmac::read(0x1000A000) & 0x100) && (intc::d_stat() & (1u << dmac::kGif)));
+    CHECK(g_gif_out.size() == 20);
+    for (size_t i = 0; i < g_gif_out.size(); ++i) CHECK(g_gif_out[i].w[0] == 0x100 + i * 4);
+
+    // The two mask sources are independent. CPU FIFO stores and DMA share the same retained data.
+    g_gif_out.clear();
+    Cpu cpu{};
+    m.init_cpu(cpu, nullptr);
+    dma_write(0x10003010, 5);  // M3R and intermittent flag
+    CHECK(v.feed(mask) == 1);
+    const U128 cpu_word{.w = {0x12345678, 0, 0, 0}};
+    qilin::rt::ee::store128(cpu, 0x10006000, cpu_word);
+    start(first, 2);
+    const auto status = [&] { return qilin::rt::ee::load<uint32_t>(cpu, 0x10003020); };
+    CHECK(g_gif_out.empty() && status() == (3u << 24 | 0x47));
+    CHECK(v.feed(unmask) == 1 && g_gif_out.empty() && status() == (3u << 24 | 0x45));
+    dma_write(0x10003010, 4);
+    CHECK(status() == 4 && g_gif_out.size() == 3);
+    CHECK(g_gif_out.size() == 3 && g_gif_out[0].w[0] == 0x12345678 &&
+          g_gif_out[1].w[0] == 0x100 && g_gif_out[2].w[0] == 0x104);
+    intc::write_d_stat(1u << dmac::kGif);
+    m.ports().gif = {};
+}
+
+void test_vif_unpack_edges() {
+    Vif v(1);
+    alignas(16) uint32_t data[32] = {};
+    uint8_t code[64] = {};
+    v.data = reinterpret_cast<uint8_t*>(data);
+    v.data_bytes = sizeof data;
+    v.code = code;
+    v.code_bytes = sizeof code;
+
+    const uint32_t filling[] = {0x30000000, 11, 22, 33, 44, 0x01000001, 0x60030000, 42, 0x05000003};
+    CHECK(v.feed(filling) == std::size(filling));
+    CHECK(v.cycle == 1 && v.mode == 3);
+    CHECK(std::all_of(data, data + 4, [](auto value) { return value == 42; }));
+    CHECK(std::memcmp(data + 4, v.row, 16) == 0 && std::memcmp(data + 8, v.row, 16) == 0);
+
+    const uint32_t update_row[] = {0x01000101, 0x6C010003, 1, 2, 3, 4};
+    CHECK(v.feed(update_row) == std::size(update_row));
+    const uint32_t next_row[] = {1, 2, 3, 4};
+    CHECK(std::memcmp(v.row, next_row, 16) == 0 && std::memcmp(data + 12, next_row, 16) == 0);
+
+    const uint32_t packed_color[] = {0x05000002, 0x6F010004, 0x0000801F};
+    CHECK(v.feed(packed_color) == std::size(packed_color));
+    const uint32_t color[] = {248, 0, 0, 128};
+    CHECK(std::memcmp(data + 16, color, 16) == 0 && std::memcmp(v.row, next_row, 16) == 0);
+
+    const uint32_t unpack[] = {0x05000000, 0x6D020006, 0x00020001, 0x00040003, 0x00060005, 0x00080007};
+    CHECK(v.feed(std::span(unpack).first(2)) == 2 && v.read(0x60) == 2);
+    CHECK(v.feed(std::span(unpack).subspan(2, 2)) == 2 && v.read(0x60) == 1);
+    CHECK(v.feed(std::span(unpack).last(2)) == 2 && v.read(0x60) == 0);
+
+    const uint32_t mpg[] = {0x4A020000, 0xAB, 0xCD, 0xEF, 0x12};
+    CHECK(v.feed(std::span(mpg).first(1)) == 1 && v.read(0x60) == 2);
+    CHECK(v.feed(std::span(mpg).subspan(1, 2)) == 2 && v.read(0x60) == 1);
+    CHECK(v.feed(std::span(mpg).last(2)) == 2 && v.read(0x60) == 0);
+    CHECK(code[0] == 0xAB && code[8] == 0xEF);
+}
+
+void test_vif_execution_wrap() {
+    Machine& m = machine();
+    uint32_t seen_pc = 0, seen_itop = 0, seen_top = 0;
+    m.ports().vu_run = [&](unsigned, uint32_t pc) { seen_pc = pc; };
+    m.ports().vu_tops = [&](unsigned, uint32_t itop, uint32_t top) { seen_itop = itop; seen_top = top; };
+    Vif v0(0);
+    const uint32_t vu0[] = {0x040003AB, 0x1400FFFF};
+    CHECK(v0.feed(vu0) == 2 && seen_itop == 0xAB && seen_pc == 0x1FF);
+    Vif v1(1);
+    const uint32_t vu1[] = {0x040003AB, 0x030003F0, 0x02000020, 0x1400FFFF, 0x17000000};
+    CHECK(v1.feed(vu1) == 5 && seen_itop == 0x3AB && seen_top == 0x10 && seen_pc == kVuContinue);
+    const uint32_t next_pc[] = {0x1400FFFF};
+    CHECK(v1.feed(next_pc) == 1 && seen_pc == 0x7FF);
+    m.ports().vu_run = {};
+    m.ports().vu_tops = {};
+}
+
+void test_interrupt_pending() {
+    intc::reset();
+    constexpr uint32_t gs = 1u << intc::kGs, sbus = 1u << intc::kSbus;
+    intc::write_i_mask(gs | sbus);
+    constexpr unsigned kRounds = 4096;
+    std::barrier phase(2);
+    std::thread other([&] {
+        for (unsigned i = 0; i < kRounds; ++i) {
+            phase.arrive_and_wait();
+            intc::raise(intc::kSbus);
+            phase.arrive_and_wait();
+        }
+    });
+    for (unsigned i = 0; i < kRounds; ++i) {
+        intc::raise(intc::kGs);
+        phase.arrive_and_wait();
+        intc::write_i_stat(gs);
+        phase.arrive_and_wait();
+        CHECK(intc::i_stat() == sbus && intc::pending());
+        CHECK(intc::take_intc() == sbus && !intc::pending());
+    }
+    other.join();
+    intc::reset();
+}
+
+void test_vif_control() {
+    dmac::reset();
+    for (unsigned unit : {0u, 1u}) {
+        Vif& v = vif(unit);
+        v.reset();
+        const uint32_t commands[] = {0x20000000, 0xAABBCCDD, 0x05000002};
+        CHECK(v.feed(std::span(commands).first(1)) == 1);
+        CHECK((v.read(0) & 3) == 1);
+        v.write(0x10, 4);  // STOP after the current STMASK completes
+        CHECK(!v.stalled() && !(v.read(0) & (1u << 8)));
+        CHECK(v.feed(std::span(commands).subspan(1)) == 1);
+        CHECK(v.stalled() && (v.read(0) & (7u << 8)) == (1u << 8));
+        CHECK(v.mask == commands[1] && v.mode == 0);
+        v.write(0x10, 8);
+        CHECK(!v.stalled() && v.feed(std::span(commands).last(1)) == 1 && v.mode == 2);
+
+        CHECK(v.feed(std::span(commands).first(1)) == 1);
+        v.write(0x10, 2);  // Force break immediately, even inside a command.
+        CHECK(v.stalled() && (v.read(0) & ((7u << 8) | 3u)) == (1u << 9));
+        CHECK(v.feed(std::span(commands).subspan(1)) == 0);
+        v.write(0x10, 8);
+        CHECK(!v.stalled() && (v.read(0) & 3) == 1);
+        CHECK(v.feed(std::span(commands).subspan(1)) == 2);
+
+        const uint32_t mark_and_irq[] = {0x07001234, 0x80000000};
+        CHECK(v.feed(mark_and_irq) == 2);
+        CHECK(v.stalled() && (v.read(0) & ((3u << 10) | (1u << 6))) == ((3u << 10) | (1u << 6)));
+        v.write(0x10, 8);
+        CHECK(!v.stalled() && (v.read(0) & ((3u << 10) | (1u << 6))) == (1u << 6));
+        v.write(0x30, 0x5678);
+        CHECK(v.mark == 0x5678 && !(v.read(0) & (1u << 6)));
+
+
+        const uint32_t mark_irq[] = {0x87009999, 0x05000001};
+        const uint32_t vif_cause = 1u << (unit == 0 ? intc::kVif0 : intc::kVif1);
+        intc::write_i_stat(vif_cause);
+        CHECK(v.feed(mark_irq) == 2 && !v.stalled());
+        CHECK((v.read(0) & (3u << 10)) == (1u << 11));
+        CHECK((intc::i_stat() & vif_cause) && v.mark == 0x9999 && v.mode == 1);
+        v.write(0x10, 8);
+
+        const uint32_t bad_command[] = {0xBF000000, 0x05000003};
+        intc::write_i_stat(vif_cause);
+        CHECK(v.feed(bad_command) == 1 && v.stalled());
+        CHECK((v.read(0) & (1u << 13)) && !(intc::i_stat() & vif_cause));
+        v.write(0x10, 8);
+        CHECK(!v.stalled() && !(v.read(0) & (1u << 13)));
+        v.write(0x20, 4);
+        CHECK(v.feed(bad_command) == 2 && !v.stalled() && v.mode == 3);
+        CHECK(!(v.read(0) & (1u << 13)));
+
+        v.write(0x120, 0x01020304);
+        v.write(0x150, 0x12345678);
+        v.write(0x20, 7);
+        if (unit == 1) {
+            const uint32_t mskpath3[] = {0x06008000};
+            CHECK(v.feed(mskpath3) == 1 && v.path3_masked());
+        }
+        CHECK(v.feed(std::span(commands).first(1)) == 1);
+        v.write(0x10, 1);
+        CHECK(v.read(0) == 0 && v.read(0x20) == 0 && !v.path3_masked());
+        CHECK(v.read(0x120) == 0x01020304 && v.read(0x150) == 0x12345678);
+        CHECK(v.feed(std::span(commands).last(1)) == 1 && v.mode == 2 && v.mask == 0);
+    }
+}
+
+void test_vif_cpu_fifo() {
+    Machine& m = machine();
+    Cpu cpu{};
+    m.init_cpu(cpu, nullptr);
+    dmac::reset();
+    for (unsigned unit : {0u, 1u}) {
+        const uint32_t fifo = 0x10004000u + unit * 0x1000;
+        const uint32_t stat = 0x10003800u + unit * 0x400;
+        Vif& v = vif(unit);
+        v.reset();
+        const U128 commands{.w = {0x80000000, 0x05000001, 0x80000000, 0x05000002}};
+        const U128 following{.w = {0x07001111, 0, 0, 0}};
+        qilin::rt::ee::store128(cpu, fifo, commands);
+        CHECK(v.stalled() && (v.read(0) >> 24) == 1 && v.mode == 0);
+        qilin::rt::ee::store128(cpu, fifo, following);
+        CHECK((v.read(0) >> 24) == 2 && v.mark == 0);
+        dma_write(stat + 0x10, 8);
+        CHECK(v.stalled() && (v.read(0) >> 24) == 2 && v.mode == 1 && v.mark == 0);
+        dma_write(stat + 0x10, 8);
+        CHECK(!v.stalled() && (v.read(0) >> 24) == 0 && v.mode == 2 && v.mark == 0x1111);
+        qilin::rt::ee::store128(cpu, fifo, commands);
+        dma_write(stat + 0x10, 1);
+        CHECK(!v.stalled() && v.read(0) == 0 && v.mode == 0);
+    }
+
+    unsigned reads = 0;
+    m.ports().gs_readback = [&](std::span<U128> data) -> size_t {
+        CHECK(data.size() == 1);
+        data[0].w[0] = 0x10203040;
+        return reads++ == 0 ? 1 : 0;
+    };
+    constexpr uint32_t fdr = 1u << 23;
+    dma_write(0x10003800, fdr);
+    CHECK(!(vif(0).read(0) & fdr));
+    CHECK(qilin::rt::ee::load128(cpu, 0x10005000).w[0] == 0 && reads == 0);
+    dma_write(0x10003C00, fdr);
+    CHECK((vif(1).read(0) & fdr) && qilin::rt::ee::load128(cpu, 0x10005000).w[0] == 0x10203040);
+    CHECK(qilin::rt::ee::load128(cpu, 0x10005000).w[0] == 0 && reads == 2);
+    dma_write(0x10003C00, 0);
+    CHECK(!(vif(1).read(0) & fdr) && qilin::rt::ee::load128(cpu, 0x10005000).w[0] == 0 && reads == 2);
+    m.ports().gs_readback = {};
+}
+
+void test_vif_reverse_dma() {
+    dmac::reset();
+    Machine& m = machine();
+    constexpr uint32_t dst = 0x00308000;
+    put32(dst + 16, 0xDEADBEEF);
+    m.ports().gs_readback = [](std::span<U128> out) -> size_t {
+        CHECK(out.size() == 2);
+        out[0].w[0] = 0x12345678;
+        return 1;
+    };
+    intc::write_d_stat(1u << 1);
+    dma_write(0x10009010, dst);
+    dma_write(0x10009020, 2);
+    dma_write(0x10009000, 0x100);
+    CHECK(get32(dst) == 0x12345678 && get32(dst + 16) == 0xDEADBEEF);
+    CHECK(dmac::read(0x10009010) == dst + 16 && dmac::read(0x10009020) == 1);
+    CHECK(!(dmac::read(0x10009000) & 0x100) && (intc::d_stat() & (1u << 1)));
+    m.ports().gs_readback = {};
+}
+
 // MPG, MSCAL (with TOP/ITOP double buffering), DIRECT, and the interrupt bit's stall through a VIF1 DMA chain.
 void test_vif_dma() {
     Machine& m = machine();
@@ -527,12 +1012,23 @@ void test_vif_dma() {
 }  // namespace
 
 int main() {
+    test_disc_path();
+    test_launch_image();
     test_port_entries();
     test_eret();
     test_perf_counters();
     test_unpack();
+    test_vif_unpack_edges();
+    test_vif_execution_wrap();
+    test_interrupt_pending();
+    test_vif_control();
+    test_vif_cpu_fifo();
+    test_vif_reverse_dma();
     test_vif_dma();
     test_dma();
+    test_dma_edges();
+    test_dmac_registers();
+    test_gif_masked_fifo();
     test_scheduler();
     kernel::stop_clock();
     const int code = g_failures ? 1 : 0;

@@ -4,14 +4,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <fstream>
 #include <sstream>
 #include <set>
-#include <system_error>
 
+#include "qilin/host/file_store.hpp"
 #include "qilin/host/pad.hpp"
 #include "qilin/path.hpp"
-#include "qilin/rt/file.hpp"
 #include "qilin/rt/report.hpp"
 
 namespace tokyobus {
@@ -200,6 +198,7 @@ void set_original_display(Settings& s, bool original) {
         s.frame_rate = kFrameRateOriginal;
         s.texture_packs = false;
         s.aspect_ratio = "4:3";
+        if (s.scaling == host::Scaling::stretch) s.scaling = host::Scaling::fit;
         s.game_frame_rate = kGameFrameRateOriginal;
         s.hud = Settings{}.hud;
         s.hud_placement = "original";
@@ -215,6 +214,7 @@ void set_original_display(Settings& s, bool original) {
     s.frame_rate = enhanced->frame_rate;
     s.texture_packs = enhanced->texture_packs;
     s.aspect_ratio = enhanced->aspect_ratio;
+    s.scaling = enhanced->scaling;
     s.game_frame_rate = enhanced->game_frame_rate;
     s.hud = enhanced->hud;
     s.hud_placement = enhanced->hud_placement;
@@ -627,23 +627,7 @@ std::string settings_text(const Settings& s) {
 std::filesystem::path settings_file(const std::filesystem::path& folder) { return folder / "tokyobus.ini"; }
 
 bool save_settings(const std::filesystem::path& folder, const Settings& s) {
-    const std::filesystem::path file = settings_file(folder);
-    std::filesystem::path tmp = file;
-    tmp += ".tmp";  // (not through string(): a name outside the code page would throw there)
-    // Flushed to the disk and closed before it takes the old file's place; either failing leaves the old file as it was.
-    std::FILE* out = qilin::open_file(tmp, "wb");
-    if (!out) return false;
-    const std::string text = settings_text(s);
-    bool ok = std::fwrite(text.data(), 1, text.size(), out) == text.size();
-    ok = qilin::rt::sync_file(out) && ok;
-    ok = std::fclose(out) == 0 && ok;
-    std::error_code ec;
-    if (ok) {
-        std::filesystem::rename(tmp, file, ec);
-        ok = !ec;
-    }
-    if (!ok) std::filesystem::remove(tmp, ec);
-    return ok;
+    return host::atomic_write(settings_file(folder), settings_text(s));
 }
 
 float widescreen_factor(const Settings& s, float screen_aspect) {
@@ -681,17 +665,8 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     const std::filesystem::path file = settings_file(folder);
     const std::string name = qilin::utf8_path(file);
     std::string text;
-    bool read = false;
-    {
-        std::ifstream in(file, std::ios::binary);
-        if (in) {
-            std::stringstream buf;
-            buf << in.rdbuf();
-            text = buf.str();
-            read = !in.bad() && !buf.bad();
-        }
-    }
-    if (read) {
+    bool missing = false;
+    if (host::read_file(file, text, &missing)) {
         Settings s;
         std::string error;
         if (parse_settings(text, s, error)) {
@@ -705,15 +680,17 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         s = parse_settings_keeping_going(text, errors);
         std::filesystem::path bad = file;
         bad += ".bad";
-        std::error_code ec;
-        std::filesystem::copy_file(file, bad, std::filesystem::copy_options::overwrite_existing, ec);
+        const bool backed_up = host::atomic_write(bad, text);
+        if (!backed_up)
+            qilin::rt::log("settings: cannot back up %s to %s; the original file was kept", name.c_str(), qilin::utf8_path(bad).c_str());
         for (const std::string& e : errors) qilin::rt::log("settings: %s, %s: left at its default", name.c_str(), e.c_str());
-        const bool kept = !ec && save_settings(folder, s);
+        const bool kept = backed_up && save_settings(folder, s);
         qilin::rt::log("settings: %zu line%s of %s didn't read%s", errors.size(), errors.size() == 1 ? "" : "s", name.c_str(),
                        kept ? " (the file as it was is tokyobus.ini.bad; the rest is kept)" : "");
         if (problems) {
             problems->push_back("tokyobus.ini: " + std::to_string(errors.size()) + (errors.size() == 1 ? " line" : " lines") +
-                                " didn't read and went back to the default" + (kept ? " (the old file is tokyobus.ini.bad)" : "") + ":");
+                                " didn't read and went back to the default" + (backed_up ? " (the old file is tokyobus.ini.bad)" : "") + ":");
+            if (!kept) problems->push_back("  The settings file could not be repaired on disk.");
             for (size_t i = 0; i < errors.size() && i < 3; ++i) problems->push_back("  " + errors[i]);
             if (errors.size() > 3) problems->push_back("  ... (the log has the rest)");
         }
@@ -721,16 +698,17 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     }
     // There, but it can't be read (another program has it, or the disk failed): stopping keeps it,
     // where going on would write the defaults over it.
-    std::error_code read_ec;
-    if (std::filesystem::exists(file, read_ec) || read_ec)
+    if (!missing)
         qilin::rt::fatal("cannot read %s (the existing settings have been kept)", name.c_str());
     const Settings s = default_settings();
     // A folder that can't be written (read-only, full) needn't stop the game: the defaults, said so.
-    if (!save_settings(folder, s))
+    if (!save_settings(folder, s)) {
         qilin::rt::log("settings: %s can't be written (a read-only or full folder?): playing with the defaults, and changes "
                        "made in the menu won't be kept", name.c_str());
-    else
+        if (problems) problems->push_back("tokyobus.ini can't be written. Settings changes won't be saved.");
+    } else {
         qilin::rt::log("settings: wrote the defaults to %s", name.c_str());
+    }
     return s;
 }
 

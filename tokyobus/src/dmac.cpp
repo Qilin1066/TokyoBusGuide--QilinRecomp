@@ -26,7 +26,7 @@ constexpr uint32_t kStr = 1u << 8, kTie = 1u << 7, kTte = 1u << 6;
 struct State {
     bool started = false;     // a transfer is under way (STR seen)
     bool end = false;         // the chain's last tag has been read: the transfer ends with its data
-    bool waiting = false;     // started while the DMAC was disabled or suspended, or GIF with PATH3 masked
+    bool waiting = false;     // channel gated or GIF FIFO full
     std::vector<uint32_t> leftover;  // VIF: words of a quadword not yet taken when it stalled
 };
 
@@ -37,6 +37,9 @@ std::atomic<uint64_t> g_starts[kChannels];
 // D_CTRL as the kernel leaves it for the game: DMAE set (tbg1 starts VIF1 chains without ever writing D_CTRL).
 uint32_t g_ctrl = 1, g_pcr = 0, g_sqwc = 0, g_rbsr = 0, g_rbor = 0, g_stadr = 0, g_enable = 0x1201;
 std::vector<U128> g_gif;  // the GIF channel's quadwords of the transfer under way
+constexpr uint32_t kGifFifoSize = 16;
+std::vector<U128> g_gif_masked;  // PATH3 data held until both masks are clear
+uint32_t g_gif_mode = 0;
 
 // VIF1's chains on a thread of their own (dmac.hpp, "VIF1 alongside the EE").
 struct Worker {
@@ -55,7 +58,12 @@ uint8_t* qword(uint32_t address) {
     return m.ram() + (address & 0x01FFFFF0u);
 }
 
-bool enabled() { return (g_ctrl & 1u) && !(g_enable & 0x10000u); }
+bool path3_masked() { return (g_gif_mode & 1u) || vif(1).path3_masked(); }
+
+bool enabled(unsigned ch) {
+    const bool priority_allowed = !(g_pcr & 0x80000000u) || (g_pcr & (1u << (ch + 16)));
+    return priority_allowed && (g_ctrl & 1u) && !(g_enable & 0x10000u);
+}
 
 // Gives `n` quadwords at MADR to the channel's device, MADR and QWC moving on. False if the device stalled (VIF).
 bool move(unsigned ch, Regs& r) {
@@ -78,7 +86,7 @@ bool move(unsigned ch, Regs& r) {
                 Vif& v = vif(ch);
                 const std::span<const uint32_t> words(reinterpret_cast<const uint32_t*>(src), n * 4u);
                 const size_t taken = v.feed(words);
-                if (taken < words.size()) {
+                if (v.stalled()) {
                     st.leftover.assign(words.begin() + static_cast<std::ptrdiff_t>(taken), words.end());
                     r.madr += n * 16u;
                     r.qwc -= n;
@@ -87,9 +95,18 @@ bool move(unsigned ch, Regs& r) {
                 break;
             }
             case kGif: {
-                const size_t at = g_gif.size();
-                g_gif.resize(at + n);
-                std::memcpy(g_gif.data() + at, src, n * 16u);
+                const bool masked = path3_masked();
+                auto& output = masked ? g_gif_masked : g_gif;
+                if (masked) {
+                    n = std::min(n, kGifFifoSize - static_cast<uint32_t>(output.size()));
+                    if (n == 0) {
+                        st.waiting = true;
+                        return false;
+                    }
+                }
+                const size_t at = output.size();
+                output.resize(at + n);
+                std::memcpy(output.data() + at, src, n * 16u);
                 break;
             }
             case kSprTo: {
@@ -103,7 +120,8 @@ bool move(unsigned ch, Regs& r) {
             case kSprFrom: {
                 uint8_t* dst = qword(r.madr);
                 for (uint32_t k = 0; k < n; ++k) {
-                    std::memcpy(dst + k * 16u, m.scratch() + (r.sadr & 0x3FF0u), 16);
+                    const uint8_t* source = m.scratch() + (r.sadr & 0x3FF0u);
+                    if (dst + k * 16u != source) std::memcpy(dst + k * 16u, source, 16);
                     r.sadr = (r.sadr + 16u) & 0x3FF0u;
                 }
                 break;
@@ -134,8 +152,8 @@ void complete(unsigned ch) {
 
 // Interleave (SPR channels, mode 2): TQWC quadwords moved, SQWC skipped on the memory side, until QWC is done.
 void interleave(unsigned ch, Regs& r) {
-    const uint32_t sqwc = g_sqwc & 0xFFu, tqwc = (g_sqwc >> 16) & 0xFFu;
-    if (!tqwc) qilin::rt::fatal("DMA %s: interleave with D_SQWC.TQWC 0", channel_name(ch));
+    const uint32_t sqwc = g_sqwc & 0xFFu, encoded_tqwc = (g_sqwc >> 16) & 0xFFu;
+    const uint32_t tqwc = encoded_tqwc ? encoded_tqwc : r.qwc;
     while (r.qwc > 0) {
         Regs part = r;
         const uint32_t n = tqwc < r.qwc ? tqwc : r.qwc;
@@ -148,11 +166,40 @@ void interleave(unsigned ch, Regs& r) {
 }
 
 // The transfer of `ch`, from where it stands, until its end or a stall.
+void spr_destination_chain(Regs& r, State& st) {
+    const bool from_spr_stall_source = ((g_ctrl >> 4) & 3u) == 2u;
+    for (unsigned tags = 0; tags < (1u << 22); ++tags) {
+        if (r.qwc) {
+            move(kSprFrom, r);
+            if (from_spr_stall_source && ((r.chcr >> 28) & 7u) == 0) g_stadr = r.madr;
+        }
+        if (st.end) {
+            complete(kSprFrom);
+            return;
+        }
+
+        // Destination chains carry their tags in scratchpad and place the following data at each tag's address.
+        uint32_t tag[2];
+        std::memcpy(tag, qword(0x80000000u | r.sadr), sizeof tag);
+        r.sadr = (r.sadr + 16u) & 0x3FF0u;
+        const uint32_t id = (tag[0] >> 28) & 7u;
+        if (id != 0 && id != 1 && id != 7)
+            qilin::rt::fatal("DMA SPR_FROM: an invalid destination chain tag %08x", tag[0]);
+        r.chcr = (r.chcr & 0xFFFFu) | (tag[0] & 0xFFFF0000u);
+        r.qwc = tag[0] & 0xFFFFu;
+        r.madr = tag[1] & 0xFFFFFFF0u;
+        if (id == 0 && from_spr_stall_source) g_stadr = r.madr;
+        st.end = id == 7 || ((tag[0] & 0x80000000u) && (r.chcr & kTie));
+    }
+    qilin::rt::fatal("DMA SPR_FROM: a destination chain of more than 4 million tags");
+}
+
+// The transfer of a channel, up to completion or a stall.
 void run(unsigned ch) {
     Regs& r = g_regs[ch];
     State& st = g_state[ch];
     if (!(r.chcr & kStr)) return;
-    if (!enabled() || (ch == kGif && vif(1).path3_masked())) {
+    if (!enabled(ch)) {
         st.waiting = true;
         return;
     }
@@ -173,10 +220,10 @@ void run(unsigned ch) {
         Ports& p = machine().ports();
         if (!p.gs_readback) qilin::rt::fatal("a GS-to-memory transfer: the GS (part F) is not linked");
         std::vector<U128> q(r.qwc);
-        const size_t got = p.gs_readback(q);
+        const size_t got = std::min(p.gs_readback(q), q.size());
         for (size_t k = 0; k < got; ++k) std::memcpy(qword(r.madr + static_cast<uint32_t>(k) * 16u), &q[k], 16);
-        r.madr += static_cast<uint32_t>(r.qwc) * 16u;
-        r.qwc = 0;
+        r.madr += static_cast<uint32_t>(got) * 16u;
+        r.qwc -= static_cast<uint32_t>(got);
         complete(ch);
         return;
     }
@@ -187,14 +234,17 @@ void run(unsigned ch) {
         return;
     }
     if (mode == 3) qilin::rt::fatal("DMA %s: CHCR %08x has mode 3, which isn't one", channel_name(ch), r.chcr);
-    if (mode == 1 && ch == kSprFrom) qilin::rt::fatal("DMA SPR_FROM in destination chain mode is not implemented");
+    if (mode == 1 && ch == kSprFrom) {
+        spr_destination_chain(r, st);
+        return;
+    }
 
     // VIF: the words left over from a stall first.
     if ((ch == kVif0 || ch == kVif1) && !st.leftover.empty()) {
         std::vector<uint32_t> left;
         left.swap(st.leftover);
         const size_t taken = vif(ch).feed(left);
-        if (taken < left.size()) {
+        if (vif(ch).stalled()) {
             st.leftover.assign(left.begin() + static_cast<std::ptrdiff_t>(taken), left.end());
             return;
         }
@@ -266,7 +316,7 @@ void run(unsigned ch) {
         }
         r.chcr = (r.chcr & ~0x30u) | (asp << 4);
         if (irq && (r.chcr & kTie)) st.end = true;
-        if (!st.leftover.empty()) return;  // the VIF stalled on the tag's own words
+        if ((ch == kVif0 || ch == kVif1) && vif(ch).stalled()) return;
     }
 }
 
@@ -310,7 +360,7 @@ Worker* worker() {
 // or the other channels doesn't wait: the chain's D_STAT bit comes when it ends, as on the console.
 bool vif1_touches(uint32_t a, bool write) {
     if ((a >= 0x10009000u && a < 0x10009100u) || (a >= 0x1000A000u && a < 0x1000A100u)) return true;
-    return write && (a == 0x1000E000u || a == 0x1000F590u);
+    return write && (a == 0x1000E000u || a == 0x1000E020u || a == 0x1000F590u);
 }
 
 // A VIF1 chain started: on the worker if there is one (the caller holds g_mutex: the worker starts once it's let go).
@@ -371,7 +421,7 @@ uint32_t read(uint32_t a) {
         switch (a - kChannelBase[ch]) {
             case 0x00: return r.chcr;
             case 0x10: return r.madr;
-            case 0x20: return r.qwc;
+            case 0x20: return r.qwc & 0xFFFFu;
             case 0x30: return r.tadr;
             case 0x40: return r.asr0;
             case 0x50: return r.asr1;
@@ -387,24 +437,20 @@ void write(uint32_t a, uint32_t v) {
     const std::lock_guard lk(g_mutex);
     switch (a) {
         case 0x1000E000:
-            g_ctrl = v;
-            if (enabled())
-                for (unsigned ch = 0; ch < kChannels; ++ch)
-                    if (g_state[ch].waiting) run(ch);
+        case 0x1000E020:
+        case 0x1000F590:
+            if (a == 0x1000E000) g_ctrl = v & 0x7FFu;
+            else if (a == 0x1000E020) g_pcr = v & 0x83FF03FFu;
+            else g_enable = v;
+            for (unsigned ch = 0; ch < kChannels; ++ch)
+                if (g_state[ch].waiting && enabled(ch)) run(ch);
             return;
         case 0x1000E010: intc::write_d_stat(v); return;
-        case 0x1000E020: g_pcr = v; return;
-        case 0x1000E030: g_sqwc = v; return;
-        case 0x1000E040: g_rbsr = v; return;
-        case 0x1000E050: g_rbor = v; return;
-        case 0x1000E060: g_stadr = v; return;
+        case 0x1000E030: g_sqwc = v & 0x00FF00FFu; return;
+        case 0x1000E040: g_rbsr = v & 0x7FFFFFF0u; return;
+        case 0x1000E050: g_rbor = v & 0x7FFFFFF0u; return;
+        case 0x1000E060: g_stadr = v & 0x7FFFFFF0u; return;
         case 0x1000F520: return;
-        case 0x1000F590:
-            g_enable = v;
-            if (enabled())
-                for (unsigned ch = 0; ch < kChannels; ++ch)
-                    if (g_state[ch].waiting) run(ch);
-            return;
         default: break;
     }
     for (unsigned ch = 0; ch < kChannels; ++ch) {
@@ -412,11 +458,13 @@ void write(uint32_t a, uint32_t v) {
         Regs& r = g_regs[ch];
         switch (a - kChannelBase[ch]) {
             case 0x00: {
-                const bool start = (v & kStr) && !(r.chcr & kStr);
-                if (!(v & kStr) && (r.chcr & kStr)) {
-                    // A transfer stopped by the game (STR written 0): nothing is in flight here; it simply ends.
-                    r.chcr = v;
-                    g_state[ch].started = g_state[ch].waiting = false;
+                const bool start = (v & kStr) != 0;
+                if (r.chcr & kStr) {
+                    // While active, only STR can be cleared. No buffered words belong to a later transfer.
+                    if (!start) {
+                        r.chcr &= ~kStr;
+                        g_state[ch] = State{};
+                    }
                     return;
                 }
                 r.chcr = v;
@@ -425,18 +473,20 @@ void write(uint32_t a, uint32_t v) {
                     State& st = g_state[ch];
                     st.started = true;
                     const uint32_t id = (v >> 28) & 7u;
-                    st.end = r.qwc > 0 && (id == 0 || id == 7);
+                    st.end = r.qwc > 0 && (id == 7 || (id == 0 && ch != kSprFrom));
+                    if (((r.chcr >> 2) & 3u) == 0 && !r.qwc && ch != kSif0 && ch != kSif1 && ch != kSif2)
+                        r.qwc = 0x10000u;  // Normal mode decrements the 16-bit count after the first quadword.
                     if (ch == kVif1 && (r.chcr & 1u)) start_vif1();  // (to memory, the GS's readback: here)
                     else run(ch);
                 }
                 return;
             }
-            case 0x10: r.madr = v; return;
+            case 0x10: r.madr = v & 0xFFFFFFF0u; return;
             case 0x20: r.qwc = v & 0xFFFFu; return;
-            case 0x30: r.tadr = v; return;
-            case 0x40: r.asr0 = v; return;
-            case 0x50: r.asr1 = v; return;
-            case 0x80: r.sadr = v & 0x3FFFu; return;
+            case 0x30: r.tadr = v & 0xFFFFFFF0u; return;
+            case 0x40: r.asr0 = v & 0xFFFFFFF0u; return;
+            case 0x50: r.asr1 = v & 0xFFFFFFF0u; return;
+            case 0x80: r.sadr = v & 0x3FF0u; return;
             default: return;
         }
     }
@@ -452,8 +502,47 @@ void vif_resumed(unsigned unit) {
     if (g_regs[unit].chcr & kStr) run(unit);
 }
 
+uint32_t gif_mode() {
+    const std::lock_guard lk(g_mutex);
+    return g_gif_mode;
+}
+
+uint32_t gif_status() {
+    const std::lock_guard lk(g_mutex);
+    return g_gif_mode | (vif(1).path3_masked() ? 2u : 0u) | (g_gif_masked.empty() ? 0u : 1u << 6) |
+           (static_cast<uint32_t>(g_gif_masked.size()) << 24);
+}
+
+void set_gif_mode(uint32_t value) {
+    const std::lock_guard lk(g_mutex);
+    const bool was_masked = path3_masked();
+    g_gif_mode = value & 5u;
+    if (was_masked && !path3_masked()) path3_unmasked();
+}
+
+void gif_write_fifo(const U128& value) {
+    const std::lock_guard lk(g_mutex);
+    if (path3_masked()) {
+        if (g_gif_masked.size() == kGifFifoSize)
+            qilin::rt::fatal("GIF: the CPU wrote to a full FIFO");
+        g_gif_masked.push_back(value);
+        return;
+    }
+    Ports& ports = machine().ports();
+    if (!ports.gif) qilin::rt::fatal("the GIF FIFO is written: the GS (part F) is not linked");
+    ports.gif(3, std::span<const U128>(&value, 1));
+}
+
 void path3_unmasked() {
     const std::lock_guard lk(g_mutex);
+    if (path3_masked()) return;
+    if (!g_gif_masked.empty()) {
+        std::vector<U128> buffered;
+        buffered.swap(g_gif_masked);
+        Ports& p = machine().ports();
+        if (!p.gif) qilin::rt::fatal("GIF DMA: the GS (part F) is not linked");
+        p.gif(3, buffered);
+    }
     if (g_state[kGif].waiting) run(kGif);
 }
 
@@ -476,6 +565,8 @@ void reset() {
     g_ctrl = 1;  // DMAE, as the kernel leaves it
     g_enable = 0x1201;
     g_gif.clear();
+    g_gif_masked.clear();
+    g_gif_mode = 0;
 }
 
 }  // namespace tokyobus::dmac

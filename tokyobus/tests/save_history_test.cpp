@@ -8,6 +8,13 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include "qilin/path.hpp"
 #include "save_history.hpp"
 
@@ -76,8 +83,22 @@ int main(int argc, char** argv) {
           "labelled with the computer's own time");
 
     // A restore of the oldest kept: at the next start, the present card kept first.
+    const auto stray_request = root / "restore-save.txt.tmp";
+    write(stray_request, "keep this");
     check(tokyobus::request_save_restore(root, list[4].dir, error) && fs::exists(root / "restore-save.txt"), "a restore asked for");
+    check(read(stray_request) == "keep this", "a queued restore keeps unrelated temporary files");
     write(card / "extra" / "file", "a folder the copy hadn't");
+#if defined(_WIN32)
+    const HANDLE card_lock = CreateFileW(card.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    check(card_lock != INVALID_HANDLE_VALUE, "the live card can be locked against rename");
+    if (card_lock != INVALID_HANDLE_VALUE) {
+        check(!tokyobus::apply_save_restore(root, error) && saved(card) == "save 7", "a locked card prevents replacement");
+        check(saved(list[4].dir) == "save 2" && fs::exists(root / "restore-save.txt"), "a failed restore keeps the requested old copy");
+        check(tokyobus::save_backups(root).size() == 5, "a failed restore leaves no extra copy");
+        CloseHandle(card_lock);
+    }
+#endif
     check(tokyobus::apply_save_restore(root, error) && saved(card) == "save 2", "the copy restored at the start");
     check(!fs::exists(card / "extra"), "the card is the copy, nothing of the present one left in it");
     check(!fs::exists(root / "restore-save.txt") && !fs::exists(root / "memcards" / "card0.old") &&
@@ -120,8 +141,20 @@ int main(int argc, char** argv) {
           "a card left aside is put back");
     // A temporary copy left by a crash goes at the next copy.
     fs::create_directories(root / "save-backups" / "card0" / "00000000000000000001-000000.tmp");
+    const auto unrelated = root / "save-backups" / "card0" / "manual.tmp";
+    write(unrelated / "note.txt", "keep");
     check(tokyobus::backup_card(root, error) && !fs::exists(root / "save-backups" / "card0" / "00000000000000000001-000000.tmp"),
           "a copy cut short is removed");
+    check(read(unrelated / "note.txt") == "keep", "cleanup only removes the program's own temporary snapshots");
+#if defined(_WIN32)
+    auto visible = tokyobus::save_backups(root);
+    const auto future = visible.front().dir.parent_path() / "09223372036854775807-000000";
+    fs::rename(visible.front().dir, future);
+    visible = tokyobus::save_backups(root);
+    check(!visible.empty() && visible.front().dir == future && visible.front().label.ends_with("Unknown date"),
+          "an unrepresentable snapshot date is labelled honestly");
+    fs::remove_all(future);
+#endif
 
     // A history through a link is refused before a copy is claimed.
     const fs::path linked = root.parent_path() / "linked", outside = root.parent_path() / "outside";

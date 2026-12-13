@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace tokyobus::iop {
@@ -26,8 +27,9 @@ struct DiscFile {
     uint32_t lsn = 0;
     uint32_t size = 0;
     bool directory = false;
-    std::string name;               // as on the disc, without ";1"
+    std::string name;               // as on the disc, without its version
     std::array<uint8_t, 7> iso_date{};  // the directory record's date: years since 1900, month, day, h, m, s, GMT offset
+    uint32_t version = 0;
 };
 
 class Disc {
@@ -38,6 +40,7 @@ public:
     uint32_t sectors() const { return sectors_; }
     // `count` sectors from `lsn` into `out` (count * 2048 bytes); fatal past the end of the image.
     void read(uint32_t lsn, uint32_t count, uint8_t* out);
+    bool try_read(uint32_t lsn, uint32_t count, uint8_t* out);
     // "\SOUND\BGM\A.INF;1", "cdrom0:\MODULES\X.IRX", "/a/b": case-insensitive, ";1" optional.
     std::optional<DiscFile> find(std::string_view path);
     std::vector<DiscFile> list(const DiscFile& directory);
@@ -46,15 +49,14 @@ private:
     std::ifstream file_;
     uint32_t sectors_ = 0;
     DiscFile root_;
-    std::map<uint32_t, std::vector<DiscFile>> dirs_;  // by directory LSN
+    std::map<std::pair<uint32_t, uint32_t>, std::vector<DiscFile>> dirs_;  // by directory extent
 };
 
 class Cdvd {
 public:
     explicit Cdvd(Iop& iop);
     void install();  // cdvdfsv's servers (they are in the IOP's ROM: at boot and after every reboot)
-    Disc& disc();    // opened on first use (fatal without a disc image)
-    bool dvd();      // a DVD (over 700 MiB of sectors) rather than a CD
+    Disc* media();   // opens on demand and retries if the image is unavailable
     // EE cycles a read of `bytes` takes at the drive's speed (0 with instant_cd).
     uint64_t read_cycles(uint64_t bytes);
 
@@ -65,8 +67,8 @@ private:
 
     Iop& iop_;
     Disc disc_;
-    bool opened_ = false;
     uint32_t error_ = 0;
+    uint32_t drive_status_ = 0;
 };
 
 }  // namespace tokyobus::iop

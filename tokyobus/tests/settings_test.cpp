@@ -71,12 +71,15 @@ int main() {
         tokyobus::Settings display;
         display.render_resolution = 3;
         display.anisotropy = 8;
+        display.scaling = host::Scaling::stretch;
         const std::string saved = tokyobus::settings_text(display);
         tokyobus::set_original_display(display, true);
         check(display.render_resolution == 1 && display.anisotropy == 1, "Original uses native resolution and filtering");
+        check(display.scaling == host::Scaling::fit, "Original preserves the picture's aspect ratio");
         check(tokyobus::settings_text(display) == saved, "Original does not change the saved picture settings");
         tokyobus::set_original_display(display, false);
         check(display.render_resolution == 3 && display.anisotropy == 8, "leaving Original restores the enhanced settings");
+        check(display.scaling == host::Scaling::stretch, "leaving Original restores window fill");
     }
     test_cross_game_settings();
     // ---- The file ----
@@ -329,13 +332,17 @@ int main() {
         Settings edited = s;
         edited.look = host::Look::crt;
         edited.controls[kCtlCross] = {{Binding::kKey, 0, "Q"}};
+        { std::ofstream(dir / "tokyobus.ini.tmp") << "existing file"; }
         const Settings again = save_settings(dir, edited) ? load_settings(dir) : s;
         check(again.look == host::Look::crt && settings_text(again) == settings_text(edited), "saving, then loading, keeps a change");
-        check(!std::filesystem::exists(dir / "tokyobus.ini.tmp"), "the temporary file is gone");
+        check(file_text("tokyobus.ini.tmp") == "existing file", "saving does not reuse an existing temporary file");
         // A folder nothing can be written in (here: "inside" a file): the defaults, and the game goes on.
         { std::ofstream(dir / "not-a-folder") << "x"; }
-        const Settings unwritable = load_settings(dir / "not-a-folder");
+        std::vector<std::string> unwritable_notes;
+        const Settings unwritable = load_settings(dir / "not-a-folder", &unwritable_notes);
         check(settings_text(unwritable) == text, "a folder that can't be written: the defaults, without stopping");
+        check(unwritable_notes.size() == 1 && unwritable_notes.front().find("can't be written") != std::string::npos,
+              "a settings folder that can't be written reports that changes won't be saved");
         check(!save_settings(dir / "not-a-folder", edited), "and saving there says it failed");
         // A file with mistakes: the game starts, the good lines kept, the bad ones at their defaults.
         const std::string broken = "[display]\nlook = crt\nvsync = maybe\nanisotropy = 3\n[nonsense]\nvolume = 3\n[sound]\nvolume = 40\n"

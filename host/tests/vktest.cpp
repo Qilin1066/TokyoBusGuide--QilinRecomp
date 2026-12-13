@@ -5,13 +5,127 @@
 // with QILIN_REQUIRE_GRAPHICS set (CI under Xvfb and Mesa) that is a failure.
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include "qilin/host/display.hpp"
+#include "qilin/host/image.hpp"
 #include "qilin/host/vulkan.hpp"
 
 namespace {
+bool png_file() {
+    namespace fs = std::filesystem;
+    const auto directory = fs::temp_directory_path() /
+        ("qilin-png-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!fs::create_directory(directory)) return false;
+    const auto path = directory / fs::path(u8"capture-\u4fdd\u5b58.png");
+    const uint32_t pixels[] = {0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff};
+    std::vector<uint32_t> decoded;
+    std::string error;
+    uint32_t w = 0, h = 0;
+    bool passed = qilin::host::save_png(path, 2, 2, pixels, error) &&
+                  qilin::host::load_png(path, w, h, decoded, error) &&
+                  w == 2 && h == 2 && decoded == std::vector<uint32_t>(pixels, pixels + 4);
+    const auto blocked = directory / "occupied.png";
+    passed &= fs::create_directory(blocked) && !qilin::host::save_png(blocked, 2, 2, pixels, error) &&
+              fs::is_directory(blocked) && !error.empty();
+    passed &= !qilin::host::load_png(blocked, w, h, decoded, error) && error.find("Cannot read PNG") != std::string::npos;
+    const auto oversized = directory / "oversized.png";
+    const unsigned char header[] = {137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R',
+                                    0xff, 0xff, 0xff, 0xff, 0, 0, 0, 1};
+    {
+        std::ofstream output(oversized, std::ios::binary);
+        output.write(reinterpret_cast<const char*>(header), sizeof header);
+    }
+    passed &= !qilin::host::load_png(oversized, w, h, decoded, error, std::numeric_limits<uint32_t>::max()) &&
+              error == "PNG dimensions exceed the pixel buffer limits" &&
+              w == 2 && h == 2 && decoded == std::vector<uint32_t>(pixels, pixels + 4);
+    for (const auto& entry : fs::directory_iterator(directory))
+        passed &= entry.path() == path || entry.path() == blocked || entry.path() == oversized;
+    std::error_code ignored;
+    fs::remove(oversized, ignored);
+    fs::remove(blocked, ignored);
+    fs::remove(path, ignored);
+    fs::remove(directory, ignored);
+    return passed;
+}
+
+bool vulkan_enumeration() {
+    using qilin::host::detail::enumerate;
+    std::vector<uint32_t> entries{99};
+    unsigned counts = 0, fills = 0;
+    const auto grows = [&](uint32_t* count, uint32_t* values) {
+        if (!values) {
+            *count = ++counts;
+            return VK_SUCCESS;
+        }
+        ++fills;
+        values[0] = 10;
+        if (*count < 2) return VK_INCOMPLETE;
+        values[1] = 20;
+        return VK_SUCCESS;
+    };
+    if (enumerate(entries, grows) != VK_SUCCESS || entries != std::vector<uint32_t>{10, 20} ||
+        counts != 2 || fills != 2)
+        return false;
+    fills = 0;
+    const auto unstable = [&](uint32_t* count, uint32_t* values) {
+        if (!values) {
+            *count = 1;
+            return VK_SUCCESS;
+        }
+        ++fills;
+        return VK_INCOMPLETE;
+    };
+    if (enumerate(entries, unstable) != VK_INCOMPLETE || fills == 0 || fills > 8 ||
+        entries != std::vector<uint32_t>{10, 20})
+        return false;
+    const auto failed = [](uint32_t* count, uint32_t* values) {
+        *count = 1;
+        return values ? VK_ERROR_OUT_OF_HOST_MEMORY : VK_SUCCESS;
+    };
+    if (enumerate(entries, failed) != VK_ERROR_OUT_OF_HOST_MEMORY || entries != std::vector<uint32_t>{10, 20})
+        return false;
+    const auto shrinks = [](uint32_t* count, uint32_t* values) {
+        *count = values ? 1 : 2;
+        if (values) *values = 7;
+        return VK_SUCCESS;
+    };
+    return enumerate(entries, shrinks) == VK_SUCCESS && entries == std::vector<uint32_t>{7};
+}
+
+VkMappedMemoryRange last_invalidation{};
+unsigned invalidations = 0;
+VKAPI_ATTR VkResult VKAPI_CALL capture_invalidation(VkDevice, uint32_t count, const VkMappedMemoryRange* ranges) {
+    if (count != 1) return VK_ERROR_UNKNOWN;
+    last_invalidation = ranges[0];
+    ++invalidations;
+    return VK_SUCCESS;
+}
+
+bool readback_range() {
+    qilin::host::Gpu gpu{};
+    gpu.properties.limits.nonCoherentAtomSize = 64;
+    qilin::host::Buffer buffer{};
+    char mapped{};
+    buffer.mapped = &mapped;
+    buffer.allocated = 250;
+    buffer.coherent = false;
+    const auto saved = vkInvalidateMappedMemoryRanges;
+    vkInvalidateMappedMemoryRanges = capture_invalidation;
+    buffer.invalidate(gpu, 65, 64);
+    bool ok = invalidations == 1 && last_invalidation.offset == 64 && last_invalidation.size == 128;
+    buffer.invalidate(gpu, 65, VK_WHOLE_SIZE);
+    ok &= invalidations == 2 && last_invalidation.offset == 64 && last_invalidation.size == VK_WHOLE_SIZE;
+    buffer.invalidate(gpu, 250, 1);
+    vkInvalidateMappedMemoryRanges = saved;
+    return ok && invalidations == 2;
+}
+
 bool vulkan_13_device() {
     if (volkInitialize() != VK_SUCCESS || volkGetInstanceVersion() < VK_API_VERSION_1_3) return false;
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
@@ -55,6 +169,18 @@ bool fatal_message_names_the_result() {
 }  // namespace
 
 int main() {
+    if (!vulkan_enumeration()) {
+        std::fputs("Vulkan enumeration fixture failed\n", stderr);
+        return 1;
+    }
+    if (!png_file()) {
+        std::puts("vktest: FAILED: native-path PNG publication");
+        return 1;
+    }
+    if (!qilin::host::is_depth(VK_FORMAT_D16_UNORM_S8_UINT) || !readback_range()) {
+        std::puts("vktest: FAILED: depth/stencil classification or mapped readback range");
+        return 1;
+    }
     if (!fatal_message_names_the_result()) {
         std::puts("vktest: FAILED: a failed Vulkan call's message");
         return 1;
@@ -74,6 +200,17 @@ int main() {
     const std::vector<uint8_t> px = d.read_back();
     auto at = [&](int x, int y) { return &px[static_cast<size_t>(y * 64 + x) * 4]; };
     int failures = 0;
+    const qilin::host::Picture defaults;
+    auto invalid = defaults;
+    invalid.scanlines = std::numeric_limits<float>::infinity();
+    invalid.mask = -0.25f;
+    invalid.sharpness = std::numeric_limits<float>::quiet_NaN();
+    d.set_picture(invalid);
+    if (d.picture().scanlines != defaults.scanlines || d.picture().mask != 0 || d.picture().sharpness != defaults.sharpness) {
+        std::puts("vktest: picture controls must reach shaders as finite values in range");
+        ++failures;
+    }
+    d.set_picture(defaults);
     auto expect = [&](int x, int y, uint8_t r, const char* what) {
         if (at(x, y)[0] != r || at(x, y)[1] != 0 || at(x, y)[2] != 0) {
             std::printf("vktest: %s at (%d,%d) is %u,%u,%u\n", what, x, y, at(x, y)[0], at(x, y)[1], at(x, y)[2]);
@@ -269,6 +406,44 @@ int main() {
             ++failures;
         }
     }
+    {
+        qilin::host::Picture compat;
+        compat.scaling = qilin::host::Scaling::fit;
+        d.set_picture(compat);
+        d.set_inset(std::numeric_limits<float>::quiet_NaN());
+        const qilin::host::Display::Frame primary{8, 4, frame.data(), std::numeric_limits<float>::quiet_NaN(), 4};
+        const qilin::host::Display::Frame secondary{8, 4, frame.data(), 2.0f, 4};
+        d.present_pair(primary, secondary);
+        const auto fitted = d.read_back();
+        if (fitted[(18 * 64 + 32) * 4 + 3] != 255 ||
+            fitted[(18 * 64 + 32) * 4] != frame[0] ||
+            fitted[(18 * 64 + 32) * 4 + 1] != frame[1] ||
+            fitted[0] || fitted[1] || fitted[2]) {
+            std::puts("vktest: invalid aspect or inset did not use the primary frame correctly");
+            ++failures;
+        }
+        if (d.present_image(VK_NULL_HANDLE, VK_NULL_HANDLE, 8, 4, 2.0f, 4)) {
+            std::puts("vktest: an invalid GPU frame was accepted");
+            ++failures;
+        }
+        d.present_again();
+        if (d.read_back() != fitted) {
+            std::puts("vktest: invalid GPU frame replaced the previous frame");
+            ++failures;
+        }
+        compat.scaling = qilin::host::Scaling::integer;
+        d.set_picture(compat);
+        d.present(8, 4, frame.data(), std::numeric_limits<float>::max(), UINT32_MAX);
+        const auto thin = d.read_back();
+        const size_t row = (17 * 64 + 32) * 4;
+        if (thin[row] != frame[0] || thin[row + 1] != frame[1] ||
+            thin[row - 64 * 4] || thin[row - 64 * 4 + 1] ||
+            thin[row + 64 * 4] || thin[row + 64 * 4 + 1]) {
+            std::puts("vktest: extreme aspect did not fit a drawable row");
+            ++failures;
+        }
+    }
+
     std::printf("vktest: %s on %s\n", failures ? "FAILED" : "passed", d.device_name().c_str());
     return failures ? 1 : 0;
 }

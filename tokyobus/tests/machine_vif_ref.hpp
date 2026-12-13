@@ -73,11 +73,11 @@ struct UnpackRef {
                     if (!from_data && how == 0) how = 1;
                     if (how == 3) continue;
                     uint32_t value = how == 1 ? row[f] : how == 2 ? col[row_of_mask] : field[f];
-                    if (how == 0 && mode == 1) value += row[f];
-                    if (how == 0 && mode == 2) {
+                    if (how == 0 && vl != 3 && mode == 1) value += row[f];
+                    if (how == 0 && vl != 3 && mode == 2) {
                         value += row[f];
                         row[f] = value;
-                    }
+                    } else if (how == 0 && vl != 3 && mode == 3) row[f] = value;
                     q[f] = value;
                 }
             }

@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <atomic>
+#include <limits>
 #include <string>
 
 #include "qilin/host/display.hpp"
@@ -34,7 +35,7 @@ void check(bool ok, const char* what) {
 struct Rumble {
     std::atomic<unsigned> calls{0}, level{0};
 };
-SDL_JoystickID attach_pad(const char* name, Rumble* rumble = nullptr) {
+SDL_JoystickID attach_pad(const char* name, Rumble* rumble = nullptr, bool gyro = false) {
     SDL_VirtualJoystickDesc desc;
     SDL_INIT_INTERFACE(&desc);
     desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
@@ -43,6 +44,12 @@ SDL_JoystickID attach_pad(const char* name, Rumble* rumble = nullptr) {
     desc.vendor_id = 0x045e;  // Microsoft
     desc.product_id = 0x0b12; // Xbox Series controller
     desc.name = name;
+    const SDL_VirtualJoystickSensorDesc gyro_desc{SDL_SENSOR_GYRO, 100.0f};
+    if (gyro) {
+        desc.nsensors = 1;
+        desc.sensors = &gyro_desc;
+        desc.SetSensorsEnabled = [](void*, bool) { return true; };
+    }
     if (rumble) {
         desc.userdata = rumble;
         desc.Rumble = [](void* data, Uint16 low, Uint16 high) {
@@ -97,6 +104,62 @@ int main() {
         d.poll();  // Drain window creation events before injecting focus.
         SDL_SetKeyboardFocus(test_window);
         check(d.focused(), "test window has input focus");
+
+        SDL_Window* const other_window = SDL_CreateWindow("Unrelated window", 64, 64, SDL_WINDOW_HIDDEN);
+        check(other_window != nullptr, "create an unrelated SDL window");
+        if (other_window) {
+            SDL_Event close{};
+            close.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+            close.window.windowID = SDL_GetWindowID(other_window);
+            check(SDL_PushEvent(&close) && d.poll(), "another window can close without quitting the game");
+            const SDL_WindowID other_id = SDL_GetWindowID(other_window);
+            const SDL_WindowID game_id = SDL_GetWindowID(test_window);
+            unsigned foreign_keys = 0, foreign_wheels = 0, game_keys = 0, game_wheels = 0;
+            d.set_event_hook([&](const void* raw) {
+                const auto& event = *static_cast<const SDL_Event*>(raw);
+                if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_SPACE) {
+                    if (event.key.windowID == other_id) ++foreign_keys;
+                    if (event.key.windowID == game_id) ++game_keys;
+                }
+                if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                    if (event.wheel.windowID == other_id) ++foreign_wheels;
+                    if (event.wheel.windowID == game_id) ++game_wheels;
+                }
+                return false;
+            });
+            SDL_Event key{};
+            key.type = SDL_EVENT_KEY_DOWN;
+            key.key.windowID = other_id;
+            key.key.key = SDLK_F11;
+            const bool fullscreen = d.fullscreen();
+            check(SDL_PushEvent(&key) && d.poll() && d.fullscreen() == fullscreen,
+                  "F11 sent to a different window leaves the game window alone");
+            if (d.fullscreen() != fullscreen) d.set_fullscreen(fullscreen);
+            key.key.key = SDLK_SPACE;
+            check(SDL_PushEvent(&key), "queue a key for the other window");
+            key.key.windowID = game_id;
+            check(SDL_PushEvent(&key), "queue a key for the game window");
+            SDL_Event wheel{};
+            wheel.type = SDL_EVENT_MOUSE_WHEEL;
+            wheel.wheel.windowID = other_id;
+            check(SDL_PushEvent(&wheel), "queue a scroll for the other window");
+            wheel.wheel.windowID = game_id;
+            check(SDL_PushEvent(&wheel), "queue a scroll for the game window");
+            check(d.poll() && foreign_keys == 0 && game_keys == 1, "the game hook receives only its own keyboard input");
+            check(foreign_wheels == 0 && game_wheels == 1, "the game hook receives only its own mouse input");
+            d.set_event_hook({});
+            SDL_DestroyWindow(other_window);
+        }
+        SDL_Event motion{};
+        motion.type = SDL_EVENT_MOUSE_MOTION;
+        motion.motion.windowID = SDL_GetWindowID(test_window);
+        motion.motion.xrel = 8;
+        SDL_SetKeyboardFocus(nullptr);
+        check(SDL_PushEvent(&motion) && d.poll(), "process queued motion after focus loss");
+        float dx = -1, dy = -1;
+        d.mouse_delta(dx, dy);
+        check(dx == 0 && dy == 0, "queued relative motion is suppressed once focus is lost");
+        SDL_SetKeyboardFocus(test_window);
 
         namespace h = qilin::host;
         check(reaches(d, 0), "connected before the window: nothing held");
@@ -179,11 +242,16 @@ int main() {
         SDL_SetJoystickVirtualButton(j4, SDL_GAMEPAD_BUTTON_EAST, true);
         for (int i = 0; i < 10; ++i) { d.poll(); SDL_Delay(5); }
         check(d.pad_state(2).connected && d.pad_state(3).connected, "four ports filled");
-        const SDL_JoystickID waiting = attach_pad("Waiting fifth controller");
+        const SDL_JoystickID late = attach_pad("Waiting controller attached first");
+        SDL_Joystick* jl = SDL_OpenJoystick(late);
+        const SDL_JoystickID waiting = attach_pad("Waiting controller pressed first");
         SDL_Joystick* jw = SDL_OpenJoystick(waiting);
         SDL_SetJoystickVirtualButton(jw, SDL_GAMEPAD_BUTTON_NORTH, true);
         for (int i = 0; i < 10; ++i) { d.poll(); SDL_Delay(5); }
         SDL_SetJoystickVirtualButton(jw, SDL_GAMEPAD_BUTTON_NORTH, false);
+        SDL_SetJoystickVirtualButton(jl, SDL_GAMEPAD_BUTTON_BACK, true);
+        d.poll();
+        SDL_SetJoystickVirtualButton(jl, SDL_GAMEPAD_BUTTON_BACK, false);
         d.poll();
         SDL_CloseJoystick(j2);
         SDL_DetachVirtualJoystick(second);
@@ -196,15 +264,71 @@ int main() {
         for (int i = 0; i < 20 && !(d.pad_state(0).buttons & h::kPadY); ++i) { d.poll(); SDL_Delay(5); }
         check((d.pad_state(0).buttons & h::kPadY) && !(d.pad_state(1).buttons & h::kPadY) &&
               !(d.pad_state(2).buttons & h::kPadY) && !(d.pad_state(3).buttons & h::kPadY),
-              "fifth controller's own input reaches only its newly assigned port");
+              "the earliest press claims the freed port even when that controller connected later");
         check(d.pad_state(1).connected && d.pad_state(2).connected && d.pad_state(3).connected, "other controllers keep their ports");
         SDL_SetKeyboardFocus(nullptr);
         d.poll();
         check(!d.focused() && d.buttons() == 0 && d.pad_state(0).buttons == 0, "focus loss suppresses controller input");
         SDL_SetKeyboardFocus(test_window);
         check(reaches(d, h::kPadY | h::kPadA | h::kPadB), "focus restoration resumes held controller input");
+        Rumble spare_rumble;
+        const SDL_JoystickID spare = attach_pad("Unassigned rumble controller", &spare_rumble);
+        d.poll();
+        d.rumble(true);
+        d.poll();
+        check(spare_rumble.level.load() > 0, "global rumble reaches a controller without a port");
+        d.reset_player_order();
+        d.poll();
+        check(spare_rumble.level.load() == 0, "resetting controller order stops rumble on unassigned controllers");
+        SDL_DetachVirtualJoystick(spare);
+        d.poll();
+
+        // Give an assigned controller to the game's wheel reader. The next
+        // waiting pad must be able to claim its port without an unplug.
+        SDL_SetJoystickVirtualButton(jo, SDL_GAMEPAD_BUTTON_WEST, true);
+        SDL_SetJoystickVirtualButton(jl, SDL_GAMEPAD_BUTTON_BACK, true);
+        d.poll();
+        const auto exclude = static_cast<uint32_t>(other);
+        unsigned replacement_port = 4;
+        for (unsigned port = 0; port < 4; ++port)
+            if (d.pad_state(port).buttons & h::kPadX) replacement_port = port;
+        check(replacement_port < 4, "the controller to be excluded has a port");
+        d.set_pad_excluded([exclude](uint32_t id) { return id == exclude; });
+        d.poll();
+        check(replacement_port < 4 && d.pad_state(replacement_port).connected &&
+                  (d.pad_state(replacement_port).buttons & h::kPadBack) && !(d.buttons() & h::kPadX),
+              "a controller used as a wheel no longer takes up a gamepad port");
+        d.set_pad_excluded({});
         SDL_CloseJoystick(j3); SDL_CloseJoystick(j4); SDL_CloseJoystick(jw);
-        SDL_CloseJoystick(jo);
+        SDL_CloseJoystick(jo); SDL_CloseJoystick(jl);
+
+        const SDL_JoystickID motion_first = attach_pad("First motion controller", nullptr, true);
+        const SDL_JoystickID motion_second = attach_pad("Second motion controller", nullptr, true);
+        SDL_Joystick* jm1 = SDL_OpenJoystick(motion_first);
+        SDL_Joystick* jm2 = SDL_OpenJoystick(motion_second);
+        float gx = 0, gy = 0, gz = 0;
+        d.has_gyro();  // ask Display to enable the sensors on the next poll
+        d.poll();
+        check(jm1 && jm2 && d.has_gyro(), "the virtual motion sensors are available");
+        if (jm1 && jm2) {
+            const float bad[3] = {std::numeric_limits<float>::quiet_NaN(), 0, 0};
+            const float good[3] = {0.5f, -1.0f, 2.0f};
+            check(SDL_SendJoystickVirtualSensorData(jm1, SDL_SENSOR_GYRO, SDL_GetTicksNS(), bad, 3) &&
+                      SDL_SendJoystickVirtualSensorData(jm2, SDL_SENSOR_GYRO, SDL_GetTicksNS(), good, 3),
+                  "queue a nonfinite sample followed by a valid one on the other sensor");
+            d.poll();
+            check(d.gyro(gx, gy, gz) && gx == good[0] && gy == good[1] && gz == good[2],
+                  "gyroscope input falls back to the first finite sample");
+            check(SDL_SendJoystickVirtualSensorData(jm2, SDL_SENSOR_GYRO, SDL_GetTicksNS(), bad, 3),
+                  "queue a nonfinite sample on both sensors");
+            d.poll();
+            check(!d.gyro(gx, gy, gz) && gx == 0 && gy == 0 && gz == 0,
+                  "no finite gyroscope sample is reported as unavailable");
+        }
+        if (jm1) SDL_CloseJoystick(jm1);
+        if (jm2) SDL_CloseJoystick(jm2);
+        SDL_DetachVirtualJoystick(motion_first);
+        SDL_DetachVirtualJoystick(motion_second);
 
         // Exercise the window-backed Vulkan path while this test owns a window.
         // Hiding a window must not count attempted uploads as presented frames.

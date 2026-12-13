@@ -13,8 +13,11 @@ option(TOKYOBUS_HOST_SYMBOLS "Build the games with symbols (a PDB) for TOKYOBUS_
 # The program (main.cpp) once for both games, as the player kit (tools/player-kit/kit.cmake) takes it: which game it
 # runs is the translation it is linked with (kTokyobusGameKey, defined beside the lifted code below).
 add_library(tokyobus_main STATIC ${CMAKE_SOURCE_DIR}/tokyobus/src/main.cpp ${CMAKE_SOURCE_DIR}/tokyobus/src/widescreen.cpp
-                                  ${CMAKE_SOURCE_DIR}/tokyobus/src/frame_rate.cpp)
-target_link_libraries(tokyobus_main PUBLIC tokyobus_machine tokyobus_gs tokyobus_iop tokyobus_settings PRIVATE qilin_warnings)
+                                  ${CMAKE_SOURCE_DIR}/tokyobus/src/frame_rate.cpp
+                                  ${CMAKE_SOURCE_DIR}/recomp/src/cnf.cpp
+                                  ${CMAKE_SOURCE_DIR}/recomp/src/iso.cpp)
+target_include_directories(tokyobus_main PRIVATE ${CMAKE_SOURCE_DIR}/recomp/src)
+target_link_libraries(tokyobus_main PUBLIC tokyobus_machine tokyobus_gs tokyobus_iop tokyobus_settings PRIVATE qilin_file_store qilin_warnings)
 if(TARGET tokyobus_sound_iop)
     target_link_libraries(tokyobus_main PUBLIC tokyobus_sound_iop)
 endif()

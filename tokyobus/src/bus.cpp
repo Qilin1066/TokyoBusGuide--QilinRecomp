@@ -29,7 +29,6 @@ bool g_trace = [] {
     return e && *e && *e != '0';
 }();
 
-uint32_t g_gif_mode = 0;
 std::mutex g_kputs_mutex;
 std::string g_kputs;
 int64_t g_count_offset = 0;
@@ -119,14 +118,8 @@ void kputchar(uint8_t ch) {
 uint32_t gif_read(uint32_t p) {
     switch (p) {
         case 0x10003000: return 0;  // CTRL: write-only
-        case 0x10003010: return g_gif_mode;
-        case 0x10003020: {          // STAT: idle, no path active, the FIFO empty; PATH3 masks
-            uint32_t s = 0;
-            if (g_gif_mode & 1u) s |= 1u;           // M3R
-            if (vif(1).path3_masked()) s |= 2u;     // M3P
-            if (g_gif_mode & 4u) s |= 1u << 2;      // IMT
-            return s;
-        }
+        case 0x10003010: return dmac::gif_mode();
+        case 0x10003020: return dmac::gif_status();
         default: return 0;  // TAG0-3, CNT, P3CNT, P3TAG: nothing in flight
     }
 }
@@ -167,7 +160,7 @@ void reg_write(Cpu& c, uint32_t p, uint32_t v, unsigned size) {
         case 0x10003000:  // GIF_CTRL: RST (bit 0), PSE (bit 3)
             if (v & 8u) qilin::rt::fatal("GIF_CTRL.PSE (a pause of the GIF) is not implemented");
             return;
-        case 0x10003010: g_gif_mode = v & 5u; return;
+        case 0x10003010: return dmac::set_gif_mode(v);
         case 0x1000F000: intc::write_i_stat(v); return;
         case 0x1000F010: intc::write_i_mask(v); return;
         case 0x1000F180: kputchar(static_cast<uint8_t>(v)); return;
@@ -189,7 +182,12 @@ void bus_read(Cpu& c, uint32_t a, void* data, unsigned size) {
     if (seg == 0x7) unknown(c, "a read (past the scratchpad)", a, size, 0);
     if (p >= 0x10000000u && p < 0x10010000u) {
         if (size == 16 && (p == 0x10004000u || p == 0x10005000u || p == 0x10006000u)) {
-            std::memset(data, 0, 16);  // reading a FIFO: the GS's readback comes by DMA here
+            U128 value{};
+            if (p == 0x10005000u && vif(1).fifo_to_memory()) {
+                Ports& ports = machine().ports();
+                if (ports.gs_readback && !ports.gs_readback(std::span<U128>(&value, 1))) value = {};
+            }
+            std::memcpy(data, &value, sizeof value);
             return;
         }
         if (size > 4) unknown(c, "a read wider than 32 bits of a register", a, size, 0);
@@ -234,17 +232,14 @@ void bus_write(Cpu& c, uint32_t a, const void* data, unsigned size) {
             if (size != 16) unknown(c, "a VIF FIFO write narrower than 128 bits", a, size, v64);
             uint32_t w[4];
             std::memcpy(w, data, 16);
-            if (vif(p == 0x10005000u).feed(w) < 4)
-                qilin::rt::fatal("VIF%u stalled on an interrupt in words written to its FIFO: not implemented", p == 0x10005000u);
+            vif(p == 0x10005000u).write_fifo(w);
             return;
         }
         if (p == 0x10006000u) {
             if (size != 16) unknown(c, "a GIF FIFO write narrower than 128 bits", a, size, v64);
-            Ports& ports = machine().ports();
-            if (!ports.gif) qilin::rt::fatal("the GIF FIFO is written: the GS (part F) is not linked");
             U128 q;
-            std::memcpy(&q, data, 16);
-            ports.gif(3, std::span<const U128>(&q, 1));
+            std::memcpy(&q, data, sizeof q);
+            dmac::gif_write_fifo(q);
             return;
         }
         if (size > 4) {

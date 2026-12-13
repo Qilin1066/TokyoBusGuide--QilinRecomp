@@ -71,6 +71,7 @@ struct RpcCall {
     uint64_t delay = 0;             // EE cycles until the answer is delivered
     bool reply = true;              // false: no end packet, the call stays pending on the EE
     std::vector<std::pair<uint32_t, std::vector<uint8_t>>> ee_writes;  // EE memory written with the answer, before recv
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> iop_writes;  // IOP memory written at the same completion
 
     uint32_t arg(uint32_t offset) const;               // a word of `send` (fatal past its end)
     std::string str(uint32_t offset, uint32_t max) const;  // a NUL-terminated string in `send`
@@ -135,10 +136,13 @@ public:
 
     // ---- Memory ----
     uint8_t* ram() { return ram_.get(); }
+    static bool iop_range(uint32_t address, uint32_t size);
     uint8_t* iop_ptr(uint32_t address, uint32_t size);  // fatal outside the IOP's 2 MiB
+    static bool ee_range(uint32_t address, uint32_t size);
+    static bool ee_overlap(uint32_t address, uint32_t size, uint32_t other, uint32_t other_size);
     uint8_t* ee_ptr(uint32_t address, uint32_t size);   // fatal outside the EE's RDRAM
     uint32_t heap_alloc(uint32_t size);                 // 0 when full
-    void heap_free(uint32_t address);
+    int32_t heap_free(uint32_t address);
 
     // ---- For services that talk to the EE outside an RPC answer (docs/iop.md, "For the sound part") ----
     // EE memory written by the IOP at once (as if its SIF0 DMA had already landed): status blocks the EE polls.
@@ -160,7 +164,6 @@ public:
                       std::vector<std::pair<uint32_t, std::vector<uint8_t>>> writes = {}, uint64_t delay_cycles = 0);
     // Run `action` `delay_cycles` from now (between guest blocks: Iop::poll), e.g. a status update the hardware
     // would make when a transfer finishes. Dropped at a reboot.
-    void after(uint64_t delay_cycles, std::function<void()> action);
     // Told of every SIF DMA (sceSifSetDma) that lands in [iop_begin, iop_end): the data is already in IOP memory
     // (iop_ptr) when `on_dma(iop_address, size)` runs. One watch per range owner; dropped at a reboot.
     using DmaWatch = std::function<void(uint32_t iop_address, uint32_t size)>;

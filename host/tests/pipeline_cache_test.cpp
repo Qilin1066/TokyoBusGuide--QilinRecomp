@@ -97,6 +97,12 @@ void device_checks(const qilin::host::Gpu& gpu, const std::filesystem::path& roo
     using qilin::host::PipelineCache;
     using namespace std::chrono_literals;
     const fs::path file = root / "pipelines.bin";
+    {
+        fs::create_directory(file);
+        PipelineCache cache(gpu, file, 1h);
+        expect(cache.loaded() == 0 && fs::is_directory(file), "a directory at the cache path is ignored");
+        fs::remove(file);
+    }
     size_t payload = 0;
     {
         PipelineCache cache(gpu, file, 50ms);
@@ -138,6 +144,17 @@ void device_checks(const qilin::host::Gpu& gpu, const std::filesystem::path& roo
         PipelineCache cache(gpu, {}, 1ms);
         cache.created();
         expect(cache.save() && cache.saves() == 0, "no file: nothing kept");
+    }
+    {
+        const auto busy = root / "continuous.bin";
+        PipelineCache cache(gpu, busy, 250ms);
+        const auto until = std::chrono::steady_clock::now() + 5s;
+        while (cache.saves() == 0 && std::chrono::steady_clock::now() < until) {
+            cache.created();
+            std::this_thread::sleep_for(5ms);
+        }
+        expect(cache.saves() > 0, "continuous pipeline activity still gets a checkpoint");
+        expect(fs::is_regular_file(busy), "the checkpoint was published before shutdown");
     }
 }
 

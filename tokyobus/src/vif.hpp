@@ -26,7 +26,9 @@ public:
 
     // The words of the stream. Returns how many were taken: fewer than given when the VIF stalls (interrupt).
     size_t feed(std::span<const uint32_t> words);
-    bool stalled() const { return stalled_; }
+    void write_fifo(std::span<const uint32_t, 4> words);
+    bool fifo_to_memory() const { return fifo_to_memory_; }
+    bool stalled() const { return stop_stalled_ || force_stalled_ || interrupt_stalled_ || command_error_; }
 
     uint32_t read(uint32_t reg) const;   // reg: address & 0x3FF
     void write(uint32_t reg, uint32_t value);
@@ -49,16 +51,19 @@ public:
 private:
     // Words a command needs after its own word (its data), from the command word.
     uint32_t data_words(uint32_t cmd) const;
-    void execute(uint32_t cmd, const uint32_t* d);
+    bool execute(uint32_t cmd, const uint32_t* d);
     void unpack(uint32_t cmd, const uint32_t* d);
     void run_program(uint32_t pc);
+    void update_num();
+    void drain_fifo();
 
     unsigned unit_;
-    bool stalled_ = false, interrupted_ = false, mark_set_ = false;
-    bool path3_masked_ = false;
+    bool stop_requested_ = false, stop_stalled_ = false, force_stalled_ = false;
+    bool interrupt_stalled_ = false, interrupted_ = false, command_error_ = false, mark_set_ = false;
+    bool path3_masked_ = false, fifo_to_memory_ = false;
     bool have_cmd_ = false;
     uint32_t cmd_ = 0, need_ = 0;
-    std::vector<uint32_t> buf_;
+    std::vector<uint32_t> buf_, fifo_;
 };
 
 // The machine's two VIFs.

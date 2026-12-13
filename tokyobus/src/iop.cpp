@@ -120,21 +120,34 @@ void Iop::boot_services() {
 
 // ---- Memory ----
 
-uint8_t* Iop::iop_ptr(uint32_t address, uint32_t size) {
+bool Iop::iop_range(uint32_t address, uint32_t size) {
     const uint32_t a = address & 0x1FFFFF;  // the IOP's RAM mirrors through its kseg0/kseg1 windows
-    if ((address & 0x1FFFFFFF) >= kIopRamSize * 4 || a + uint64_t{size} > kIopRamSize)
+    return (address & 0x1FFFFFFF) < kIopRamSize * 4 && a + uint64_t{size} <= kIopRamSize;
+}
+
+uint8_t* Iop::iop_ptr(uint32_t address, uint32_t size) {
+    if (!iop_range(address, size))
         rt::fatal("IOP: access to IOP memory 0x%08x (+%u bytes) outside its 2 MiB", address, size);
-    return ram_.get() + a;
+    return ram_.get() + (address & 0x1FFFFF);
+}
+
+bool Iop::ee_range(uint32_t address, uint32_t size) {
+    return (address & 0x1FFFFFFF) + uint64_t{size} <= (32u << 20);
+}
+
+bool Iop::ee_overlap(uint32_t address, uint32_t size, uint32_t other, uint32_t other_size) {
+    const uint64_t start = address & 0x1FFFFFFF, other_start = other & 0x1FFFFFFF;
+    return size && other_size && start < other_start + other_size && other_start < start + size;
 }
 
 uint8_t* Iop::ee_ptr(uint32_t address, uint32_t size) {
-    const uint32_t p = address & 0x1FFFFFFF;
-    if (p + uint64_t{size} > (32u << 20))
+    if (!ee_range(address, size))
         rt::fatal("IOP: transfer to EE address 0x%08x (+%u bytes) outside its 32 MiB", address, size);
-    return host_.ee_ram + p;
+    return host_.ee_ram + (address & 0x1FFFFFFF);
 }
 
 uint32_t Iop::heap_alloc(uint32_t size) {
+    if (size > kIopHeapEnd - kIopHeapBase) return 0;
     size = (size + 63) & ~63u;
     if (size == 0) size = 64;
     for (size_t i = 0; i < heap_.size(); ++i) {
@@ -150,7 +163,7 @@ uint32_t Iop::heap_alloc(uint32_t size) {
     return 0;
 }
 
-void Iop::heap_free(uint32_t address) {
+int32_t Iop::heap_free(uint32_t address) {
     for (size_t i = 0; i < heap_.size(); ++i) {
         if (heap_[i].address != address || !heap_[i].used) continue;
         heap_[i].used = false;
@@ -162,9 +175,9 @@ void Iop::heap_free(uint32_t address) {
             heap_[i - 1].size += heap_[i].size;
             heap_.erase(heap_.begin() + static_cast<std::ptrdiff_t>(i));
         }
-        return;
+        return 0;
     }
-    rt::fatal("IOP: sceSifFreeIopHeap(0x%08x): not a block the heap gave", address);
+    return -1;
 }
 
 uint32_t Iop::server_alloc(uint32_t size) {
@@ -249,11 +262,11 @@ int32_t Iop::sif_set_dma(uint32_t list, uint32_t count) {
             std::memcpy(iop_ptr(t.addr, t.size), ee_ptr(t.data, t.size), t.size);
         }
         const uint32_t at = t.addr & 0x1FFFFF;
-        for (size_t w = 0; w < watches_.size(); ++w)  // (by index: a watch may add or remove watches)
-            if (at < watches_[w].end && at + t.size > watches_[w].begin) {
-                const DmaWatch on_dma = watches_[w].on_dma;
-                on_dma(at, t.size);
-            }
+        // Callbacks can change the subscription list. Use the observers subscribed for this transfer.
+        std::vector<DmaWatch> observers;
+        for (const Watch& watch : watches_)
+            if (at < watch.end && at + t.size > watch.begin) observers.push_back(watch.on_dma);
+        for (const auto& observer : observers) observer(at, t.size);
         if (at == kIopCmdBuffer) {
             if (t.size < 16 || t.size > kMaxPacket) rt::fatal("IOP: SIF command packet of %u bytes", t.size);
             uint8_t packet[kMaxPacket] = {};
@@ -297,6 +310,7 @@ void Iop::poll() {
     while (!sif_.replies.empty() && sif_.replies.front().due <= t) {
         SifReply& r = sif_.replies.front();
         if (r.size != 0 && (!sif_.sif0_armed || sif_.ee_rx == 0)) return;
+        for (const auto& [address, bytes] : r.iop_writes) iop_write_async(address, bytes);
         for (const auto& [address, bytes] : r.writes)
             std::memcpy(ee_ptr(address, static_cast<uint32_t>(bytes.size())), bytes.data(), bytes.size());
         const bool packet = r.size != 0;
@@ -391,10 +405,6 @@ void Iop::send_command(uint32_t cid, std::span<const uint8_t> payload, uint32_t 
     queue(std::move(r));
 }
 
-void Iop::after(uint64_t delay_cycles, std::function<void()> action) {
-    timed_.push_back({now() + delay_cycles, std::move(action)});
-}
-
 void Iop::watch_dma(uint32_t iop_begin, uint32_t iop_end, DmaWatch on_dma) {
     if (iop_end <= iop_begin) rt::fatal("IOP: SIF DMA watch of an empty range at 0x%08x", iop_begin);
     const uint32_t size = iop_end - iop_begin;
@@ -476,7 +486,7 @@ void Iop::handle_packet(const uint8_t* p) {
             rt::fatal("IOP: RPC call to server 0x%08x sends %u bytes, more than its %u-byte buffer", s.server.id,
                       send_size, s.server.buffer_size);
         RpcCall call{*this, s.server.id, rd32(p + 0x20), std::span<const uint8_t>(iop_ptr(s.buff, send_size), send_size),
-                     std::vector<uint8_t>(recv_size), 0, true, {}};
+                     std::vector<uint8_t>(recv_size), 0, true, {}, {}};
         if (trace_rpc()) {
             uint32_t w[4] = {0, 0, 0, 0};
             std::memcpy(w, call.send.data(), std::min<size_t>(call.send.size(), sizeof w));
@@ -489,6 +499,7 @@ void Iop::handle_packet(const uint8_t* p) {
         if (!call.reply) return;
         SifReply reply;
         reply.writes = std::move(call.ee_writes);
+        reply.iop_writes = std::move(call.iop_writes);
         if (recv_size != 0 && receive != 0) {
             ee_ptr(receive, recv_size);
             reply.writes.emplace_back(receive, std::move(call.recv));
@@ -529,6 +540,10 @@ void Iop::reset(std::string_view args) {
     rt::log("IOP: reboot%s%s", image.empty() ? "" : " with ", image.c_str());
     ioprp_ = image;
     for (auto& hook : reset_hooks_) hook();
+    {
+        const std::lock_guard lock(async_lock_);
+        async_writes_.clear();
+    }
     servers_.clear();
     records_.clear();
     server_top_ = kIopServerArea;
@@ -579,8 +594,10 @@ void Iop::rpc_call(uint32_t id, uint32_t fn, std::span<const uint8_t> send, std:
     if (send.size() > s.server.buffer_size) rt::fatal("IOP: direct call sends more than server 0x%08x takes", id);
     uint8_t* buff = iop_ptr(s.buff, static_cast<uint32_t>(send.size()));
     if (!send.empty()) std::memcpy(buff, send.data(), send.size());
-    RpcCall call{*this, id, fn, std::span<const uint8_t>(buff, send.size()), std::vector<uint8_t>(recv.size()), 0, true, {}};
+    RpcCall call{*this, id, fn, std::span<const uint8_t>(buff, send.size()), std::vector<uint8_t>(recv.size()), 0, true,
+                 {}, {}};
     s.server.handler(call);
+    for (const auto& [address, bytes] : call.iop_writes) iop_write_async(address, bytes);
     for (const auto& [address, bytes] : call.ee_writes)
         if (!bytes.empty()) std::memcpy(ee_ptr(address, static_cast<uint32_t>(bytes.size())), bytes.data(), bytes.size());
     if (!recv.empty()) std::memcpy(recv.data(), call.recv.data(), recv.size());
@@ -639,20 +656,30 @@ int Iop::load_module_buffer(uint32_t iop_address, std::string_view args) {
 void Iop::install_loadfile() {
     add_server({0x80000006, 0x200, [](RpcCall& c) {
                     switch (c.fn) {
-                    case 0x00: {  // sceSifLoadModule: {int arg_len; int modres; char path[252]; char args[252]}
-                        const uint32_t arg_len = std::min<uint32_t>(c.arg(0), 252);
-                        std::string args(reinterpret_cast<const char*>(c.send.data()) + 0x104, arg_len);
-                        const int id = c.iop.load_module(c.str(8, 252), args);
+                    case 0x00:  // sceSifLoadModule: {arg_len, modres, path[252], args[252]}
+                    case 0x06: {  // sceSifLoadModuleBuffer: {iop_address, arg_len, unused[252], args[252]}
+                        if (c.recv.size() < 4) return;
+                        constexpr uint32_t kInvalidArg = static_cast<uint32_t>(-0xD606);  // PS2SDK E_LIB_INVALID_ARG
+                        constexpr size_t kArgsOffset = 0x104, kFieldSize = 252;
+                        c.ret(0, kInvalidArg);
+                        if (c.send.size() < 8) return;
+                        const bool from_buffer = c.fn == 0x06;
+                        const uint32_t arg_len = c.arg(from_buffer ? 4 : 0);
+                        if (arg_len > kFieldSize || (arg_len && c.send.size() < kArgsOffset + arg_len)) return;
+                        std::string_view args;
+                        if (arg_len) args = {reinterpret_cast<const char*>(c.send.data() + kArgsOffset), arg_len};
+                        int id;
+                        if (from_buffer) {
+                            id = c.iop.load_module_buffer(c.arg(0), args);
+                        } else {
+                            const auto path = c.send.subspan(8).first(std::min(kFieldSize, c.send.size() - 8));
+                            const auto end = std::ranges::find(path, uint8_t{0});
+                            if (end == path.begin() || end == path.end()) return;
+                            id = c.iop.load_module({reinterpret_cast<const char*>(path.data()),
+                                                    static_cast<size_t>(end - path.begin())}, args);
+                        }
                         c.ret(0, static_cast<uint32_t>(id));
                         if (c.recv.size() >= 8) c.ret(4, 0);  // the module's start result: resident
-                        return;
-                    }
-                    case 0x06: {  // sceSifLoadModuleBuffer: {void* iop_address; int modres; char unused[252]; args}
-                        const uint32_t arg_len = std::min<uint32_t>(c.arg(4), 252);
-                        std::string args(reinterpret_cast<const char*>(c.send.data()) + 0x104, arg_len);
-                        const int id = c.iop.load_module_buffer(c.arg(0), args);
-                        c.ret(0, static_cast<uint32_t>(id));
-                        if (c.recv.size() >= 8) c.ret(4, 0);
                         return;
                     }
                     case 0xFF: {  // sceSifLoadFileInit: the LOADFILE module's version, 4 ASCII digits, which the EE's
@@ -677,7 +704,7 @@ void Iop::install_iopheap() {
     add_server({0x80000003, 0x100, [](RpcCall& c) {
                     switch (c.fn) {
                     case 1: c.ret(0, c.iop.heap_alloc(c.arg(0))); return;  // sceSifAllocIopHeap(size)
-                    case 2: c.iop.heap_free(c.arg(0)); c.ret(0, 0); return;  // sceSifFreeIopHeap(address)
+                    case 2: c.ret(0, static_cast<uint32_t>(c.iop.heap_free(c.arg(0)))); return;  // sceSifFreeIopHeap
                     default: rt::fatal("IOP: IOP heap function 0x%x is not implemented", c.fn);
                     }
                 }, "iopheap"});
