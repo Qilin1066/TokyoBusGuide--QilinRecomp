@@ -66,6 +66,28 @@ int main() {
         CloseHandle(locked);
         check(io::read_file(file, bytes) && bytes == "two", "locked replacement preserves original bytes");
     }
+    const auto briefly_locked = dir / "briefly-locked.bin";
+    check(io::atomic_write(briefly_locked, "before"), "brief lock fixture contents");
+    const HANDLE reader = CreateFileW(briefly_locked.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                      nullptr, OPEN_EXISTING, 0, nullptr);
+    check(reader != INVALID_HANDLE_VALUE, "brief lock fixture handle");
+    if (reader != INVALID_HANDLE_VALUE) {
+        std::atomic<bool> staged{false};
+        std::thread release([&] {
+            while (!staged) std::this_thread::yield();
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            CloseHandle(reader);
+        });
+        const bool written = io::atomic_write(briefly_locked, [&](std::FILE* out) {
+            const bool ok = std::fputs("after", out) >= 0;
+            staged = true;
+            return ok;
+        });
+        staged = true;
+        release.join();
+        check(written && io::read_file(briefly_locked, bytes) && bytes == "after",
+              "a completed save survives a temporary reader on Windows");
+    }
 #endif
     bytes = "preserved";
     check(!io::read_file(file, bytes, &missing, 2) && !missing && bytes == "preserved", "oversized image refused before reading");

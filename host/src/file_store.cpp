@@ -68,7 +68,25 @@ std::atomic<uint64_t> serial{0};
 enum class Publish { replace, create };
 enum class WriteResult { failed, written, already_exists };
 
-#ifndef _WIN32
+#ifdef _WIN32
+bool publish_windows(const std::filesystem::path& source, const std::filesystem::path& destination,
+                     bool replace) {
+    const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
+    // Indexers and sync clients can briefly open the destination without delete sharing.
+    for (int tries = 0;; ++tries) {
+        if (MoveFileExW(source.c_str(), destination.c_str(), flags)) return true;
+        const DWORD error = GetLastError();
+        if (!replace || tries == 50 ||
+            (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION))
+            return false;
+        const DWORD attributes = GetFileAttributesW(destination.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES ||
+            (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)))
+            return false;
+        Sleep(10);
+    }
+}
+#else
 bool publish_new(const std::filesystem::path& source, const std::filesystem::path& destination) {
 #if defined(__linux__) && defined(SYS_renameat2)
     constexpr unsigned rename_noreplace = 1;
@@ -126,8 +144,7 @@ WriteResult replace_file(const std::filesystem::path& requested, Write write, Pu
     bool exists = false;
     if (ok) {
 #ifdef _WIN32
-        const DWORD flags = MOVEFILE_WRITE_THROUGH | (mode == Publish::replace ? MOVEFILE_REPLACE_EXISTING : 0);
-        ok = MoveFileExW(temporary.c_str(), destination.c_str(), flags) != 0;
+        ok = publish_windows(temporary, destination, mode == Publish::replace);
         if (!ok && mode == Publish::create) {
             const DWORD error = GetLastError();
             exists = error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS ||
