@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <span>
 #include <thread>
@@ -36,6 +37,23 @@ namespace qilin::host {
 namespace {
 constexpr VkFormat kFrameFormat = VK_FORMAT_R8G8B8A8_UNORM;
 using PresentClock = std::chrono::steady_clock;
+
+bool accepts_event(const SDL_Event& event, SDL_WindowID window) {
+    if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST)
+        return event.window.windowID == window;
+    switch (event.type) {
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP: return event.key.windowID == window;
+    case SDL_EVENT_TEXT_INPUT: return event.text.windowID == window;
+    case SDL_EVENT_TEXT_EDITING: return event.edit.windowID == window;
+    case SDL_EVENT_TEXT_EDITING_CANDIDATES: return event.edit_candidates.windowID == window;
+    case SDL_EVENT_MOUSE_MOTION: return event.motion.windowID == window;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP: return event.button.windowID == window;
+    case SDL_EVENT_MOUSE_WHEEL: return event.wheel.windowID == window;
+    default: return true;
+    }
+}
 
 double window_refresh(SDL_Window* window) {
     if (!window) return 0.0;
@@ -229,12 +247,13 @@ struct Display::Impl {
         uint32_t buttons = 0;     // with the stick's ways and the triggers as buttons
         uint16_t rumble_low = 0, rumble_high = 0;  // the strengths last asked of it
         uint64_t rumble_refreshed = 0;             // when (SDL's ticks, ns)
-        bool pressed = false;   // a button seen since it was opened (said once)
+        uint64_t join_order = 0;  // first observed press, including while all ports are occupied
         bool gyro = false;      // it has a gyroscope, and it is on
         bool gyro_tried = false;
         bool excluded = false;  // the game reads it some other way (set_pad_excluded), as of the last poll
     };
     std::vector<Pad> pads;
+    uint64_t next_join_order = 0;
     std::vector<std::string> joined;  // the places' controllers, by key, in the order they joined
     std::function<bool(uint32_t)> pad_excluded;  // set_pad_excluded's
     mutable bool gyro_wanted = false;  // gyro() or has_gyro() asked: the pads' gyroscopes are turned on (not before)
@@ -301,10 +320,26 @@ struct Display::Impl {
     Pad* at_place(unsigned place) {
         if (place >= joined.size()) return nullptr;
         for (Pad& p : pads)
-            if (p.key == joined[place]) return &p;
+            if (!p.excluded && p.key == joined[place]) return &p;
         return nullptr;
     }
     const Pad* at_place(unsigned place) const { return const_cast<Impl*>(this)->at_place(place); }
+    void join_waiting_pads() {
+        for (unsigned place = 0; place < kPlaces; ++place) {
+            if (at_place(place)) continue;
+            Pad* waiting = nullptr;
+            for (Pad& pad : pads) {
+                if (pad.excluded || !pad.join_order || place_of(pad.key) >= 0) continue;
+                if (!waiting || pad.join_order < waiting->join_order) waiting = &pad;
+            }
+            if (!waiting) break;
+            if (place == joined.size()) joined.push_back(waiting->key);
+            else joined[place] = waiting->key;
+            const char* name = SDL_GetGamepadName(waiting->pad);
+            say("controllers: \"%s\" works (buttons 0x%x): port %c", name ? name : "the controller",
+                waiting->buttons, char('A' + place));
+        }
+    }
     bool has_focus() const {
         if (!window) return true;
 #if defined(QILIN_IOS)
@@ -331,6 +366,7 @@ struct Display::Impl {
     float left_trigger = 0, right_trigger = 0;
     unsigned deadzone = 25;  // the sticks' (set_stick_deadzone)
     float gyro[3] = {};      // rad/s
+    bool gyro_ready = false;
     bool moved = false;
     float mouse_x = 0, mouse_y = 0;  // window pixels
     float mouse_dx = 0, mouse_dy = 0;  // moved since the last poll, window pixels
@@ -914,7 +950,7 @@ bool Display::poll() {
     d.mouse_dx = d.mouse_dy = 0;
     const SDL_WindowID window_id = SDL_GetWindowID(d.window);
     while (SDL_PollEvent(&e)) {
-        if (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST && e.window.windowID != window_id) continue;
+        if (!accepts_event(e, window_id)) continue;
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return false;
         // A new size, or a display with another mode or scale (moved, or changed under it): a new swapchain.
         if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
@@ -962,35 +998,34 @@ bool Display::poll() {
     d.stick_x = d.stick_y = d.left_x = d.left_y = 0;
     d.left_trigger = d.right_trigger = 0;
     d.gyro[0] = d.gyro[1] = d.gyro[2] = 0;
+    d.gyro_ready = false;
+    for (Impl::Pad& pad : d.pads) {
+        const bool excluded = d.pad_excluded && d.pad_excluded(static_cast<uint32_t>(pad.id));
+        if (excluded == pad.excluded) continue;
+        pad.excluded = excluded;
+        const char* name = SDL_GetGamepadName(pad.pad);
+        say(excluded ? "controllers: \"%s\" is the game's own now (its wheel): not read as a pad"
+                     : "controllers: \"%s\" is read as a pad again",
+            name ? name : "the controller");
+        if (excluded) d.rumble_pad(pad, 0.0f, 0.0f);
+    }
     // Another window has the keyboard: the game sees nothing held, and no pad rumbles.
     if (!focused()) {
         d.buttons = 0, d.moved = false, d.mouse_right = false;
         d.mouse_dx = d.mouse_dy = 0;
         for (Impl::Pad& pad : d.pads) {
             pad.state = {};
-            pad.state.connected = true;
+            pad.state.connected = !pad.excluded;
             pad.buttons = 0;
             d.rumble_pad(pad, 0.0f, 0.0f);
         }
         return true;
     }
     uint32_t b = 0;
-    bool gyro_read = false;
     for (Impl::Pad& pad : d.pads) {
         SDL_Gamepad* const p = pad.pad;
-        // The game's own (its wheel): not a pad while it says so.
-        const bool excluded = d.pad_excluded && d.pad_excluded(static_cast<uint32_t>(pad.id));
-        if (excluded != pad.excluded) {
-            pad.excluded = excluded;
-            const char* name = SDL_GetGamepadName(p);
-            say(excluded ? "controllers: \"%s\" is the game's own now (its wheel): not read as a pad"
-                         : "controllers: \"%s\" is read as a pad again",
-                name ? name : "the controller");
-            if (excluded) d.rumble_pad(pad, 0.0f, 0.0f);
-        }
-        if (excluded) {
+        if (pad.excluded) {
             pad.state = {};
-            pad.state.connected = true;
             pad.buttons = 0;
             continue;
         }
@@ -1035,20 +1070,7 @@ bool Display::poll() {
         }
         pad.buttons = held;
         b |= held;
-        if (pad.pressed || held) {
-            const bool first_press = !pad.pressed;
-            pad.pressed = true;
-            const char* name = SDL_GetGamepadName(p);
-            if (d.place_of(pad.key) < 0) {
-                // The first place whose controller is unplugged, else the next.
-                unsigned place = 0;
-                while (place < d.joined.size() && d.at_place(place)) ++place;
-                if (place < d.joined.size()) d.joined[place] = pad.key;
-                else if (place < Impl::kPlaces) d.joined.push_back(pad.key);
-                if (place < Impl::kPlaces) say("controllers: \"%s\" works (buttons 0x%x): port %c", name ? name : "the controller", held, char('A' + place));
-                else if (first_press) say("controllers: \"%s\" works, but the four ports are taken", name ? name : "the controller");
-            }
-        }
+        if (held && !pad.join_order) pad.join_order = ++d.next_join_order;
         // Each stick through its dead zone (round: analog.hpp), y up; of the controllers', the one pushed furthest.
         const auto stick = [&](float sx, float sy, float& out_x, float& out_y) {
             stick_deadzone(sx, sy, d.deadzone);
@@ -1058,12 +1080,17 @@ bool Display::poll() {
         stick(r.lx, r.ly, d.left_x, d.left_y);
         d.left_trigger = std::max(d.left_trigger, r.lt);
         d.right_trigger = std::max(d.right_trigger, r.rt);
-        // (The gyroscope of the first controller that has one.)
-        if (pad.gyro && !gyro_read) {
-            gyro_read = true;
-            if (!SDL_GetGamepadSensorData(p, SDL_SENSOR_GYRO, d.gyro, 3)) d.gyro[0] = d.gyro[1] = d.gyro[2] = 0;
+        // Use the first controller with a readable, finite sample.
+        if (pad.gyro && !d.gyro_ready) {
+            float sample[3]{};
+            if (SDL_GetGamepadSensorData(p, SDL_SENSOR_GYRO, sample, 3) &&
+                std::all_of(std::begin(sample), std::end(sample), [](float axis) { return std::isfinite(axis); })) {
+                std::copy_n(sample, 3, d.gyro);
+                d.gyro_ready = true;
+            }
         }
     }
+    d.join_waiting_pads();
     // (The mouse's buttons only while it is over this window: a click in another window that covers it isn't the game's.)
     const SDL_MouseButtonFlags mouse = SDL_GetMouseFocus() == d.window ? SDL_GetMouseState(nullptr, nullptr) : SDL_MouseButtonFlags{0};
     if (mouse & SDL_BUTTON_LMASK) b |= kPadClick;
@@ -1122,9 +1149,10 @@ std::string Display::player_controller(unsigned player) const {
 unsigned Display::controllers_connected() const { return static_cast<unsigned>(impl_->pads.size()); }
 void Display::reset_player_order() {
     Impl& d = *impl_;
-    for (unsigned k = 0; k < Impl::kPlaces; ++k) rumble(k, 0.0f);
+    rumble(false);
     d.joined.clear();
-    for (Impl::Pad& p : d.pads) p.pressed = false;
+    d.next_join_order = 0;
+    for (Impl::Pad& p : d.pads) p.join_order = 0;
 }
 void Display::set_pad_excluded(std::function<bool(uint32_t)> excluded) { impl_->pad_excluded = std::move(excluded); }
 void Display::right_stick(float& x, float& y) const {
@@ -1144,12 +1172,12 @@ bool Display::gyro(float& x, float& y, float& z) const {
     const Impl& d = *impl_;
     d.gyro_wanted = true;
     x = d.gyro[0], y = d.gyro[1], z = d.gyro[2];
-    return has_gyro();
+    return d.gyro_ready;
 }
 bool Display::has_gyro() const {
     const Impl& d = *impl_;
     d.gyro_wanted = true;
-    return std::any_of(d.pads.begin(), d.pads.end(), [](const Impl::Pad& p) { return p.gyro; });
+    return std::any_of(d.pads.begin(), d.pads.end(), [](const Impl::Pad& p) { return p.gyro && !p.excluded; });
 }
 bool Display::mouse_moved(float& x, float& y) const {
     const Impl& d = *impl_;

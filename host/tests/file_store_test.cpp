@@ -32,6 +32,25 @@ int main() {
     check(!io::read_file(dir, bytes, &missing) && !missing && bytes == "unchanged", "a directory is not a missing save");
     check(io::atomic_write(file, "one") && io::atomic_write(file, "two"), "replace an existing Unicode file");
     check(io::read_file(file, bytes) && bytes == "two", "read the replacement");
+    {
+        auto invalid_name = file.native();
+        invalid_name.push_back(fs::path::value_type{});
+        invalid_name += fs::path("suffix").native();
+        const fs::path invalid(invalid_name);
+        bytes = "unchanged";
+        check(!io::read_file(invalid, bytes, &missing) && !missing && bytes == "unchanged",
+              "an invalid native path cannot read the file named before its NUL");
+        check(!io::atomic_write(invalid, "aliased") && io::read_file(file, bytes) && bytes == "two",
+              "an invalid native destination cannot replace a valid file");
+        check(!io::atomic_copy(invalid, file) && io::read_file(file, bytes) && bytes == "two",
+              "an invalid native copy source cannot alias a valid file");
+        check(!io::atomic_copy(file, invalid) && io::read_file(file, bytes) && bytes == "two",
+              "an invalid native copy destination cannot alias a valid file");
+        const uint8_t patch[] = {'X', 'X', 'X'};
+        check(!io::write_range(invalid, patch, sizeof patch, 0, 1) &&
+                  io::read_file(file, bytes) && bytes == "two",
+              "an invalid native range path cannot alter the file named before its NUL");
+    }
     check(!io::atomic_write(file, [](std::FILE* staged) {
               std::fputs("partial", staged);
               return false;

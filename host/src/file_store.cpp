@@ -25,8 +25,15 @@
 #endif
 
 namespace qilin::host {
+namespace {
+bool valid_path(const std::filesystem::path& path) {
+    return !path.empty() && path.native().find(std::filesystem::path::value_type{}) == std::filesystem::path::string_type::npos;
+}
+}
+
 bool read_file(const std::filesystem::path& path, std::string& bytes, bool* missing, size_t limit) {
     if (missing) *missing = false;
+    if (!valid_path(path)) return false;
     std::error_code ec;
     const auto status = std::filesystem::symlink_status(path, ec);
     // (A file where a folder of the path should be: nothing can be there either. Linux and
@@ -78,7 +85,11 @@ bool publish_new(const std::filesystem::path& source, const std::filesystem::pat
 #endif
 
 template <typename Write>
-WriteResult replace_file(const std::filesystem::path& destination, Write write, Publish mode = Publish::replace) {
+WriteResult replace_file(const std::filesystem::path& requested, Write write, Publish mode = Publish::replace) {
+    if (!valid_path(requested)) return WriteResult::failed;
+    std::error_code path_error;
+    const auto destination = std::filesystem::absolute(requested, path_error);
+    if (path_error) return WriteResult::failed;
 #ifdef _WIN32
     const int pid = _getpid();
 #else
@@ -164,7 +175,7 @@ std::FILE* open_existing_range(const std::filesystem::path& destination) {
 
 bool atomic_write(const std::filesystem::path& destination, std::string_view text) {
     return replace_file(destination, [&](std::FILE* file) {
-        return std::fwrite(text.data(), 1, text.size(), file) == text.size();
+        return text.empty() || std::fwrite(text.data(), 1, text.size(), file) == text.size();
     }) == WriteResult::written;
 }
 
@@ -173,7 +184,7 @@ bool atomic_write(const std::filesystem::path& destination, const std::function<
 }
 
 bool write_range(const std::filesystem::path& destination, const uint8_t* image, size_t size, size_t offset, size_t count) {
-    if ((!image && size) || offset > size || count > size - offset ||
+    if (!valid_path(destination) || (!image && size) || offset > size || count > size - offset ||
         size > static_cast<uint64_t>(std::numeric_limits<FileOffset>::max())) return false;
     if (size == 0) return true;
     std::FILE* file = open_existing_range(destination);
@@ -193,6 +204,7 @@ bool write_range(const std::filesystem::path& destination, const uint8_t* image,
 }
 
 bool atomic_copy(const std::filesystem::path& source, const std::filesystem::path& destination) {
+    if (!valid_path(source)) return false;
     std::error_code ec;
     if (!std::filesystem::is_regular_file(source, ec) || ec) return false;
     std::ifstream input(source, std::ios::binary);

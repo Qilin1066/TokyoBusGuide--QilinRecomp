@@ -56,8 +56,7 @@ class Cdvd {
 public:
     explicit Cdvd(Iop& iop);
     void install();  // cdvdfsv's servers (they are in the IOP's ROM: at boot and after every reboot)
-    Disc& disc();    // opened on first use (fatal without a disc image)
-    bool dvd();      // a DVD (over 700 MiB of sectors) rather than a CD
+    Disc* media();   // opens on demand and retries if the image is unavailable
     // EE cycles a read of `bytes` takes at the drive's speed (0 with instant_cd).
     uint64_t read_cycles(uint64_t bytes);
 
@@ -68,7 +67,6 @@ private:
 
     Iop& iop_;
     Disc disc_;
-    bool opened_ = false;
     uint32_t error_ = 0;
     uint32_t drive_status_ = 0;
 };

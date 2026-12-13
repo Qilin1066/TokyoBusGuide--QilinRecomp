@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstring>
 #include <ctime>
+#include <optional>
 #include <string_view>
 #include <system_error>
 
@@ -72,6 +73,64 @@ static uint32_t clusters_of(const fs::path& dir) {
     return ec ? MemoryCards::kTotalClusters + 1 : static_cast<uint32_t>(used + (entries + 1) / 2);
 }
 
+// A directory can add one entry without growing when its last cluster has a free slot.
+static std::optional<unsigned> spare_directory_entries(const fs::path& directory) {
+    unsigned odd = 0;  // "." and ".." already occupy two slots.
+    std::error_code ec;
+    for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto status = it->symlink_status(ec);
+        if (ec) break;
+        if (fs::is_regular_file(status) || fs::is_directory(status)) odd ^= 1;
+    }
+    if (ec) return std::nullopt;
+    return odd;
+}
+
+struct FormatStage {
+    fs::path path;
+    ~FormatStage() {
+        std::error_code ignored;
+        if (!path.empty()) fs::remove_all(path, ignored);
+    }
+};
+
+static bool format_card(const fs::path& root) {
+    std::error_code ec;
+    const auto parent = root.has_parent_path() ? root.parent_path() : fs::path(".");
+    fs::create_directories(parent, ec);
+    if (ec) return false;
+    FormatStage stage;
+    const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        const auto candidate = parent / (".qilin-mc-format-" + std::to_string(tick) + "-" + std::to_string(attempt));
+        if (fs::create_directory(candidate, ec)) {
+            stage.path = candidate;
+            break;
+        }
+        if (ec && ec != std::errc::file_exists) return false;
+    }
+    if (stage.path.empty()) return false;
+    const auto empty = stage.path / "empty";
+    if (!fs::create_directory(empty, ec)) return false;
+    const auto previous = stage.path / "previous";
+    const bool had_card = fs::exists(root, ec);
+    if (ec) return false;
+    if (had_card) {
+        fs::rename(root, previous, ec);
+        if (ec) return false;
+    }
+    fs::rename(empty, root, ec);
+    if (!ec) return true;
+    if (had_card) {
+        fs::rename(previous, root, ec);
+        if (ec) {
+            rt::log("IOP: memory card format rollback failed, original kept at %s", utf8_of(previous).c_str());
+            stage.path.clear();  // leave the last complete copy available
+        }
+    }
+    return false;
+}
+
 uint32_t MemoryCards::free_clusters(unsigned port) const {
     std::error_code ec;
     const fs::path root = card_folder(port);
@@ -135,10 +194,12 @@ int32_t MemoryCards::open(unsigned port, unsigned slot, const std::string& name,
     if (host.empty()) return kMcNoEntry;
     std::error_code ec;
     fs::create_directories(card_folder(port), ec);
-    if (!fs::is_directory(host.parent_path(), ec)) return kMcNoEntry;
+    if (ec || !fs::is_directory(host.parent_path(), ec)) return kMcNoEntry;
     if (flags & kMcMkdir) {
         if (fs::exists(host, ec)) return kMcNoEntry;
-        if (free_clusters(port) < 1) return kMcFull;
+        const auto spare = spare_directory_entries(host.parent_path());
+        if (!spare) return kMcDenied;
+        if (free_clusters(port) < 2u - *spare) return kMcFull;
         if (!changing()) return kMcDenied;
         return fs::create_directory(host, ec) ? kMcOk : kMcDenied;
     }
@@ -158,7 +219,11 @@ int32_t MemoryCards::open(unsigned port, unsigned slot, const std::string& name,
         }
         if (!exists && !create) return kMcNoEntry;
         if (create) {
-            if (!exists && free_clusters(port) < 1) return kMcFull;
+            if (!exists) {
+                const auto spare = spare_directory_entries(host.parent_path());
+                if (!spare) return kMcDenied;
+                if (!*spare && free_clusters(port) == 0) return kMcFull;
+            }
             if (!changing()) return kMcDenied;
             std::ofstream stream(host, std::ios::binary | std::ios::trunc);
             if (!stream) return kMcDenied;
@@ -256,6 +321,7 @@ int32_t MemoryCards::get_dir(RpcCall& c) {
     }
     if (!dir_search_) return kMcNoEntry;
     const uint32_t n = std::min<uint32_t>(maxent, static_cast<uint32_t>(dir_rest_.size()));
+    if (n && (!table || n > UINT32_MAX / 64 || !Iop::ee_range(table, n * 64))) return kMcDenied;
     for (uint32_t i = 0; i < n; ++i) c.ee_write(table + i * 64, table_entry(dir_rest_[i]));
     dir_rest_.erase(dir_rest_.begin(), dir_rest_.begin() + n);
     return static_cast<int32_t>(n);
@@ -266,6 +332,12 @@ void MemoryCards::mcserv(RpcCall& c) {
     auto handle = [&](uint32_t fd) -> Handle* {
         const auto it = handles_.find(static_cast<int32_t>(fd));
         return it == handles_.end() ? nullptr : &it->second;
+    };
+    const auto backing = [&](const Handle& h) {
+        const auto relative = h.host.lexically_relative(card_folder(h.port)).generic_u8string();
+        if (relative.empty() || relative == u8".." || relative.starts_with(u8"../")) return fs::path{};
+        const std::string path = relative == u8"." ? "/" : "/" + std::string(relative.begin(), relative.end());
+        return host_of(h.port, path);
     };
     const auto fail_io = [&](int32_t error) {
         handles_.erase(static_cast<int32_t>(c.arg(0)));
@@ -283,6 +355,7 @@ void MemoryCards::mcserv(RpcCall& c) {
     case 0x01: {  // sceMcGetInfo: desc {-, port, slot, format?, free?, type?, -, EE result record}
         const unsigned port = c.arg(4);
         const uint32_t record = c.arg(0x1C);
+        if (record && !Iop::ee_range(record, 0x94)) { result(kMcDenied); return; }
         uint8_t type_free[8] = {};
         uint8_t format[4] = {};
         int32_t r = kMcNoCard;
@@ -313,15 +386,20 @@ void MemoryCards::mcserv(RpcCall& c) {
         int64_t pos = off;
         switch (c.arg(0x14)) {
         case 0: break;
-        case 2:
+        case 2: {
+            const auto host = backing(*h);
+            if (host.empty()) { result(kMcNoEntry); return; }
             if (h->directory) {
                 pos += 2;  // "." and ".." are directory entries as well.
-                for ([[maybe_unused]] const auto& entry : fs::directory_iterator(h->host, ec)) ++pos;
+                fs::directory_iterator it(host, ec), end;
+                for (; !ec && it != end; it.increment(ec)) ++pos;
             } else {
-                pos += static_cast<int64_t>(fs::file_size(h->host, ec));
+                const auto size = fs::file_size(host, ec);
+                if (!ec) pos = size > UINT32_MAX ? 0 : pos + static_cast<int64_t>(size);
             }
             if (ec) { result(kMcNoEntry); return; }
             break;
+        }
         default: pos += h->pos; break;  // mcman falls back to SEEK_CUR
         }
         if (pos < 0 || pos > 0x7FFFFFFF) pos = 0;
@@ -332,21 +410,30 @@ void MemoryCards::mcserv(RpcCall& c) {
     case 0x05: {  // sceMcRead: desc {fd, -, -, size, -, -, EE buffer, EE fix-up record}
         Handle* h = handle(c.arg(0));
         if (!h || !(h->flags & kMcRead)) { result(kMcDenied); return; }
-        const uint64_t size = fs::file_size(h->host, ec);
+        const auto host = backing(*h);
+        if (host.empty()) { fail_io(kMcNoEntry); return; }
+        const uint64_t size = fs::file_size(host, ec);
         if (ec) { fail_io(kMcNoEntry); return; }
         const uint64_t available = size > h->pos ? size - h->pos : 0;
-        const size_t wanted = static_cast<size_t>(std::min<uint64_t>(available, c.arg(0xC)));
+        const uint32_t wanted = static_cast<uint32_t>(std::min<uint64_t>(available, c.arg(0xC)));
+        const auto output = c.arg(0x18), fixup = c.arg(0x1C);
+        if ((wanted && (!output || !Iop::ee_range(output, wanted))) || (fixup && !Iop::ee_range(fixup, 8))) {
+            result(kMcDenied);
+            return;
+        }
         std::vector<uint8_t> data(wanted);
         if (wanted) {
-            std::ifstream in(h->host, std::ios::binary);
+            std::ifstream in(host, std::ios::binary);
             if (!in.seekg(h->pos)) { fail_io(kMcDenied); return; }
             in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
             if (!in && !in.eof()) { fail_io(kMcDenied); return; }
             data.resize(static_cast<size_t>(in.gcount()));
         }
-        if (!data.empty()) c.ee_write(c.arg(0x18), data);
-        const uint8_t zero[8] = {};  // the fix-up record: nothing to copy, the buffer was written exactly
-        c.ee_write(c.arg(0x1C), zero);
+        if (!data.empty()) c.ee_write(output, data);
+        if (fixup) {
+            const uint8_t zero[8] = {};  // no fix-up required
+            c.ee_write(fixup, zero);
+        }
         h->pos += static_cast<uint32_t>(data.size());
         result(static_cast<int32_t>(data.size()));
         return;
@@ -354,21 +441,26 @@ void MemoryCards::mcserv(RpcCall& c) {
     case 0x06: {  // sceMcWrite: desc {fd, -, -, size of the rest, -, head bytes, EE rest, -, head[16]}
         Handle* h = handle(c.arg(0));
         if (!h || !(h->flags & kMcWrite)) { result(kMcDenied); return; }
-        const uint32_t head = std::min<uint32_t>(c.arg(0x14), 16), rest = c.arg(0xC);
+        const uint32_t head = c.arg(0x14), rest = c.arg(0xC), input = c.arg(0x18);
         if (!head && !rest) { result(0); return; }
-        if (c.send.size() < 0x20u + head) { result(kMcDenied); return; }
+        if (head > 16 || c.send.size() < 0x20u + head || (rest && (!input || !Iop::ee_range(input, rest)))) {
+            result(kMcDenied);
+            return;
+        }
         if (uint64_t(head) + rest > kTotalClusters * 1024u) { fail_io(kMcFull); return; }
+        const auto host = backing(*h);
+        if (host.empty()) { fail_io(kMcNoEntry); return; }
         std::vector<uint8_t> data(c.send.begin() + 0x20, c.send.begin() + 0x20 + head);
         if (rest) {
-            const uint8_t* p = iop_.ee_ptr(c.arg(0x18), rest);
+            const uint8_t* p = iop_.ee_ptr(input, rest);
             data.insert(data.end(), p, p + rest);
         }
-        const uint64_t old = fs::file_size(h->host, ec);
+        const uint64_t old = fs::file_size(host, ec);
         if (ec) { fail_io(kMcNoEntry); return; }
         const uint64_t final_size = std::max(old, h->pos + uint64_t(data.size()));
         if (file_clusters(final_size) - file_clusters(old) > free_clusters(h->port)) { fail_io(kMcFull); return; }
         if (!changing()) { result(kMcDenied); return; }
-        std::fstream out(h->host, std::ios::binary | std::ios::in | std::ios::out);
+        std::fstream out(host, std::ios::binary | std::ios::in | std::ios::out);
         out.seekp(h->pos);
         out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
         out.close();
@@ -386,12 +478,13 @@ void MemoryCards::mcserv(RpcCall& c) {
             result(kMcNoEntry);
             return;
         }
-        cwd_[port] = path;
         if (const uint32_t buf = c.arg(0x10)) {
+            if (!Iop::ee_range(buf, static_cast<uint32_t>(path.size() + 1))) { result(kMcDenied); return; }
             std::vector<uint8_t> bytes(path.begin(), path.end());
             bytes.push_back(0);
             c.ee_write(buf, bytes);
         }
+        cwd_[port] = path;
         result(kMcOk);
         return;
     }
@@ -406,7 +499,9 @@ void MemoryCards::mcserv(RpcCall& c) {
         }
         if (c.arg(8) & 0x10) {  // rename to the entry's name
             if (path == "/") { result(kMcDenied); return; }
-            const uint8_t* t = iop_.ee_ptr(c.arg(0x10), 64);
+            const auto table = c.arg(0x10);
+            if (!table || !Iop::ee_range(table, 64)) { result(kMcDenied); return; }
+            const uint8_t* t = iop_.ee_ptr(table, 64);
             std::string name;
             for (unsigned k = 0; k < 32 && t[0x20 + k]; ++k) name.push_back(static_cast<char>(t[0x20 + k]));
             if (!card_name(name)) { result(kMcDenied); return; }
@@ -447,11 +542,8 @@ void MemoryCards::mcserv(RpcCall& c) {
         if (!inserted(port, c.arg(8))) { result(kMcNoCard); return; }
         const fs::path root = host_of(port, "/");
         if (root.empty() || !changing()) { result(kMcDenied); return; }
+        if (!format_card(root)) { result(kMcDenied); return; }
         rt::log("IOP: memory card %u %s", port + 1, c.fn == 0x10 ? "formatted" : "unformatted (emptied)");
-        fs::remove_all(root, ec);
-        if (ec) { result(kMcDenied); return; }
-        fs::create_directories(root, ec);
-        if (ec) { result(kMcDenied); return; }
         std::erase_if(handles_, [port](const auto& entry) { return entry.second.port == port; });
         cwd_[port] = "/";
         dir_rest_.clear();
@@ -467,9 +559,8 @@ void MemoryCards::mcserv(RpcCall& c) {
             result(kMcNoEntry);
             return;
         }
-        uint32_t n = 2;
-        for ([[maybe_unused]] const auto& e : fs::directory_iterator(host_of(port, path), ec)) ++n;
-        result(static_cast<int32_t>((n + 1) / 2 * 2 - n));
+        const auto spare = spare_directory_entries(host_of(port, path));
+        result(spare ? static_cast<int32_t>(*spare) : kMcDenied);
         return;
     }
     case 0x14: result(0); return;  // sceMcChangeThreadPriority

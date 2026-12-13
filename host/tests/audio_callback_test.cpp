@@ -77,7 +77,7 @@ int main() {
                 note = out.keep_playing();
                 SDL_Delay(5);
             }
-            replaced.store(note.find("now on") != std::string::npos);
+            replaced.store(note.find("playing again") != std::string::npos);
             out.take_stats();
             while (!stop.load()) {
                 out.push(samples.data(), 160, 32000);

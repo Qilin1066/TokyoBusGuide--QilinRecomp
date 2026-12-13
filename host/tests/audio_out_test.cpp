@@ -54,6 +54,74 @@ int main() {
         check(out.take_paced_stats().pulls > 0, "the card takes what is put");
     }
     {
+        // An idle probe can recover the device without consuming its remembered prime.
+        SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "no-such-driver", SDL_HINT_OVERRIDE);
+        AudioOut out(48000);
+        out.put(nullptr, 0, kPrime);
+        out.set_paused(true);
+        SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+        SDL_Delay(1100);
+        out.put(nullptr, 0);
+        check(out.playing() && out.queued_frames() == 0, "an empty put can reopen the device without queueing audio");
+        out.put(block.data(), kBlock);
+        check(out.queued_frames() == kPrime, "the first real block still uses the remembered prime");
+    }
+    {
+        AudioOut out(48000);
+        out.put(nullptr, 0, kBlock);
+        for (unsigned i = 0; i < 20; ++i) {
+            out.put(nullptr, 0);
+            SDL_Delay(10);
+        }
+        const auto idle = out.take_paced_stats();
+        check(idle.pulls > 0 && idle.underruns == 0 && idle.short_frames == 0, "idle probes and a silence-only prime do not count underruns");
+    }
+    {
+        AudioOut out(48000);
+        out.set_paused(true);
+        const std::vector<int16_t> backlog(2 * kPrime, 2000);
+        out.push(backlog.data(), kPrime, 48000);
+        check(out.queued_frames() == kPrime, "the pushed queue has a backlog");
+        out.put(block.data(), kBlock);
+        check(out.queued_frames() == kBlock && out.take_stats().ratio == 1.0, "paced audio replaces the pushed backlog at the nominal rate");
+        out.push(block.data(), kBlock, 48000);
+        check(out.queued_frames() == kBlock, "pushing discards old paced frames too");
+        out.fade_out();
+        check(out.queued_frames() == kBlock, "a previous paced frame does not create a fade in push mode");
+    }
+    {
+        // An intentional pause and resume must give the device a full new watchdog interval.
+        AudioOut out(48000);
+        SDL_Delay(550);
+        out.keep_playing();  // observe live callbacks before simulating silence
+        out.stop_device_for_test();
+        SDL_Delay(550);
+        out.keep_playing();  // first quiet interval
+        out.set_paused(true);
+        SDL_Delay(550);
+        out.set_paused(false);
+        out.stop_device_for_test();
+        check(out.keep_playing().empty() && out.take_stats().recoveries == 0,
+              "the watchdog rebases its clock and silent-count on resume");
+    }
+    {
+        const auto devices = AudioOut::playback_devices();
+        check(!devices.empty(), "the dummy driver provides a named playback device");
+        if (!devices.empty()) {
+            AudioOut out(48000, devices.front());
+            check(out.playing() && out.device() == devices.front() && out.pull_frames() > 0, "the named playback device opens");
+            out.stop_device_for_test();
+            SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "no-such-driver", SDL_HINT_OVERRIDE);
+            for (int i = 0; i < 400 && out.playing(); ++i) {
+                out.put(nullptr, 0);
+                SDL_Delay(5);
+            }
+            check(!out.playing() && out.device().empty() && out.pull_frames() == 0,
+                  "a lost device exposes neither its old name nor its old request size");
+            SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+        }
+    }
+    {
         // A device asked for by a name nothing has: the system's default.
         AudioOut out(48000, "A device that isn't there");
         check(out.playing() && out.device().empty(), "a device that isn't connected: the system's default");
@@ -87,6 +155,7 @@ int main() {
         }
         check(said(notes, "stopped taking sound"), "a device that goes silent is noticed within a few seconds");
         check(said(notes, "playing again") && out.playing(), "and another is opened in its place");
+        check(out.take_stats().recoveries == 1, "watchdog-driven device recovery counts once");
         out.take_paced_stats();
         SDL_Delay(300);
         check(out.take_paced_stats().pulls > 0, "the new device asks for samples");

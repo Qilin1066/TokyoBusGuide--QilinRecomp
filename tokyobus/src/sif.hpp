@@ -64,7 +64,8 @@ struct SifDmaTransfer {
 // SIF0 carries. Delivered whole, in order, one per DMAC channel 5 interrupt.
 struct SifReply {
     uint64_t due = 0;  // EE cycle (Iop::poll's clock) from which it may be delivered
-    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> writes;  // (EE address, bytes), before the packet
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> writes;      // (EE address, bytes), before the packet
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> iop_writes;  // (IOP address, bytes), before the packet
     std::array<uint8_t, kMaxPacket> packet{};
     uint32_t size = 0;  // the packet's bytes (16-byte multiple); 0: writes only, no packet, no interrupt
 };

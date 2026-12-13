@@ -64,6 +64,10 @@ int main() {
     check(audio_rate_ratio(80, 40) > 1.0 && near(audio_rate_ratio(80, 40), 1.004), "sound over target");
     check(audio_rate_ratio(0, 40) < 1.0 && near(audio_rate_ratio(0, 40), 0.996), "sound under target");
     check(near(audio_rate_ratio(1000, 40), 1.005) && near(audio_rate_ratio(-1000, 40), 0.995), "sound speed bounded");
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const volatile double zero_target = 0;
+    check(audio_rate_ratio(0, zero_target) == 1 && audio_rate_ratio(nan, 40) == 1 && audio_rate_ratio(80, nan) == 1,
+          "invalid queue measurements leave the nominal rate alone");
 
     // The sound queue itself (frames of left and right; 40 aimed for, 80 the cap).
     {
@@ -143,8 +147,8 @@ int main() {
         queue.push(input, 8);
         queue.pull(output, 3, dry);
         queue.set_limits(3, 4);
-        check(queue.size() == 5 && queue.push(input + 16, 2) == 4,
-              "lowering limits applies the new drop policy on the next push");
+        check(queue.size() == 3 && queue.push(input + 16, 2) == 2,
+              "lowering the cap discards stale audio before the next pull");
         check(queue.pull(output, 3, dry) == 3 && !dry && std::equal(output, output + 6, input + 14),
               "dropping stale samples keeps the newest old frame and the submitted frames");
     }

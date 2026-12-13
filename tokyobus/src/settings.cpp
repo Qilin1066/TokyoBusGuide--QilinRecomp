@@ -689,7 +689,8 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
                        kept ? " (the file as it was is tokyobus.ini.bad; the rest is kept)" : "");
         if (problems) {
             problems->push_back("tokyobus.ini: " + std::to_string(errors.size()) + (errors.size() == 1 ? " line" : " lines") +
-                                " didn't read and went back to the default" + (kept ? " (the old file is tokyobus.ini.bad)" : "") + ":");
+                                " didn't read and went back to the default" + (backed_up ? " (the old file is tokyobus.ini.bad)" : "") + ":");
+            if (!kept) problems->push_back("  The settings file could not be repaired on disk.");
             for (size_t i = 0; i < errors.size() && i < 3; ++i) problems->push_back("  " + errors[i]);
             if (errors.size() > 3) problems->push_back("  ... (the log has the rest)");
         }

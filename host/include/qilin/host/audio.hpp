@@ -22,6 +22,7 @@
 // put(): a producer that paces itself by the card (audio_pacer.hpp) hands its
 // blocks to the stream as they are: nothing is steered or dropped, and the
 // card's requests are watched for finding the queue short (underruns).
+// Switching between push and put discards the previous mode's backlog.
 //
 // Nothing here stops the game: with no playback device at the start, or one
 // that fails or is unplugged later, the sound given is let go, the output says
@@ -32,6 +33,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <chrono>
@@ -51,7 +53,11 @@ public:
 
     size_t size() const { return queued_; }
     bool playing() const { return playing_; }
-    void set_limits(size_t target_frames, size_t cap_frames) { target_ = std::max(size_t{1}, target_frames), cap_ = std::max(cap_frames, target_); }
+    void set_limits(size_t target_frames, size_t cap_frames) {
+        target_ = std::max(size_t{1}, target_frames);
+        cap_ = std::max(cap_frames, target_);
+        if (queued_ > cap_) advance(queued_ - target_);
+    }
 
     // Add sound. Over the cap, the oldest goes, down to the target.
     size_t push(const int16_t* lr, size_t frames) {
@@ -214,12 +220,14 @@ public:
     PacedStats take_paced_stats();
 
 private:
+    enum class QueueMode { idle, pushing, paced };
+    bool switch_mode(QueueMode mode);  // lifecycle and stream locks held
     void feed(SDL_AudioStream* stream, int additional, int total);
     bool try_open();  // construction or device_mutex_ held; no callback until resume
     void close();     // device_mutex_ held; destroy waits for the callback
     bool ready();     // device_mutex_ held: a stream to play on, looked after first
     void check_alive();  // device_mutex_ held
-    void lost(const char* why);  // device_mutex_ held: a call of SDL's failed on the stream
+    void lost(const char* why, bool with_sdl_error = true);  // device_mutex_ held, stream unlocked
     void unavailable(const char* reason);
     void mark_failed(const char* reason);
     void note(std::string text);
@@ -244,6 +252,7 @@ private:
     // SDL stream lock protects the queue, format and resampler state, including callbacks.
     float gain_ = 1.0f;
     AudioQueue queue_{0, 0};
+    QueueMode mode_ = QueueMode::idle;
     std::atomic<uint64_t> sum_us_{0}, dropped_us_{0};
     std::atomic<uint32_t> max_us_{0}, pushes_{0}, empty_{0}, dropped_{0}, ratio_ppm_{1000000}, callbacks_{0};
 
@@ -266,6 +275,7 @@ private:
 // 0.5% faster when over, slower when under; 0.4% per target's worth of error,
 // so 40 ms too much drains in about 10 s.
 inline double audio_rate_ratio(double smoothed_ms, double target_ms) {
+    if (!std::isfinite(smoothed_ms) || !std::isfinite(target_ms) || target_ms <= 0.0) return 1.0;
     const double err = (smoothed_ms - target_ms) / target_ms;
     return 1.0 + std::clamp(0.004 * err, -0.005, 0.005);
 }

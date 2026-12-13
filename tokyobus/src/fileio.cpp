@@ -89,7 +89,9 @@ int32_t FileIo::open(const std::string& path, uint32_t mode) {
     }
     if (dev != "cdrom" || nonzero_unit || iop_.config().disc.empty()) return kEnodev;
     if ((mode & kAccessMask) != kReadOnly || (mode & kMutatingFlags)) return kEacces;
-    const auto f = iop_.cdvd().disc().find(path);
+    Disc* image = iop_.cdvd().media();
+    if (!image) return kEio;
+    const auto f = image->find(path);
     if (!f || f->directory) {
         rt::log("IOP: sceOpen(\"%s\"): not on the disc", path.c_str());
         return kEnoent;
@@ -97,18 +99,21 @@ int32_t FileIo::open(const std::string& path, uint32_t mode) {
     return add(Open{Open::kDisc, *f, 0});
 }
 
-int32_t FileIo::read(Open& f, uint32_t buf, uint32_t size, RpcCall& c) {
+int32_t FileIo::read(Open& f, uint32_t buf, uint32_t size, RpcCall& c, uint32_t align) {
     if (f.kind == Open::kTty) return kEbadf;
     if (size > INT32_MAX) return kEinval;
     const uint32_t n = f.pos >= f.file.size ? 0 : std::min(size, f.file.size - f.pos);
-    if (n && !ee_buffer(buf, n)) return kEfault;
+    if (n && (!ee_buffer(buf, n) || (align && Iop::ee_overlap(buf, n, align, 8)))) return kEfault;
+    if (completion_area_ && (Iop::ee_overlap(buf, n, completion_area_, kCompletionSize) ||
+                             Iop::ee_overlap(buf, n, c.arg(4), 4))) return kEfault;
     if (n != 0 && f.kind == Open::kRom) {
         c.ee_write(buf, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(kRomVersion) + f.pos, n));
         f.pos += n;
     } else if (n != 0) {
         const uint32_t first = f.pos / kSectorSize, last = (f.pos + n - 1) / kSectorSize;
         std::vector<uint8_t> sectors(uint64_t{last - first + 1} * kSectorSize);
-        if (!iop_.cdvd().disc().try_read(f.file.lsn + first, last - first + 1, sectors.data())) return kEio;
+        Disc* image = iop_.cdvd().media();
+        if (!image || !image->try_read(f.file.lsn + first, last - first + 1, sectors.data())) return kEio;
         c.ee_write(buf, std::span<const uint8_t>(sectors.data() + f.pos % kSectorSize, n));
         c.delay = iop_.cdvd().read_cycles(sectors.size());
         f.pos += n;
@@ -150,7 +155,7 @@ void FileIo::old_protocol(RpcCall& c) {
         if (it == files_.end()) { reply(kEbadf); return; }
         const uint32_t align = c.arg(0xC);
         if (align && !ee_buffer(align, 8)) { reply(kEfault); return; }
-        const int32_t n = read(it->second, c.arg(4), c.arg(8), c);
+        const int32_t n = read(it->second, c.arg(4), c.arg(8), c, align);
         // The fix-up record {size1, size2, dest1, dest2, src1[64], src2[64]}: nothing to fix, all was written.
         const uint8_t zero[8] = {};
         if (align && n >= 0) c.ee_write(align, zero);
@@ -211,7 +216,8 @@ void FileIo::complete(RpcCall& c, int32_t result) {
 void FileIo::new_protocol(RpcCall& c) {
     if (c.recv.size() < 4) return;
     if (c.fn != 0xFF &&
-        (c.send.size() < 0x10 || !completion_area_ || c.arg(8) != 4 || !ee_buffer(c.arg(4), 4))) {
+        (c.send.size() < 0x10 || !completion_area_ || c.arg(8) != 4 || !ee_buffer(c.arg(4), 4) ||
+         Iop::ee_overlap(c.arg(4), 4, completion_area_, kCompletionSize))) {
         c.ret(0, 0);  // rejected before the operation, so the EE does not wait for a completion
         return;
     }
@@ -239,7 +245,6 @@ void FileIo::new_protocol(RpcCall& c) {
         if (it == files_.end()) { complete(c, kEbadf); return; }
         const uint32_t size = c.arg(0x14);
         const int32_t n = read(it->second, c.arg(0x10), size, c);
-
         complete(c, n);
         return;
     }
