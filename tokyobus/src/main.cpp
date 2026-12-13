@@ -61,6 +61,10 @@
 #include "vif.hpp"
 #include "vu_programs.hpp"
 #include "widescreen.hpp"
+#if defined(__ANDROID__)
+#include <SDL3/SDL_main.h>
+#endif
+
 #if defined(QILIN_IOS)
 // iPadOS and iOS: SDL's own main starts UIKit and calls this file's main (renamed SDL_main) on the main thread.
 #include <SDL3/SDL.h>

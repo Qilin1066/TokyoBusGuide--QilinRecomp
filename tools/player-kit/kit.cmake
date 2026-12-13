@@ -96,6 +96,11 @@ else()
         set(kit_ldflags "-static -O2 -Wl,--stack,8388608")
         set(kit_icon " $kit/lib/icon.o")
         set(kit_native "")  # the launcher's default, -march=native
+    elseif(ANDROID)
+        set(kit_system_libraries android log OpenSLES dl m)
+        set(kit_ldflags "")
+        set(kit_icon "")
+        set(kit_native "")
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # SDL3 loads X11, Wayland, the sound servers and Vulkan at run time: the game links only glibc's own libraries.
         set(kit_system_libraries -lm -ldl -lpthread -lrt)
@@ -123,7 +128,12 @@ else()
         "ldflags = ${kit_ldflags}\n"
         "libs = ${kit_whole_flags} $kit/lib/libtokyobus_libs.a${kit_icon} ${kit_system_text}\n")
     # Linked with stand-ins for the lifted code: the kit is complete.
-    add_executable(tokyobus_kit_link_check ${CMAKE_SOURCE_DIR}/tools/player-kit/link_check.cpp)
+    if(ANDROID)
+        add_library(tokyobus_kit_link_check SHARED ${CMAKE_SOURCE_DIR}/tools/player-kit/link_check.cpp)
+        target_link_options(tokyobus_kit_link_check PRIVATE -Wl,--no-undefined -Wl,-z,max-page-size=16384)
+    else()
+        add_executable(tokyobus_kit_link_check ${CMAKE_SOURCE_DIR}/tools/player-kit/link_check.cpp)
+    endif()
     target_include_directories(tokyobus_kit_link_check PRIVATE ${CMAKE_SOURCE_DIR}/runtime/include)
     target_link_libraries(tokyobus_kit_link_check PRIVATE -Wl,--whole-archive "${kit_runtime}" -Wl,--no-whole-archive
                           "${kit_archive}" ${kit_system_libraries})

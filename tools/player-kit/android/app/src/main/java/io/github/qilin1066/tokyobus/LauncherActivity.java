@@ -1,0 +1,152 @@
+package io.github.qilin1066.tokyobus;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.FeatureInfo;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Bundle;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+
+public final class LauncherActivity extends Activity {
+    private static final int IMPORT = 1, EXPORT_LOG = 2;
+    private Button play, choose, log;
+    private boolean copying;
+    private TextView status;
+    static File discFile(Context c) {
+        File dir = c.getExternalFilesDir(null);
+        return new File(dir != null ? dir : c.getFilesDir(), "disc.iso");
+    }
+    private boolean hasVulkan13() {
+        for (FeatureInfo f : getPackageManager().getSystemAvailableFeatures())
+            if (PackageManager.FEATURE_VULKAN_HARDWARE_VERSION.equals(f.name) && f.version >= 0x00403000) return true;
+        return false;
+    }
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        LinearLayout view = new LinearLayout(this);
+        view.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(20 * getResources().getDisplayMetrics().density);
+        view.setPadding(pad, pad, pad, pad);
+        TextView title = new TextView(this);
+        title.setText(getString(R.string.app_name)); title.setTextSize(28);
+        title.setTypeface(null, android.graphics.Typeface.BOLD); view.addView(title);
+        TextView notice = new TextView(this);
+        notice.setText("Experimental Android build\nAndroid 13+ · ARM64 · Vulkan 1.3");
+        notice.setTextSize(14); notice.setPadding(0, 8, 0, pad); view.addView(notice);
+        status = new TextView(this); status.setTextSize(18);
+        status.setTypeface(null, android.graphics.Typeface.BOLD); view.addView(status);
+        TextView instruction = new TextView(this);
+        instruction.setText("Choose your own European CHD disc image and build the game on this device. "
+            + "Connect a game controller to play.");
+        instruction.setPadding(0, 8, 0, 12); view.addView(instruction);
+        choose = new Button(this); choose.setAllCaps(false); view.addView(choose);
+        choose.setOnClickListener(v -> {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(i, IMPORT);
+        });
+        play = new Button(this); play.setText("Play"); play.setAllCaps(false); view.addView(play);
+        play.setOnClickListener(v -> {
+            if (DeviceBuild.ready(this)) startActivity(new Intent(this, GameActivity.class));
+            else buildGame();
+        });
+        log = new Button(this); log.setText("Save troubleshooting log"); log.setAllCaps(false); view.addView(log);
+        log.setOnClickListener(v -> {
+            if (!logFile().isFile()) { message("No log yet", "Build or start the game first."); return; }
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain")
+                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, logFile().getName()), EXPORT_LOG);
+        });
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(view); setContentView(scroll);
+        update();
+    }
+    private File logFile() {
+        File game = new File(getFilesDir(), "qilin/" + getString(R.string.qilin_game)
+            + "/" + getString(R.string.qilin_game) + ".log");
+        return !DeviceBuild.installed(this) || game.isFile() && DeviceBuild.ready(this)
+            ? game : DeviceBuild.log(this);
+    }
+    private void update() {
+        choose.setEnabled(!copying); log.setEnabled(!copying);
+        if (copying) { play.setEnabled(false); return; }
+        boolean supported = hasVulkan13();
+        boolean imported = discFile(this).isFile();
+        boolean ready = imported && DeviceBuild.ready(this);
+        status.setText(!supported ? "This device needs a Vulkan 1.3 driver to play."
+            : ready ? "Ready to play" : imported ? "Ready to build your game" : "Choose your game to get started");
+        choose.setText(discFile(this).isFile() ? "Change game image" : "Choose game image");
+        play.setText(DeviceBuild.installed(this) && !ready ? "Build game" : "Play");
+        play.setEnabled(supported && imported);
+    }
+    private void buildGame() {
+        copying = true;
+        update();
+        new Thread(() -> {
+            try {
+                DeviceBuild.build(this, value -> runOnUiThread(() -> status.setText(value)));
+                runOnUiThread(() -> { copying = false; update(); });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    copying = false;
+                    update();
+                    message("Could not build the game", e.getMessage());
+                });
+            }
+        }, "device-build").start();
+    }
+    private void message(String title, String text) {
+        new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
+    }
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if (copying) return;
+        Uri uri = data.getData();
+        copying = true; update();
+        status.setText(request == IMPORT ? "Copying disc imageâ€¦" : "Exporting logâ€¦");
+        new Thread(() -> {
+            File temporary = new File(discFile(this).getParentFile(), "disc.importing.iso");
+            try {
+                if (request == IMPORT) {
+                    try (InputStream in = getContentResolver().openInputStream(uri);
+                         OutputStream out = new FileOutputStream(temporary)) {
+                        if (in == null) throw new java.io.IOException("Cannot open the selected file.");
+                        byte[] buffer = new byte[1024 * 1024]; int n; long copied = 0, shown = -1;
+                        while ((n = in.read(buffer)) != -1) {
+                            out.write(buffer, 0, n); copied += n;
+                            long mb = copied / (1024 * 1024);
+                            if (mb / 8 != shown) {
+                                shown = mb / 8;
+                                runOnUiThread(() -> status.setText("Preparing your game… " + mb + " MB copied"));
+                            }
+                        }
+                    }
+                    if (DeviceBuild.installed(this)) DeviceBuild.checkDisc(this, temporary);
+                    Files.move(temporary.toPath(), discFile(this).toPath(), StandardCopyOption.REPLACE_EXISTING);
+                } else if (request == EXPORT_LOG) {
+                    try (InputStream in = new FileInputStream(logFile());
+                         OutputStream out = getContentResolver().openOutputStream(uri)) {
+                        if (out == null) throw new java.io.IOException("Cannot write the log.");
+                        byte[] buffer = new byte[65536]; int n;
+                        while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+                    }
+                }
+                runOnUiThread(() -> { copying = false; update(); });
+            } catch (Exception e) {
+                if (request == IMPORT) temporary.delete();
+                runOnUiThread(() -> { copying = false; update(); message("Could not complete the copy", e.toString()); });
+            }
+        }, "disc-copy").start();
+    }
+}
