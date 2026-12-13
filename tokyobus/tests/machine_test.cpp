@@ -2,8 +2,8 @@
 // handlers and alarms, DMA chain walking, VIF UNPACK against a separately written reference (machine_vif_ref.hpp).
 //
 // The "guest functions" here are C++ functions of the lifted functions' shape at made-up addresses.
+#include <algorithm>
 #include <atomic>
-#include <barrier>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -800,19 +800,23 @@ void test_interrupt_pending() {
     constexpr uint32_t gs = 1u << intc::kGs, sbus = 1u << intc::kSbus;
     intc::write_i_mask(gs | sbus);
     constexpr unsigned kRounds = 4096;
-    std::barrier phase(2);
+    std::atomic<unsigned> arrivals{0};
+    const auto meet = [&] {
+        const unsigned end = (arrivals.fetch_add(1) | 1u) + 1u;
+        while (arrivals.load() < end) std::this_thread::yield();
+    };
     std::thread other([&] {
         for (unsigned i = 0; i < kRounds; ++i) {
-            phase.arrive_and_wait();
+            meet();
             intc::raise(intc::kSbus);
-            phase.arrive_and_wait();
+            meet();
         }
     });
     for (unsigned i = 0; i < kRounds; ++i) {
         intc::raise(intc::kGs);
-        phase.arrive_and_wait();
+        meet();
         intc::write_i_stat(gs);
-        phase.arrive_and_wait();
+        meet();
         CHECK(intc::i_stat() == sbus && intc::pending());
         CHECK(intc::take_intc() == sbus && !intc::pending());
     }

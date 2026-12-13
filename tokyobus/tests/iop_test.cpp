@@ -136,7 +136,7 @@ struct FakeEe {
         return {rd32(r.data() + 0x24), rd32(r.data() + 0x28)};
     }
     void send_call(const Client& c, uint32_t fn, const std::vector<uint8_t>& data, uint32_t recv_size) {
-        std::memcpy(ram.data() + kSend, data.data(), data.size());
+        if (!data.empty()) std::memcpy(ram.data() + kSend, data.data(), data.size());
         std::memset(ram.data() + kRecv, 0xCC, recv_size);
         std::vector<uint8_t> p(0x40);
         wr32(p.data() + 0x1C, kClient);
