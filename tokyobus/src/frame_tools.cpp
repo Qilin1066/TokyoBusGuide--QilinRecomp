@@ -48,18 +48,28 @@ const ButtonName* button_named(std::string_view name) {
 
 }  // namespace
 
-bool number(std::string_view text, uint64_t& value) {
+namespace {
+template<class Integer>
+bool whole_number(std::string_view text, Integer& value) {
     if (text.empty()) return false;
     const auto end = text.data() + text.size();
-    const auto result = std::from_chars(text.data(), end, value);
-    return result.ec == std::errc{} && result.ptr == end;
+    Integer parsed{};
+    const auto result = std::from_chars(text.data(), end, parsed);
+    if (result.ec != std::errc{} || result.ptr != end) return false;
+    value = parsed;
+    return true;
 }
+}  // namespace
 
-bool signed_number(std::string_view text, int64_t& value) {
-    if (text.empty() || text[0] == '+') return false;
-    const auto end = text.data() + text.size();
-    const auto result = std::from_chars(text.data(), end, value);
-    return result.ec == std::errc{} && result.ptr == end;
+bool number(std::string_view text, uint64_t& value) { return whole_number(text, value); }
+bool signed_number(std::string_view text, int64_t& value) { return whole_number(text, value); }
+
+uint64_t picture_ticks(uint64_t flips, double idle_seconds) {
+    if (!(idle_seconds > 0)) return flips;
+    const double idle_ticks = idle_seconds * 60.0;
+    if (idle_ticks >= static_cast<double>(UINT64_MAX)) return UINT64_MAX;
+    const auto extra = static_cast<uint64_t>(idle_ticks);
+    return flips + std::min(extra, UINT64_MAX - flips);
 }
 
 std::string InputScript::load(std::string_view text) {
@@ -80,7 +90,6 @@ std::string InputScript::load(std::string_view text) {
             press.target = Target::button, press.bits = b->bit, press.pressure = b->pressure;
             if (has_value && (b->pressure < 0 || !in(0, 255))) return invalid();
             press.value = has_value ? static_cast<int32_t>(value) : 255;
-            if (press.value == 0) press.bits = 0;  // (a pressure of 0: not pressed)
         } else if (control == "lx" || control == "ly" || control == "rx" || control == "ry") {
             if (!has_value || !in(0, 255)) return invalid();
             press.target = control == "lx" ? Target::left_x : control == "ly" ? Target::left_y : control == "rx" ? Target::right_x : Target::right_y;
@@ -136,12 +145,14 @@ bool InputScript::active(const Press& p, uint64_t picture) const {
 }
 
 void InputScript::apply(uint64_t picture, PadState& pad) const {
+    uint16_t pressed = 0;
     for (const Press& p : presses_) {
         if (!active(p, picture)) continue;
         const auto byte = static_cast<uint8_t>(p.value);
         switch (p.target) {
         case Target::button:
-            pad.buttons |= p.bits;
+            if (byte) pressed |= p.bits;
+            else pressed &= static_cast<uint16_t>(~p.bits);
             if (p.pressure >= 0) pad.pressure[static_cast<size_t>(p.pressure)] = byte;
             break;
         case Target::left_x: pad.left_x = byte; break;
@@ -151,6 +162,7 @@ void InputScript::apply(uint64_t picture, PadState& pad) const {
         default: break;
         }
     }
+    pad.buttons |= pressed;
 }
 
 void InputScript::apply(uint64_t picture, WheelState& wheel) const {
@@ -208,7 +220,7 @@ std::string parse_timed_presses(std::string_view text, std::vector<TimedPress>& 
 void apply_timed_presses(const std::vector<TimedPress>& presses, double seconds, PadState& pad) {
     uint16_t held = 0;
     for (const TimedPress& pr : presses) {
-        if (seconds < pr.from || seconds >= pr.to) continue;
+        if (!(seconds >= pr.from && seconds < pr.to)) continue;
         if (pr.period > 0 && std::fmod(seconds - pr.from, pr.period) >= 0.25) continue;
         held |= pr.buttons;
     }
@@ -231,6 +243,34 @@ bool parse_pictures(std::string_view text, std::vector<uint64_t>& out) {
     out = std::move(parsed);
     return true;
 }
+
+bool ShotSchedule::set_exact(std::string_view text) {
+    if (!parse_pictures(text, exact_)) return false;
+    next_.store(0, std::memory_order_relaxed);
+    return true;
+}
+
+std::optional<uint64_t> ShotSchedule::due(uint64_t picture_clock, uint64_t periodic_picture, uint64_t every) const {
+    if (!exact_.empty()) {
+        const size_t next = next_.load(std::memory_order_relaxed);
+        if (next < exact_.size() && picture_clock >= exact_[next]) return exact_[next];
+        return std::nullopt;
+    }
+    if (!every) return std::nullopt;
+    const uint64_t key = periodic_picture - periodic_picture % every;
+    return key > last_periodic_ ? std::optional(key) : std::nullopt;
+}
+
+void ShotSchedule::saved(uint64_t key) {
+    if (exact_.empty()) {
+        last_periodic_ = std::max(last_periodic_, key);
+        return;
+    }
+    const size_t next = next_.load(std::memory_order_relaxed);
+    if (next < exact_.size() && key == exact_[next]) next_.store(next + 1, std::memory_order_release);
+}
+
+bool ShotSchedule::pending() const { return next_.load(std::memory_order_acquire) < exact_.size(); }
 
 std::string encode_bmp(std::span<const uint8_t> rgba, uint32_t width, uint32_t height) {
     constexpr uint32_t header_size = 54;

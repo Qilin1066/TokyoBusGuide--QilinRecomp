@@ -83,7 +83,10 @@ int main(int argc, char** argv) {
           "labelled with the computer's own time");
 
     // A restore of the oldest kept: at the next start, the present card kept first.
+    const auto stray_request = root / "restore-save.txt.tmp";
+    write(stray_request, "keep this");
     check(tokyobus::request_save_restore(root, list[4].dir, error) && fs::exists(root / "restore-save.txt"), "a restore asked for");
+    check(read(stray_request) == "keep this", "a queued restore keeps unrelated temporary files");
     write(card / "extra" / "file", "a folder the copy hadn't");
 #if defined(_WIN32)
     const HANDLE card_lock = CreateFileW(card.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
@@ -138,8 +141,20 @@ int main(int argc, char** argv) {
           "a card left aside is put back");
     // A temporary copy left by a crash goes at the next copy.
     fs::create_directories(root / "save-backups" / "card0" / "00000000000000000001-000000.tmp");
+    const auto unrelated = root / "save-backups" / "card0" / "manual.tmp";
+    write(unrelated / "note.txt", "keep");
     check(tokyobus::backup_card(root, error) && !fs::exists(root / "save-backups" / "card0" / "00000000000000000001-000000.tmp"),
           "a copy cut short is removed");
+    check(read(unrelated / "note.txt") == "keep", "cleanup only removes the program's own temporary snapshots");
+#if defined(_WIN32)
+    auto visible = tokyobus::save_backups(root);
+    const auto future = visible.front().dir.parent_path() / "09223372036854775807-000000";
+    fs::rename(visible.front().dir, future);
+    visible = tokyobus::save_backups(root);
+    check(!visible.empty() && visible.front().dir == future && visible.front().label.ends_with("Unknown date"),
+          "an unrepresentable snapshot date is labelled honestly");
+    fs::remove_all(future);
+#endif
 
     // A history through a link is refused before a copy is claimed.
     const fs::path linked = root.parent_path() / "linked", outside = root.parent_path() / "outside";

@@ -79,7 +79,7 @@ void test_disc_path() {
     descriptor[156] = 34;  // root record length
     descriptor[157] = 1;   // one extended attribute block before the directory
     put_both32(descriptor + 158, directory_sector - 1);
-    put_both32(descriptor + 166, sector_bytes);
+    put_both32(descriptor + 166, sector_bytes + 42);
     descriptor[181] = 2;  // directory flag
     descriptor[188] = 1;  // root identifier length
     uint8_t* record = iso.data() + directory_sector * sector_bytes;
@@ -90,7 +90,7 @@ void test_disc_path() {
     record[32] = sizeof name - 1;
     std::memcpy(record + 33, name, sizeof name - 1);
     constexpr char extensionless[] = "TRACK.;1";
-    uint8_t* other = record + record[0];
+    uint8_t* other = record + sector_bytes;  // padding in the first directory sector
     other[0] = 42;
     put_both32(other + 2, file_sector);
     put_both32(other + 10, sizeof contents - 1);

@@ -19,6 +19,12 @@ float axis_of(SDL_Joystick* j, int axis) {
     return v < 0 ? static_cast<float>(v) / 32768.0f : static_cast<float>(v) / 32767.0f;
 }
 
+std::optional<float> read_axis(const WheelInput::Device* device, const WheelBinding& binding) {
+    if (!device || binding.kind != WheelBinding::Kind::axis || binding.value != 0 ||
+        binding.index < 0 || binding.index >= SDL_GetNumJoystickAxes(device->joystick)) return std::nullopt;
+    return axis_of(device->joystick, binding.index);
+}
+
 std::string guid_of(SDL_JoystickID id) {
     char text[64] = {};
     SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), text, sizeof text);
@@ -49,14 +55,14 @@ WheelInput::~WheelInput() {
 }
 
 void WheelInput::configure(const WheelSettings& settings) {
-    const bool force_changed = settings.steering.device != settings_.steering.device ||
-                               settings.force_feedback != settings_.force_feedback;
-    const bool pedals_changed = settings.accelerator != settings_.accelerator || settings.brake != settings_.brake;
+    const bool steering_changed = settings.steering != settings_.steering || settings.enabled != settings_.enabled ||
+                                  settings.angle_source != settings_.angle_source || settings.moza_sdk != settings_.moza_sdk;
+    if (steering_changed || settings.force_feedback != settings_.force_feedback) close_haptics();
+    if (steering_changed) sampled_steering_ = 0;
+    if (settings.accelerator != settings_.accelerator) auto_rest_[0] = {};
+    if (settings.brake != settings_.brake) auto_rest_[1] = {};
+    if (settings.angle_source != settings_.angle_source || settings.moza_sdk != settings_.moza_sdk) retry_moza();
     settings_ = settings;
-    if (force_changed) close_haptics();
-    if (pedals_changed) auto_rest_ = {};
-    if (settings_.angle_source != "moza") moza_.close();
-    moza_tried_ = false;
 }
 
 void WheelInput::retry_moza() {
@@ -75,7 +81,6 @@ void WheelInput::scan() {
         for (int k = 0; ids && k < count; ++k) there = there || ids[k] == devices_[i]->id;
         if (there && SDL_JoystickConnected(devices_[i]->joystick)) { ++i; continue; }
         if (force_device_ == devices_[i].get()) close_haptics();
-        if (devices_[i]->guid == auto_rest_device_) auto_rest_ = {};
         SDL_CloseJoystick(devices_[i]->joystick);
         devices_.erase(devices_.begin() + static_cast<std::ptrdiff_t>(i));
     }
@@ -105,22 +110,27 @@ WheelInput::Device* WheelInput::find(const std::string& guid) const {
 WheelBinding WheelInput::steering_binding() const {
     if (!settings_.steering.empty()) return settings_.steering;
     for (const auto& d : devices_)
-        if (d->wheel) return WheelBinding{WheelBinding::Kind::axis, d->guid, d->name, 0, 0};
+        if (d->wheel && SDL_GetNumJoystickAxes(d->joystick) > 0)
+            return WheelBinding{WheelBinding::Kind::axis, d->guid, d->name, 0, 0};
     return {};
 }
 
 bool WheelInput::uses(SDL_JoystickID id) const {
     if (!settings_.enabled) return false;
-    const auto it = std::ranges::find_if(devices_, [&](const auto& d) { return d->id == id; });
-    if (it == devices_.end()) return false;
-    const std::string& guid = (*it)->guid;
-    return steering_binding().device == guid || settings_.accelerator.axis.device == guid ||
-           (!settings_.combined_pedals && settings_.brake.axis.device == guid);
+    const WheelBinding steer = steering_binding();
+    const auto* steering = find(steer.device);
+    if (steering && steering->id == id && (read_axis(steering, steer) || settings_.angle_source == "moza")) return true;
+    const auto bound_to = [&](const WheelBinding& b) {
+        const auto* device = find(b.device);
+        return device && device->id == id && read_axis(device, b).has_value();
+    };
+    return bound_to(settings_.accelerator.axis) ||
+           (!settings_.combined_pedals && bound_to(settings_.brake.axis));
 }
 
 float WheelInput::read(const WheelBinding& b) const {
     const Device* d = b.empty() ? nullptr : find(b.device);
-    if (!d) return 0.0f;
+    if (!d || b.index < 0) return 0.0f;
     switch (b.kind) {
     case WheelBinding::Kind::button:
         return b.index < SDL_GetNumJoystickButtons(d->joystick) && SDL_GetJoystickButton(d->joystick, b.index) ? 1.0f : 0.0f;
@@ -142,21 +152,20 @@ float WheelInput::pedal(const PedalSettings& p, size_t which) {
         // Not bound: the steering wheel's axes 1 and 2, if it is a wheel (most bases with their own pedals).
         const WheelBinding s = steering_binding();
         const Device* d = s.empty() ? nullptr : find(s.device);
-        if (!d || !d->wheel || SDL_GetNumJoystickAxes(d->joystick) < 3) return 0.0f;
+        if (!d || !d->wheel) return 0.0f;
         axis = WheelBinding{WheelBinding::Kind::axis, d->guid, d->name, static_cast<int>(which) + 1, 0};
     }
-    if (!find(axis.device)) return 0.0f;
-    const float v = read(axis);
-    if (p.calibrated())
-        return pedal_travel(v, p.rest, p.full, static_cast<float>(p.deadzone_low) / 100.0f,
-                            static_cast<float>(p.deadzone_high) / 100.0f);
-    // Not calibrated: released where it was first seen, floored at the axis's other end.
-    if (!auto_rest_[which]) {
-        auto_rest_[which] = v;
-        auto_rest_device_ = axis.device;
+    const auto* device = find(axis.device);
+    const auto travel = read_axis(device, axis);
+    if (!travel) return 0.0f;
+    float rest = p.rest, full = p.full;
+    if (!p.calibrated()) {
+        auto& saved = auto_rest_[which];
+        if (saved.device != device->id || saved.axis != axis.index) saved = {device->id, axis.index, *travel};
+        rest = saved.reading;
+        full = rest >= 0.0f ? -1.0f : 1.0f;
     }
-    const float rest = *auto_rest_[which];
-    return pedal_travel(v, rest, rest >= 0.0f ? -1.0f : 1.0f, static_cast<float>(p.deadzone_low) / 100.0f,
+    return pedal_travel(*travel, rest, full, static_cast<float>(p.deadzone_low) / 100.0f,
                         static_cast<float>(p.deadzone_high) / 100.0f);
 }
 
@@ -206,28 +215,18 @@ WheelState WheelInput::poll(float seconds) {
             found.value = now_value > rest_value ? 1 : -1;  // an axis pressed like a button, that way round
             heard_ = found;
             listen_ = Listen::none;
-        } else if (listen_ == Listen::pedal && best > 0.3f) {
-            if (pedal_candidate_.empty() || pedal_candidate_.device != found.device || pedal_candidate_.index != found.index) {
-                pedal_candidate_ = found;
-                pedal_rest_ = rest_value;
-                pedal_far_ = now_value;
-            } else if (std::fabs(now_value - pedal_rest_) > std::fabs(pedal_far_ - pedal_rest_)) {
-                pedal_far_ = now_value;
-            }
+        } else if (listen_ == Listen::pedal && best > std::max(0.3f, std::fabs(pedal_far_ - pedal_rest_))) {
+            pedal_candidate_ = found;
+            pedal_rest_ = rest_value;
+            pedal_far_ = now_value;
         }
     }
 
     WheelState w;
     const WheelBinding steer = steering_binding();
-    if (!settings_.enabled || steer.empty() || !find(steer.device)) {
-        last_ = w;
-        return w;
-    }
-    w.connected = true;
-
-    // Steering: the wheel's angle (its axis, or MOZA's physical angle), then the range the game's lock takes.
+    const Device* steering = find(steer.device);
     std::optional<float> degrees;
-    if (settings_.angle_source == "moza") {
+    if (settings_.enabled && steering && settings_.angle_source == "moza") {
         if (!moza_.is_open() && !moza_tried_) {
             moza_tried_ = true;
             std::string path = settings_.moza_sdk;
@@ -238,20 +237,36 @@ WheelState WheelInput::poll(float seconds) {
             moza_.open(path);
         }
         if (const auto a = moza_.read()) degrees = static_cast<float>(*a);
-    } else {
-        degrees = angle_of_axis(read(steer), settings_.rotation, settings_.steering_centre);
     }
-    angle_ = degrees.value_or(0.0f) * (settings_.steering_invert ? -1.0f : 1.0f);
+    if (settings_.enabled && !degrees) {
+        if (const auto raw = read_axis(steering, steer))
+            degrees = angle_of_axis(*raw, settings_.rotation, settings_.steering_centre);
+    }
+    if (!degrees) {
+        if (force_device_) close_haptics();
+        sampled_steering_ = 0;
+        angle_ = last_position_ = velocity_ = 0.0f;
+        last_ = w;
+        return w;
+    }
+    w.connected = true;
+    angle_ = *degrees * (settings_.steering_invert ? -1.0f : 1.0f);
     w.steering = steering_of_angle(angle_, settings_.steering_range, settings_.steering_deadzone);
-    if (seconds > 0.0f) velocity_ = (w.steering - last_position_) / seconds / 2.0f;  // full lock to full lock = 2
+    velocity_ = sampled_steering_ == steering->id && std::isfinite(seconds) && seconds > 0.0f
+        ? std::clamp((w.steering - last_position_) / seconds / 2.0f, -1.0f, 1.0f)
+        : 0.0f;
+    sampled_steering_ = steering->id;
     last_position_ = w.steering;
 
     // Pedals.
     if (settings_.combined_pedals) {
         const PedalSettings& p = settings_.accelerator;
-        if (!p.axis.empty() && find(p.axis.device))
-            split_combined_pedals(read(p.axis), p.calibrated() ? p.rest : 0.0f, p.calibrated() ? p.full : -1.0f,
-                                  w.accelerator, w.brake);
+        if (const auto sample = read_axis(find(p.axis.device), p.axis))
+            split_combined_pedals(*sample, p.calibrated() ? p.rest : 0.0f, p.calibrated() ? p.full : -1.0f,
+                                  w.accelerator, w.brake,
+                                  static_cast<float>(p.deadzone_low) / 100.0f, static_cast<float>(p.deadzone_high) / 100.0f,
+                                  static_cast<float>(settings_.brake.deadzone_low) / 100.0f,
+                                  static_cast<float>(settings_.brake.deadzone_high) / 100.0f);
     } else {
         w.accelerator = pedal(settings_.accelerator, 0);
         w.brake = pedal(settings_.brake, 1);
@@ -264,16 +279,17 @@ WheelState WheelInput::poll(float seconds) {
         else w.extra |= static_cast<uint8_t>(1u << (i - 16));
     }
     if (settings_.default_buttons) {
-        const Device* d = find(steer.device);
+        const Device* d = steering;
         const int n = std::min(SDL_GetNumJoystickButtons(d->joystick), 12);
         for (int b = 0; b < n; ++b)
-            if (SDL_GetJoystickButton(d->joystick, b)) w.buttons |= kControlBits[kDefaultButtons[b]];
+            if (settings_.buttons[kDefaultButtons[b]].empty() && SDL_GetJoystickButton(d->joystick, b))
+                w.buttons |= kControlBits[kDefaultButtons[b]];
         if (SDL_GetNumJoystickHats(d->joystick) > 0) {
             const Uint8 h = SDL_GetJoystickHat(d->joystick, 0);
-            if (h & SDL_HAT_UP) w.buttons |= kPs2Up;
-            if (h & SDL_HAT_DOWN) w.buttons |= kPs2Down;
-            if (h & SDL_HAT_LEFT) w.buttons |= kPs2Left;
-            if (h & SDL_HAT_RIGHT) w.buttons |= kPs2Right;
+            if ((h & SDL_HAT_UP) && settings_.buttons[kCtlUp].empty()) w.buttons |= kPs2Up;
+            if ((h & SDL_HAT_DOWN) && settings_.buttons[kCtlDown].empty()) w.buttons |= kPs2Down;
+            if ((h & SDL_HAT_LEFT) && settings_.buttons[kCtlLeft].empty()) w.buttons |= kPs2Left;
+            if ((h & SDL_HAT_RIGHT) && settings_.buttons[kCtlRight].empty()) w.buttons |= kPs2Right;
         }
     }
     last_ = w;
@@ -287,6 +303,7 @@ void WheelInput::listen(Listen what) {
     listen_ = what;
     heard_.reset();
     pedal_candidate_ = {};
+    pedal_rest_ = pedal_far_ = 0.0f;
     for (auto& d : devices_) {
         d->rest.clear();
         d->rest_buttons.clear();
@@ -369,13 +386,16 @@ void WheelInput::pause(bool paused) {
 void WheelInput::set_force(const WheelForce& game) {
     const WheelBinding steer = steering_binding();
     Device* d = steer.empty() ? nullptr : find(steer.device);
+    if (!d || d->id != sampled_steering_ || !settings_.enabled || !settings_.force_feedback) {
+        if (force_device_) close_haptics();
+        return;
+    }
     if (d != force_device_) {
         close_haptics();
-        if (d && settings_.enabled && settings_.force_feedback) open_haptics(*d);
+        if (paused_) return;
+        open_haptics(*d);
     }
-    if (!force_device_) return;
-    ForceMix m = paused_ || !last_.connected ? ForceMix{} : mix_force(game, settings_.force());
-    if (paused_) m = {};
+    const ForceMix m = paused_ ? ForceMix{} : mix_force(game, settings_.force());
     SDL_Haptic* h = force_device_->haptic;
     if (!h) {  // rumble: the size of the push
         const float level = std::fabs(software_force(ForceMix{m.constant, 0, 0, 1, 0}, 0, 0));

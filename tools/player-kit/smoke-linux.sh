@@ -38,7 +38,7 @@ kit="$top/kit"
 # line wins.
 setting() {  # <file> <name>
     [ -f "$1" ] || fail "no ${1#"$top"/}"
-    tr -d '\r' < "$1" | sed -n "s/^$2[[:space:]]*=[[:space:]]*//p" | tail -n 1
+    smoke_flag_value "$2" "$1" || true
 }
 title=$(setting "$kit/game.txt" title)
 exe=$(setting "$kit/games/tokyobus1.txt" exe)

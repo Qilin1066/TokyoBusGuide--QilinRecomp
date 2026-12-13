@@ -298,16 +298,16 @@ std::vector<uint8_t> read_disc_file(const std::string& image, const std::string&
     const std::streamoff bytes = file.tellg();
     if (bytes < 0) qilin::rt::fatal("can't determine the size of the disc image %s", image.c_str());
     const uint64_t image_sectors = uint64_t(bytes) / iso9660::sector_size;
-    const auto sector = [&](uint32_t lba, uint32_t count) {
+    const auto check_extent = [&](uint32_t lba, uint32_t count) {
         if (uint64_t(lba) + count > image_sectors)
             qilin::rt::fatal("the disc image %s ends before the extent at sector %u", image.c_str(), lba);
-        std::vector<uint8_t> buf(size_t{count} * iso9660::sector_size);
-        if (count) {
-            file.seekg(static_cast<std::streamoff>(uint64_t{lba} * iso9660::sector_size));
-            if (!file.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size())))
-                qilin::rt::fatal("the disc image %s can't be read at sector %u", image.c_str(), lba);
-        }
-        return buf;
+    };
+    const auto read_at = [&](uint64_t lba, std::span<uint8_t> buf) {
+        if (buf.empty()) return;
+        file.seekg(static_cast<std::streamoff>(lba * iso9660::sector_size));
+        if (!file.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size())))
+            qilin::rt::fatal("the disc image %s can't be read at sector %llu", image.c_str(),
+                             static_cast<unsigned long long>(lba));
     };
     iso9660::Sector pvd;
     if (!iso9660::read_primary(file, image_sectors, pvd) || !(pvd[181] & 2u))
@@ -332,37 +332,39 @@ std::vector<uint8_t> read_disc_file(const std::string& image, const std::string&
         if (const size_t semi = part.find(';'); semi != std::string::npos) part.resize(semi);
         if (!part.empty() && part.back() == '.') part.pop_back();  // ISO names without extensions may end in a dot.
         for (char& ch : part) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-        const std::vector<uint8_t> dir = sector(dir_lba, iso9660::sector_count(dir_size));
-        const auto entries = std::span(dir).first(dir_size);
+        const uint32_t count = iso9660::sector_count(dir_size);
+        check_extent(dir_lba, count);
         bool hit = false;
-        for (size_t at = 0; at < entries.size();) {
-            const uint8_t len = entries[at];
-            if (len == 0) {
-                at = (at / iso9660::sector_size + 1) * iso9660::sector_size;
-                continue;
+        iso9660::Sector dir;
+        for (uint32_t index = 0; index < count && !hit; ++index) {
+            const uint64_t lba = uint64_t{dir_lba} + index;
+            read_at(lba, dir);
+            const auto entries = std::span(dir).first(std::min(iso9660::sector_size, dir_size - index * iso9660::sector_size));
+            for (size_t at = 0; at < entries.size() && entries[at] != 0; at += entries[at]) {
+                const auto extent = iso9660::record_extent(entries, at);
+                if (!extent)
+                    qilin::rt::fatal("%s contains an invalid ISO directory record at sector %llu", image.c_str(),
+                                     static_cast<unsigned long long>(lba));
+                const uint8_t nlen = entries[at + 32];
+                std::string name(reinterpret_cast<const char*>(&dir[at + 33]), nlen);
+                if (const size_t semi = name.find(';'); semi != std::string::npos) name.resize(semi);
+                if (!name.empty() && name.back() == '.') name.pop_back();
+                for (char& ch : name) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+                if (name == part) {
+                    const bool directory = (entries[at + 25] & 2u) != 0;
+                    if (directory != descend) return {};
+                    dir_lba = extent->sector;
+                    dir_size = extent->size;
+                    hit = true;
+                    break;
+                }
             }
-            const auto extent = iso9660::record_extent(entries, at);
-            if (!extent)
-                qilin::rt::fatal("%s contains an invalid ISO directory record at sector %u", image.c_str(), dir_lba);
-            const uint8_t nlen = entries[at + 32];
-            std::string name(reinterpret_cast<const char*>(&dir[at + 33]), nlen);
-            if (const size_t semi = name.find(';'); semi != std::string::npos) name.resize(semi);
-            if (!name.empty() && name.back() == '.') name.pop_back();
-            for (char& ch : name) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-            if (name == part) {
-                const bool directory = (entries[at + 25] & 2u) != 0;
-                if (directory != descend) return {};
-                dir_lba = extent->sector;
-                dir_size = extent->size;
-                hit = true;
-                break;
-            }
-            at += len;
         }
         if (!hit) return {};
     }
-    auto out = sector(dir_lba, iso9660::sector_count(dir_size));
-    out.resize(dir_size);
+    check_extent(dir_lba, iso9660::sector_count(dir_size));
+    std::vector<uint8_t> out(dir_size);
+    read_at(dir_lba, out);
     found = true;
     return out;
 }

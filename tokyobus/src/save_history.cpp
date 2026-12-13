@@ -1,11 +1,15 @@
 // The saves' history and the restart (save_history.hpp).
 #include "save_history.hpp"
 
+#include <utility>
+#include <cstdint>
+#include <charconv>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <mutex>
 #include <string_view>
 #include <system_error>
 #include <thread>
@@ -21,6 +25,7 @@
 #include <unistd.h>
 #endif
 
+#include "qilin/host/file_store.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 
@@ -32,6 +37,7 @@ namespace {
 constexpr const char* kHistory = "save-backups";
 constexpr const char* kCard = "card0";
 constexpr const char* kRequest = "restore-save.txt";
+std::mutex history_mutex;
 constexpr uintmax_t kCardBytes = uintmax_t{8} << 20;  // a copy larger than the card is no copy of it
 
 bool fail(std::string& error, const std::string& text, const std::error_code& ec = {}) {
@@ -141,28 +147,6 @@ bool backup_ok(const fs::path& data, const fs::path& backup, std::string& error)
     return true;
 }
 
-bool write_text_safely(const fs::path& file, const std::string& text, std::string& error) {
-    fs::path temporary = file;
-    temporary += ".tmp";
-    std::FILE* out = qilin::open_file(temporary, "wb");
-    if (!out) return fail(error, "cannot write " + qilin::utf8_path(temporary));
-    bool ok = std::fwrite(text.data(), 1, text.size(), out) == text.size() && std::fflush(out) == 0;
-#if defined(_WIN32)
-    ok = ok && _commit(_fileno(out)) == 0;
-#else
-    ok = ok && fsync(fileno(out)) == 0;
-#endif
-    ok = std::fclose(out) == 0 && ok;
-    std::error_code ec;
-    if (ok) rename_retrying(temporary, file, ec);
-    if (!ok || ec) {
-        const auto reason = ec;
-        fs::remove(temporary, ec);
-        return fail(error, "cannot write " + qilin::utf8_path(file), reason);
-    }
-    return true;
-}
-
 // A crash in the middle of a restore's swap (the card moved aside, the copy not yet in its place) undone; one after
 // it (both there) finished.
 void settle_swap(const fs::path& card) {
@@ -191,7 +175,9 @@ bool snapshot_card(const fs::path& data, fs::path& snapshot, std::string& error)
     if (ec == std::errc::no_such_file_or_directory || (!ec && status.type() == fs::file_type::not_found)) return error.clear(), true;
     if (ec) return fail(error, "cannot inspect the memory card", ec);
     if (!fs::is_directory(status)) return fail(error, qilin::utf8_path(card) + " isn't a folder");
-    if (fs::is_empty(card, ec)) return error.clear(), true;  // (nothing saved yet: nothing to lose)
+    const bool empty = fs::is_empty(card, ec);
+    if (ec) return fail(error, "cannot read the memory card directory", ec);
+    if (empty) return error.clear(), true;
     const fs::path history = data / kHistory, dir = history / kCard;
     for (const fs::path& p : {history, dir}) {
         const auto entry = fs::symlink_status(p, ec);
@@ -202,11 +188,13 @@ bool snapshot_card(const fs::path& data, fs::path& snapshot, std::string& error)
     if (ec) return fail(error, "cannot make the saves' history", ec);
     // Copies cut short by a crash (their temporary names) go.
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
-        if (it->path().extension() == ".tmp") {
+        if (it->path().extension() == ".tmp" && copy_name(qilin::utf8_path(it->path().stem()))) {
             std::error_code ignored;
             fs::remove_all(it->path(), ignored);
         }
-    const auto ticks = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    if (ec) return fail(error, "cannot list the saves' history", ec);
+    const auto ticks = std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
     fs::path destination;
     for (unsigned sequence = 0;; ++sequence) {
         char name[40];
@@ -253,11 +241,13 @@ bool retain_backups(const fs::path& data, const fs::path& dir, std::string& erro
 }  // namespace
 
 bool backup_card(const fs::path& data, std::string& error) {
+    const std::lock_guard lock(history_mutex);
     fs::path snapshot;
     return snapshot_card(data, snapshot, error) && (snapshot.empty() || retain_backups(data, snapshot.parent_path(), error));
 }
 
 std::vector<SaveBackup> save_backups(const fs::path& data) {
+    const std::lock_guard lock(history_mutex);
     std::vector<SaveBackup> out;
     std::error_code ec;
     const fs::path dir = data / kHistory / kCard;
@@ -266,15 +256,22 @@ std::vector<SaveBackup> save_backups(const fs::path& data) {
         std::string why;
         if (!backup_ok(data, it->path(), why)) continue;
         const std::string stamp = qilin::utf8_path(it->path().filename()).substr(0, 20);
-        const auto seconds = static_cast<std::time_t>(std::strtoll(stamp.c_str(), nullptr, 10) / 1000000);
-        std::tm calendar{};
+        int64_t ticks = 0;
+        const char* stamp_end = stamp.data() + stamp.size();
+        const auto parsed = std::from_chars(stamp.data(), stamp_end, ticks);
+        const char* when = "Unknown date";
+        char formatted[40]{};
+        if (parsed.ec == std::errc{} && parsed.ptr == stamp_end && ticks >= 0 && std::in_range<std::time_t>(ticks / 1000000)) {
+            const auto seconds = static_cast<std::time_t>(ticks / 1000000);
+            std::tm calendar{};
 #if defined(_WIN32)
-        localtime_s(&calendar, &seconds);
+            const bool converted = localtime_s(&calendar, &seconds) == 0;
 #else
-        localtime_r(&seconds, &calendar);
+            const bool converted = localtime_r(&seconds, &calendar) != nullptr;
 #endif
-        char when[40]{};
-        std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &calendar);
+            if (converted && std::strftime(formatted, sizeof formatted, "%Y-%m-%d %H:%M:%S", &calendar) != 0)
+                when = formatted;
+        }
         out.push_back({it->path(), std::string("Memory card / ") + when});
     }
     std::sort(out.begin(), out.end(), [](const SaveBackup& a, const SaveBackup& b) { return a.dir.filename() > b.dir.filename(); });
@@ -282,25 +279,25 @@ std::vector<SaveBackup> save_backups(const fs::path& data) {
 }
 
 bool request_save_restore(const fs::path& data, const fs::path& backup, std::string& error) {
+    const std::lock_guard lock(history_mutex);
     if (!backup_ok(data, backup, error)) return false;
-    return write_text_safely(data / kRequest, std::string(kCard) + "/" + qilin::utf8_path(backup.filename()) + "\n", error);
+    const fs::path request = data / kRequest;
+    const std::string selection = std::string(kCard) + "/" + qilin::utf8_path(backup.filename()) + "\n";
+    if (!qilin::host::atomic_write(request, selection)) return fail(error, "cannot write " + qilin::utf8_path(request));
+    error.clear();
+    return true;
 }
 
 bool apply_save_restore(const fs::path& data, std::string& error) {
+    const std::lock_guard lock(history_mutex);
     const fs::path card = card_folder_of(data);
     settle_swap(card);
     const fs::path request = data / kRequest;
     std::error_code ec;
-    if (!fs::exists(request, ec)) return error.clear(), true;
-    const uintmax_t size = fs::file_size(request, ec);
-    if (ec || size > 1024) return fail(error, "cannot read the restore request (at most 1024 bytes)", ec);
-    std::string relative(static_cast<size_t>(size), '\0');
-    {
-        std::FILE* in = qilin::open_file(request, "rb");
-        const bool ok = in && std::fread(relative.data(), 1, relative.size(), in) == relative.size();
-        if (in) std::fclose(in);
-        if (!ok) return fail(error, "cannot read the restore request");
-    }
+    std::string relative;
+    bool missing = false;
+    if (!qilin::host::read_file(request, relative, &missing, 1024))
+        return missing ? (error.clear(), true) : fail(error, "cannot read the restore request (at most 1024 bytes)");
     if (relative.starts_with("\xEF\xBB\xBF")) relative.erase(0, 3);
     if (relative.ends_with('\n')) relative.pop_back();
     if (relative.ends_with('\r')) relative.pop_back();
@@ -380,8 +377,18 @@ void restart_program() {
     STARTUPINFOW si{};
     si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
+    std::wstring executable(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD size = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+        if (!size) qilin::rt::fatal("restart: cannot find the running program (error %lu)", GetLastError());
+        if (size < executable.size()) {
+            executable.resize(size);
+            break;
+        }
+        executable.resize(executable.size() * 2);
+    }
     std::wstring line = GetCommandLineW();
-    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+    if (!CreateProcessW(executable.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
         qilin::rt::fatal("restart: cannot start the program again (error %lu)", GetLastError());
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);

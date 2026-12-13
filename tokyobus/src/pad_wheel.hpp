@@ -73,7 +73,9 @@ float angle_of_axis(float axis, float rotation, float centre);
 float pedal_travel(float axis, float rest, float full, float deadzone_low, float deadzone_high);
 // One axis for both pedals (combined, as some wheels report them): -1..1 with `rest` the middle; the accelerator one
 // way (towards `accelerator_end`), the brake the other.
-void split_combined_pedals(float axis, float rest, float accelerator_end, float& accelerator, float& brake);
+void split_combined_pedals(float axis, float rest, float accelerator_end, float& accelerator, float& brake,
+                           float accelerator_low = 0.03f, float accelerator_high = 0.0f,
+                           float brake_low = 0.03f, float brake_high = 0.0f);
 
 // ---- The arithmetic of the force ----
 

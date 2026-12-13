@@ -17,6 +17,13 @@
 #include "memcard.hpp"
 #include "pad.hpp"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 using namespace tokyobus::iop;
 namespace fs = std::filesystem;
 
@@ -229,6 +236,14 @@ void test_disc(const fs::path& iso) {
         CHECK(d.list(short_dir).empty());
         CHECK(d.list(*root).size() == 3);
     }
+    // The root's zero padding skips to the next sector while a partial final record is invalid.
+    if (root) {
+        auto two_sectors = *root;
+        two_sectors.size = 2 * kSectorSize;
+        CHECK(d.list(two_sectors).size() == 4);
+        two_sectors.size = kSectorSize + 69;
+        CHECK(d.list(two_sectors).empty());
+    }
     const auto f = d.find("cdrom0:\\data.bin;1");
     CHECK(f && f->lsn == 22 && f->size == 5000 && !f->directory);
     const auto f2 = d.find("cdrom0:\\DATA.BIN;2");
@@ -355,6 +370,12 @@ void test_protocol(const fs::path& iso, const fs::path& work) {
     r = ee.call(fio, 0, o, 4);
     const uint32_t fd = rd32(r.data());
     CHECK(static_cast<int32_t>(fd) >= 0);
+    constexpr uint32_t kReadArea = 0x00160000;
+    ee.w32(kReadArea, 0xAABBCCDD);
+    r = ee.call(fio, 2, words({fd, kReadArea, 12, 0x80000000 | kReadArea}, 0x10), 4);
+    CHECK(static_cast<int32_t>(rd32(r.data())) == -14 && ee.r32(kReadArea) == 0xAABBCCDD);
+    r = ee.call(fio, 4, words({fd, 0, 1}, 0xC), 4);
+    CHECK(rd32(r.data()) == 0);
     r = ee.call(fio, 4, words({fd, 4000, 0}, 0xC), 4);
     CHECK(rd32(r.data()) == 4000);
     r = ee.call(fio, 2, words({fd, 0x00160000, 2000, 0x00170000}, 0x10), 4, &late);
@@ -651,6 +672,66 @@ void test_memcard(const fs::path& work) {
     invalid.iop->rpc_call(0x80000400, 0x10, words({0, 0, 0}, 0x30), format_result);
     CHECK(static_cast<int32_t>(rd32(format_result.data())) == kMcDenied);
     CHECK(fs::is_regular_file(invalid_root) && fs::file_size(invalid_root) == 1);
+
+    const fs::path quota = root / "QUOTA";
+    CHECK(fs::create_directory(quota));
+    std::ofstream(quota / "FILL", std::ios::binary).close();
+    auto& cards = ee.iop->memory_cards();
+    fs::resize_file(quota / "FILL", uint64_t(cards.free_clusters(0)) * 1024);
+    CHECK(cards.free_clusters(0) == 0 && call(0x12, name(0, 0, "/QUOTA")) == 1);
+    CHECK(call(2, name(0, 0x203, "/QUOTA/EMPTY")) == 0);
+    CHECK(call(3, words({0}, 0x30)) == kMcOk);
+    CHECK(call(2, name(0, 0x203, "/QUOTA/NO-ENTRY")) == kMcFull);
+    CHECK(!fs::exists(quota / "NO-ENTRY"));
+    CHECK(call(0xF, name(0, 0, "/QUOTA/EMPTY")) == kMcOk);
+    fs::resize_file(quota / "FILL", fs::file_size(quota / "FILL") - 1024);
+    CHECK(cards.free_clusters(0) == 1);
+    CHECK(call(2, name(0, 0x40, "/QUOTA/TREE")) == kMcOk && cards.free_clusters(0) == 0);
+    fs::resize_file(quota / "FILL", fs::file_size(quota / "FILL") - 1024);
+    CHECK(cards.free_clusters(0) == 1 && call(0x12, name(0, 0, "/QUOTA")) == 0);
+    CHECK(call(2, name(0, 0x40, "/QUOTA/NO-DIR")) == kMcFull && !fs::exists(quota / "NO-DIR"));
+
+    CHECK(call(0x10, words({0, 0, 0}, 0x30)) == kMcOk);
+    std::ofstream(root / "KEEP", std::ios::binary) << "saved";
+#if defined(_WIN32)
+    const HANDLE lock = CreateFileW(root.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    CHECK(lock != INVALID_HANDLE_VALUE);
+    if (lock != INVALID_HANDLE_VALUE) {
+        CHECK(call(0x10, words({0, 0, 0}, 0x30)) == kMcDenied);
+        CHECK(fs::is_regular_file(root / "KEEP"));
+        CloseHandle(lock);
+    }
+
+    std::ofstream(root / "A_FIRST", std::ios::binary) << "first save";
+    std::ofstream(root / "Z_LAST", std::ios::binary) << "last save";
+    const HANDLE nested_lock = CreateFileW((root / "Z_LAST").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(nested_lock != INVALID_HANDLE_VALUE);
+    if (nested_lock != INVALID_HANDLE_VALUE) {
+        const auto formatted = call(0x10, words({0, 0, 0}, 0x30));
+        if (formatted == kMcDenied) {
+            CHECK(fs::is_regular_file(root / "A_FIRST") && fs::is_regular_file(root / "Z_LAST"));
+        } else {
+            CHECK(formatted == kMcOk && fs::is_empty(root));
+        }
+        CloseHandle(nested_lock);
+    }
+#endif
+    if (!fs::is_regular_file(root / "KEEP")) std::ofstream(root / "KEEP", std::ios::binary) << "saved";
+    CHECK(call(2, name(0, 3, "/KEEP")) == 0);
+    ee.w32(0, 0xFEEDCAFE);
+    ee.w32(4, 0x11112222);
+    CHECK(call(5, words({0, 0, 0, 1, 0, 0, 0x00220000, 0}, 0x30)) == 1);
+    CHECK(ee.ram[0x00220000] == 's' && ee.r32(0) == 0xFEEDCAFE && ee.r32(4) == 0x11112222);
+    CHECK(call(6, words({0, 0, 0, 1, 0, 0, 0}, 0x30)) == kMcDenied);
+    auto invalid_head = words({0, 0, 0, 0, 0, 17}, 0x34);
+    CHECK(call(6, invalid_head) == kMcDenied);
+    CHECK(call(4, words({0, 0, 0, 0, 0, 1}, 0x30)) == 1 && fs::file_size(root / "KEEP") == 5);
+    CHECK(call(3, words({0}, 0x30)) == kMcOk);
+    CHECK(call(0xD, name(0, 0, "/*", 0, 1)) == kMcDenied);
+    CHECK(call(0xD, name(0, 1, "/*", 0x00240000, 1)) == 1);
+    CHECK(ee.r32(0) == 0xFEEDCAFE);
 }
 
 void test_lgdev() {
@@ -788,14 +869,25 @@ void test_fileio_3000(const fs::path& iso) {
     CHECK(rom >= 0);
     rejected(1, words({0x33, kResult, 8, static_cast<uint32_t>(rom)}, 0x14));
     rejected(1, words({0x33, 0x01FFFFFE, 4, static_cast<uint32_t>(rom)}, 0x14));
+    rejected(4, words({0x33, 0xA0000000 | (kArea + 0x10), 4, static_cast<uint32_t>(rom), 3, 0}, 0x1C));
+    CHECK(request(4, words({0, 0, 0, static_cast<uint32_t>(rom), 0, 1}, 0x1C)) == 0);
+    CHECK(request(4, words({0, 0, 0, static_cast<uint32_t>(rom), 0, 0}, 0x1C)) == 0);
     rejected(0xFF, words({0}, 0x10), 8);  // rejected re-init leaves the previous completion buffer working
     CHECK(request(2, words({0, 0, 0, static_cast<uint32_t>(rom)}, 0x10)) == -22);
     CHECK(request(2, words({0, 0, 0, static_cast<uint32_t>(rom), 0x01FFFFFC, 8}, 0x20)) == -14);
     wr32(o.data() + 0xC, 0x8001);
     CHECK(request(0, o) == -22);
     wr32(o.data() + 0xC, 1);
+    CHECK(request(2, words({0, 0, 0, static_cast<uint32_t>(rom), 0x80000000 | (kArea - 4), 8}, 0x20)) == -14);
+    CHECK(request(2, words({0, 0, 0, static_cast<uint32_t>(rom), kResult, 4}, 0x20)) == -14);
+    CHECK(request(4, words({0, 0, 0, static_cast<uint32_t>(rom), 0, 1}, 0x1C)) == 0);
+    CHECK(request(4, words({0, 0, 0, static_cast<uint32_t>(rom), 0, 0}, 0x1C)) == 0);
     const int32_t n = request(2, words({0, 0, 0, static_cast<uint32_t>(rom), 0x00180000, 64}, 0x20));
     CHECK(n == 16 && std::memcmp(ee.ram.data() + 0x00180000, "0170JC20030206\n", 15) == 0);
+    CHECK(request(2, words({0, 0, 0, static_cast<uint32_t>(rom), kArea, 64}, 0x20)) == 0);  // EOF writes no payload
+    CHECK(request(4, words({0, 0, 0, static_cast<uint32_t>(rom), 12, 0}, 0x1C)) == 12);
+    CHECK(request(2, words({0, 0, 0, static_cast<uint32_t>(rom), kArea - 4, 64}, 0x20)) == 4);
+    CHECK(std::memcmp(ee.ram.data() + kArea - 4, "06\n", 4) == 0);
     CHECK(request(1, words({0, 0, 0, static_cast<uint32_t>(rom)}, 0x14)) == 0);
     put_str(o, 0x14, "cdrom0:\\DATA.BIN;1");
     const int32_t fd = request(0, o);
@@ -829,6 +921,10 @@ void test_cdvd_extras(const fs::path& iso) {
     // ReadChain: two links, one into IOP memory (bit 0), then the end.
     const auto ncmd = ee.bind(0x80000595);
     const auto scmd = ee.bind(0x80000593);
+    CHECK(ee.call(scmd, 1, {}, 0).empty());
+    CHECK(rd32(ee.call(scmd, 1, {}, 4).data()) == 0);
+    const auto clock = ee.call(scmd, 1, {}, 12);
+    CHECK(rd32(clock.data()) == 1 && clock[4] == 0 && clock[9] != 0 && clock[10] != 0);
     const auto status = [&] { return rd32(ee.call(scmd, 0xC, {}, 4).data()); };
     const auto error = [&] { return rd32(ee.call(scmd, 4, {}, 4).data()); };
     CHECK(status() == 0x0A);
@@ -849,6 +945,14 @@ void test_cdvd_extras(const fs::path& iso) {
     ee.call(ncmd, 1, words({22, 1, 0x001A0000, 0, 0, 0x01FFFFFE}, 0x18), 0);
     CHECK(error() == 0x22 && ee.ram[0x001A0000 + 100] == 0);
 
+    ee.call(ncmd, 1, words({22, 1, 0x001A0000, 0, 0, 0x801A0064}, 0x18), 0);
+    CHECK(error() == 0x22 && ee.r32(0x001A0064) == 0);
+    ee.call(ncmd, 0xF, [&] {
+        auto overlap = words({22, 1, 0x001A0000, UINT32_MAX}, 0x314);
+        wr32(overlap.data() + 0x310, 0x801A0064);
+        return overlap;
+    }(), 0);
+    CHECK(error() == 0x22);
     const auto search = ee.bind(0x80000597);
     CHECK(rd32(ee.call(search, 0, {}, 4).data()) == 0);
     std::vector<uint8_t> search_args(0x12C);
@@ -878,6 +982,20 @@ void test_cdvd_extras(const fs::path& iso) {
     CHECK(iop_destination[4] == static_cast<uint8_t>((kSectorSize + 4) * 7));
     CHECK(ee.r32(progress) == 2 * kSectorSize);
 
+    // An IOP write from the second read cannot overtake the first read's answer.
+    iop_destination[4] = 0xAA;
+    const uint64_t first_due = ee.clock + ee.iop->cdvd().read_cycles(2 * kSectorSize);
+    const uint64_t second_due = ee.clock + ee.iop->cdvd().read_cycles(kSectorSize);
+    ee.send_call(ncmd, 0xF, words({22, 2, 0x00030001, UINT32_MAX}, 16), 0);
+    ee.send_call(ncmd, 0xF, words({23, 1, 0x00030001, UINT32_MAX}, 16), 0);
+    ee.clock = second_due;
+    CHECK(!ee.pump() && iop_destination[4] == 0xAA);
+    ee.clock = first_due;
+    CHECK(ee.pump() && iop_destination[4] == static_cast<uint8_t>(4 * 7));
+    CHECK(ee.pump() && iop_destination[4] == static_cast<uint8_t>((kSectorSize + 4) * 7));
+    ee.iop->rpc_call(0x80000595, 0xF, words({22, 1, 0x00030001, UINT32_MAX}, 16), {});
+    CHECK(iop_destination[4] == static_cast<uint8_t>(4 * 7));
+
     FakeEe empty(Config{});
     empty.boot();
     const auto read = [&](uint32_t server, uint32_t fn, const std::vector<uint8_t>& send = {}) {
@@ -887,6 +1005,98 @@ void test_cdvd_extras(const fs::path& iso) {
     CHECK(read(0x8000059A, 0) == 6 && read(0x8000059C, 0) == 6 && read(0x80000595, 0xE) == 6);
     empty.call(empty.bind(0x80000595), 1, words({0, 1, 0x001A0000, 0, 0, 0}, 0x18), 0);
     CHECK(read(0x80000593, 4) == 0x12 && empty.ram[0x001A0000] == 0);
+}
+
+void test_loadfile_arguments() {
+    FakeEe ee(Config{});
+    ee.boot();
+    const auto loader = ee.bind(0x80000006);
+    std::string received;
+    const auto start = [&](Iop&, std::string_view args) { received.assign(args); };
+    ee.iop->register_module("PATHPROBE", "pathprobe", start);
+    ee.iop->register_module("BUFFERPROBE", "bufferprobe", start);
+    constexpr uint32_t kElf = 0x00060000, kArgs = 0x104;
+    constexpr uint32_t kInvalidArg = static_cast<uint32_t>(-0xD606);
+    uint8_t* elf = ee.iop->iop_ptr(kElf, 0xC0);
+    wr32(elf, 0x464C457F);
+    wr32(elf + 0x20, 0x34);
+    wr16(elf + 0x2E, 0x28);
+    wr16(elf + 0x30, 1);
+    wr32(elf + 0x38, 0x70000080);
+    wr32(elf + 0x44, 0x60);
+    wr32(elf + 0x48, 0x40);
+    std::memcpy(elf + 0x7A, "bufferprobe", sizeof "bufferprobe");
+
+    std::vector<uint8_t> by_path(kArgs);
+    wr32(by_path.data(), 4);
+    put_str(by_path, 8, "cdrom0:PATHPROBE.IRX");
+    auto by_buffer = words({kElf, 4}, kArgs);
+    const uint8_t stale[] = {'o', 'l', 'd', 0};
+    ee.iop->iop_write_async(loader.buff + kArgs, stale);
+    CHECK(rd32(ee.call(loader, 0, by_path, 8).data()) == kInvalidArg);
+    CHECK(!ee.iop->module_loaded("PATHPROBE") && received.empty());
+    received.clear();
+    CHECK(rd32(ee.call(loader, 6, by_buffer, 8).data()) == kInvalidArg);
+    CHECK(!ee.iop->module_loaded("BUFFERPROBE") && received.empty());
+    if (ee.iop->module_loaded("PATHPROBE") || ee.iop->module_loaded("BUFFERPROBE")) return;
+
+    std::vector<uint8_t> no_path(kArgs, 'X');
+    wr32(no_path.data(), 0);
+    CHECK(rd32(ee.call(loader, 0, no_path, 8).data()) == kInvalidArg);
+    wr32(by_buffer.data() + 4, 253);
+    by_buffer.resize(0x200);
+    CHECK(rd32(ee.call(loader, 6, by_buffer, 8).data()) == kInvalidArg);
+    for (auto* request : {&by_path, &by_buffer}) {
+        request->resize(kArgs + 4);
+        std::memcpy(request->data() + kArgs, "new", 4);
+    }
+    wr32(by_buffer.data() + 4, 4);
+    CHECK(ee.call(loader, 6, by_buffer, 0).empty() && !ee.iop->module_loaded("BUFFERPROBE"));
+    CHECK(static_cast<int32_t>(rd32(ee.call(loader, 0, by_path, 8).data())) > 0 && ee.iop->module_loaded("PATHPROBE"));
+    CHECK(received == std::string_view("new", 4));
+    received.clear();
+    CHECK(static_cast<int32_t>(rd32(ee.call(loader, 6, by_buffer, 8).data())) > 0 && ee.iop->module_loaded("BUFFERPROBE"));
+    CHECK(received == std::string_view("new", 4));
+}
+
+void test_unavailable_media(const fs::path& iso) {
+    Config cfg;
+    cfg.disc = iso.parent_path() / "late-disc.iso";
+    FakeEe ee(cfg);
+    ee.boot();
+    const auto fio = ee.bind(0x80000001);
+    const auto ncmd = ee.bind(0x80000595);
+    const auto scmd = ee.bind(0x80000593);
+    const auto ready = ee.bind(0x8000059A);
+    const auto ready2 = ee.bind(0x8000059C);
+    const auto search = ee.bind(0x80000597);
+    auto open = words({1, 0}, 0x408);
+    put_str(open, 8, "cdrom0:DATA.BIN;1");
+    auto query = words({}, 0x124);
+    put_str(query, 0x20, "DATA.BIN;1");
+    constexpr uint32_t target = 0x00160000;
+    wr32(query.data() + 0x120, target);
+    const auto word = [&](const auto& client, uint32_t fn, const std::vector<uint8_t>& send = {}) {
+        return rd32(ee.call(client, fn, send, 4).data());
+    };
+    CHECK(word(ready, 0) == 6 && word(ready2, 0) == 6 && word(ncmd, 0xE) == 6);
+
+    fs::copy_file(iso.parent_path() / "invalid-disc.iso", cfg.disc);
+    CHECK(word(ready, 0) == 6 && word(scmd, 3) == 0 && word(scmd, 0xC) == 0);
+    CHECK(word(fio, 0, open) == static_cast<uint32_t>(-5));
+    CHECK(word(search, 0, query) == 0 && ee.r32(target) == 0);
+    ee.call(ncmd, 1, words({22, 1, target, 0, 0, 0}, 0x18), 0);
+    CHECK(word(scmd, 4) == 0x12 && ee.r32(target) == 0);
+    ee.call(ncmd, 5, words({22}, 4), 0);
+    CHECK(word(scmd, 4) == 0x12);
+    ee.call(ncmd, 0xF, words({22, 1, target, UINT32_MAX}, 16), 0);
+    CHECK(word(scmd, 4) == 0x12 && ee.r32(target) == 0);
+
+    fs::copy_file(iso, cfg.disc, fs::copy_options::overwrite_existing);
+    ee.call(ncmd, 7, {}, 0);
+    CHECK(word(scmd, 0xC) == 0 && word(ready, 0) == 2 && word(ready2, 0) == 2);
+    CHECK(word(scmd, 3) == 0x12 && word(ncmd, 0xE) == 2 && word(fio, 0, open) == 3);
+    CHECK(word(search, 0, query) == 1 && ee.r32(target) == 22);
 }
 
 void test_media_failure(const fs::path& iso) {
@@ -1008,6 +1218,8 @@ int main(int argc, char** argv) {
     test_lgdev();
     test_fileio_3000(iso);
     test_cdvd_extras(iso);
+    test_unavailable_media(iso);
+    test_loadfile_arguments();
     test_media_failure(iso);
     test_sound_hooks();
     test_wheel_pad();

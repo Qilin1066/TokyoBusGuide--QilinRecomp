@@ -49,7 +49,7 @@ set_tests_properties(tokyobus_texture_cache_test PROPERTIES TIMEOUT 15)
 # the run's scripting by picture (TOKYOBUS_PRESS's events, TOKYOBUS_SHOT_AT).
 add_executable(tokyobus_save_history_test ${qilin_src}/tokyobus/tests/save_history_test.cpp ${qilin_src}/tokyobus/src/save_history.cpp)
 target_include_directories(tokyobus_save_history_test PRIVATE ${qilin_src}/tokyobus/src)
-target_link_libraries(tokyobus_save_history_test PRIVATE qilin_report qilin_paths qilin_warnings)
+target_link_libraries(tokyobus_save_history_test PRIVATE qilin_report qilin_paths qilin_file_store qilin_warnings)
 add_test(NAME tokyobus_save_history_test COMMAND tokyobus_save_history_test "${CMAKE_CURRENT_BINARY_DIR}/save-history-tbg-$<CONFIG>")
 set_tests_properties(tokyobus_save_history_test PROPERTIES TIMEOUT 30)
 add_executable(tokyobus_frame_tools_test ${qilin_src}/tokyobus/tests/frame_tools_test.cpp ${qilin_src}/tokyobus/src/frame_tools.cpp)

@@ -161,7 +161,7 @@ double clock_seconds(std::chrono::steady_clock::time_point start) {
     }
     last_call = wall;
     const double t = static_cast<double>(flips) / 60.0 + idle;
-    g_clock_ticks.store(static_cast<uint64_t>(t * 60.0), std::memory_order_relaxed);
+    g_clock_ticks.store(frame_tools::picture_ticks(flips, idle), std::memory_order_relaxed);
     return g_frame_clock ? t : wall;
 }
 
@@ -171,37 +171,24 @@ double clock_seconds(std::chrono::steady_clock::time_point start) {
 const auto g_shots = qilin::env_path("TOKYOBUS_SHOTS");
 const uint64_t g_shot_every = [] {
     const char* e = std::getenv("TOKYOBUS_SHOT_EVERY");
-    const long long v = e ? std::atoll(e) : 120;
-    return static_cast<uint64_t>(v > 0 ? v : 120);
+    uint64_t v = 0;
+    return e && frame_tools::number(e, v) && v > 0 ? v : uint64_t{120};
 }();
-uint64_t g_last_shot = 0;
 // TOKYOBUS_SHOT_AT=<picture>[,...] (with TOKYOBUS_SHOTS): instead, the game's picture shown when the picture clock
 // reaches each of these, to <prefix>_<picture>.bmp (the game's own frame: the software renderer's headless, the GPU
-// renderer's with a window; never the window or the desktop). g_shot_next: how many are taken.
-std::vector<uint64_t> g_shot_at;
-std::atomic<size_t> g_shot_next{0};
+// renderer's with a window; never the window or the desktop).
+frame_tools::ShotSchedule g_shot_schedule;
 // TOKYOBUS_PICTURES=<n>: the run ends (exit 0) once the picture clock reaches n and the shots asked for are taken, with
 // "TOKYOBUS_PICTURES: reached <n>" in the log (tools/check/run_smoke.ps1 looks for it).
 uint64_t g_end_picture = 0;
 // Whether a shot is due at the n'th picture presented; `key` names it.
-bool shot_due(uint64_t presented, uint64_t& key) {
-    if (g_shots.empty()) return false;
-    if (!g_shot_at.empty()) {
-        const size_t next = g_shot_next.load(std::memory_order_relaxed);
-        if (next >= g_shot_at.size() || g_clock_ticks.load(std::memory_order_relaxed) < g_shot_at[next]) return false;
-        key = g_shot_at[next];
-        g_shot_next.store(next + 1, std::memory_order_relaxed);
-        return true;
-    }
-    key = g_frame_clock ? g_clock_ticks.load(std::memory_order_relaxed) : presented;
-    const uint64_t slot = key / g_shot_every;
-    if (slot == 0 || slot == g_last_shot) return false;
-    g_last_shot = slot;
-    key = slot * g_shot_every;
-    return true;
+std::optional<uint64_t> shot_due(uint64_t presented) {
+    if (g_shots.empty()) return std::nullopt;
+    const uint64_t tick = g_clock_ticks.load(std::memory_order_relaxed);
+    return g_shot_schedule.due(tick, g_frame_clock ? tick : presented, g_shot_every);
 }
-void save_shot(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t n) {
-    if (!rgba || !width || !height) return;
+bool save_shot(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t n) {
+    if (!rgba || !width || !height) return false;
     const uint64_t pixels = uint64_t(width) * height;
     if (pixels > SIZE_MAX / 4) qilin::rt::fatal("TOKYOBUS_SHOTS: picture is too large");
     const std::string bmp = frame_tools::encode_bmp({rgba, static_cast<size_t>(pixels) * 4}, width, height);
@@ -212,6 +199,7 @@ void save_shot(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t n)
     path += suffix;
     if (!qilin::host::atomic_write(path, bmp))
         qilin::rt::fatal("TOKYOBUS_SHOTS: can't write %s", qilin::utf8_path(path).c_str());
+    return true;
 }
 
 // TOKYOBUS_PRESS (frame_tools.hpp; headless: a pad in port 1; with a window too, added to the player's input): events
@@ -240,7 +228,10 @@ bool end_reached(double wall) {
     if (!g_end_picture || g_clock_ticks.load(std::memory_order_relaxed) < g_end_picture) return false;
     if (reached_at < 0) reached_at = wall;
     // (The shots asked for first: a picture or two after the clock reaches them; five seconds at most.)
-    if (g_shot_next.load(std::memory_order_relaxed) < g_shot_at.size() && wall - reached_at < 5.0) return false;
+    if (g_shot_schedule.pending()) {
+        if (wall - reached_at < 5.0) return false;
+        qilin::rt::fatal("TOKYOBUS_SHOT_AT: requested pictures were not captured before the run timed out");
+    }
     static bool said = false;
     if (said) return false;
     said = true;
@@ -496,7 +487,8 @@ int run(int argc, char** argv) {
     gs.on_interrupt = [] { intc::raise(intc::kGs); };
     gs.on_present = [](const Gs::Frame& f) {  // (the software path)
         const uint64_t n = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (uint64_t key = 0; shot_due(n, key)) save_shot(f.rgba, f.width, f.height, key);
+        if (const auto key = shot_due(n); key && save_shot(f.rgba, f.width, f.height, *key))
+            g_shot_schedule.saved(*key);
     };
     if (!env_on("TOKYOBUS_GS_SYNC")) g_gs_thread = new GsThread(gs);  // never freed: it runs until the end
     p.gs_write = [&gs](uint32_t a, uint64_t v) {
@@ -632,6 +624,13 @@ int run(int argc, char** argv) {
         return static_cast<int64_t>(static_cast<double>(*due) / (kEeClock / 1e9));
     };
 
+    const Script script = read_script();
+    if (const char* at = std::getenv("TOKYOBUS_SHOT_AT")) {
+        if (g_shots.empty()) qilin::rt::fatal("TOKYOBUS_SHOT_AT needs TOKYOBUS_SHOTS (the files' prefix)");
+        if (!g_shot_schedule.set_exact(at)) qilin::rt::fatal("TOKYOBUS_SHOT_AT: <picture>[,...], whole numbers");
+    }
+    if (const char* end = std::getenv("TOKYOBUS_PICTURES"); end && !frame_tools::number(end, g_end_picture))
+        qilin::rt::fatal("TOKYOBUS_PICTURES: a picture number");
     kernel::boot(m.boot, {m.boot.name});
 
     // The window, and the end.
@@ -645,13 +644,6 @@ int run(int argc, char** argv) {
         stop = true;
     });
     int exit_code = 0;
-    const Script script = read_script();
-    if (const char* at = std::getenv("TOKYOBUS_SHOT_AT")) {
-        if (g_shots.empty()) qilin::rt::fatal("TOKYOBUS_SHOT_AT needs TOKYOBUS_SHOTS (the files' prefix)");
-        if (!frame_tools::parse_pictures(at, g_shot_at)) qilin::rt::fatal("TOKYOBUS_SHOT_AT: <picture>[,...], whole numbers");
-    }
-    if (const char* end = std::getenv("TOKYOBUS_PICTURES"); end && !frame_tools::number(end, g_end_picture))
-        qilin::rt::fatal("TOKYOBUS_PICTURES: a picture number");
 #if defined(TOKYOBUS_WINDOW)
     if (!env_on("TOKYOBUS_HEADLESS")) {
         qilin::host::Display::Options opt;
@@ -679,10 +671,12 @@ int run(int argc, char** argv) {
         std::mutex shown_use;
         vk.on_present = [&newest, &vk](const GsVk::Picture& pic) {
             const uint64_t n = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (uint64_t key = 0; shot_due(n, key)) {  // (under the GS's lock: the GS's thread)
+            if (const auto key = shot_due(n)) {  // (under the GS's lock: the GS's thread)
                 uint32_t w = 0, h = 0;
                 const std::vector<uint8_t> px = vk.read_picture(w, h);
-                save_shot(px.data(), w, h, key);
+                if (!px.empty() && px.size() % 4 == 0 && uint64_t(w) * h == px.size() / 4 &&
+                    save_shot(px.data(), w, h, *key))
+                    g_shot_schedule.saved(*key);
             }
             {
                 const std::lock_guard lk(newest.m);
@@ -946,6 +940,8 @@ int run(int argc, char** argv) {
     }
     watcher.join();
     exit_code = kernel::wait_exit();
+    if (exit_code == 0 && g_shot_schedule.pending())
+        qilin::rt::fatal("TOKYOBUS_SHOT_AT: the run ended before all requested pictures were captured");
     const kernel::Stats st = kernel::stats();
     qilin::rt::log("tokyobus_%s: ended (%d): %llu vertical blanks, %llu frames presented, %llu kernel calls, %llu interrupts, %llu delivered alongside, %llu IOP polls alongside",
                    game.key, exit_code, static_cast<unsigned long long>(st.vblanks), static_cast<unsigned long long>(g_frames.load()),
