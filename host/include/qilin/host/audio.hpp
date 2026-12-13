@@ -227,6 +227,7 @@ private:
     void close();     // device_mutex_ held; destroy waits for the callback
     bool ready();     // device_mutex_ held: a stream to play on, looked after first
     void check_alive();  // device_mutex_ held
+    void follow_device_period();  // device_mutex_ held, before taking the stream lock
     void lost(const char* why, bool with_sdl_error = true);  // device_mutex_ held, stream unlocked
     void unavailable(const char* reason);
     void mark_failed(const char* reason);

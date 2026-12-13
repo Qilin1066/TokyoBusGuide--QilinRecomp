@@ -198,11 +198,36 @@ void AudioOut::check_alive() {
     // (set_paused, an iPad app in the background): it isn't asked to play.
     if (moved || since > 2'000'000'000 || !stream_ || paused_) {
         silent_ = 0;
+        if (moved && stream_ && !paused_) follow_device_period();
         return;
     }
     if (++silent_ < 2) return;
     lost("stopped taking sound (unplugged?)", false);
     if (!try_open()) note("sound: no replacement could be opened; silent until one can be");
+}
+
+// SDL can migrate the default stream without an outage. The new device
+// may take bigger pieces of sound, so update its queue limits in place.
+void AudioOut::follow_device_period() {
+    SDL_AudioSpec card{};
+    int piece = 0;
+    if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream_), &card, &piece) || card.freq <= 0 || piece <= 0)
+        return;
+    const double period = double(piece) * 1000.0 / double(card.freq);
+    const size_t frames = static_cast<size_t>(std::llround(double(piece) * double(rate_) / double(card.freq)));
+    if (frames == device_frames_ && period == device_period_ms_) return;
+    const StreamLock lock(stream_);
+    const size_t queued = queue_.size();
+    device_period_ms_ = period;
+    device_frames_ = frames;
+    target_ms_ = std::max(kTargetMs, 2.0 * period + 10.0);
+    queue_.set_limits(frames_of(target_ms_, rate_), frames_of(2.0 * target_ms_, rate_));
+    if (const size_t dropped = queued - queue_.size()) {
+        dropped_.fetch_add(1, std::memory_order_relaxed);
+        dropped_us_.fetch_add(static_cast<uint64_t>(double(dropped) * 1e6 / double(rate_)), std::memory_order_relaxed);
+    }
+    // Retune toward the new queue size using fresh measurements.
+    smoothed_ms_ = target_ms_;
 }
 
 bool AudioOut::ready() {
