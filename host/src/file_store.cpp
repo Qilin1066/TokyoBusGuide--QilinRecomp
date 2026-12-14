@@ -72,18 +72,19 @@ enum class WriteResult { failed, written, already_exists };
 bool publish_windows(const std::filesystem::path& source, const std::filesystem::path& destination,
                      bool replace) {
     const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
-    // Indexers and sync clients can briefly open the destination without delete sharing.
+    // Indexers and sync clients can briefly hold either file without delete sharing.
     for (int tries = 0;; ++tries) {
         if (MoveFileExW(source.c_str(), destination.c_str(), flags)) return true;
         const DWORD error = GetLastError();
-        if (!replace || tries == 50 ||
+        if (tries == 50 ||
             (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION))
             return false;
         const DWORD attributes = GetFileAttributesW(destination.c_str());
-        if (attributes == INVALID_FILE_ATTRIBUTES) {
-            // The staged file itself can be held briefly, even before the first save exists.
-            if (GetLastError() != ERROR_FILE_NOT_FOUND) return false;
-        } else if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)) {
+        const bool can_retry = attributes == INVALID_FILE_ATTRIBUTES
+            ? GetLastError() == ERROR_FILE_NOT_FOUND
+            : replace && !(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY));
+        if (!can_retry) {
+            SetLastError(error);
             return false;
         }
         Sleep(10);
@@ -224,7 +225,7 @@ bool atomic_write(const std::filesystem::path& destination, std::string_view tex
 }
 
 bool atomic_write(const std::filesystem::path& destination, const std::function<bool(std::FILE*)>& write) {
-    return replace_file(destination, write) == WriteResult::written;
+    return write && replace_file(destination, write) == WriteResult::written;
 }
 
 std::filesystem::path atomic_write_unique(const std::filesystem::path& path, const std::function<bool(std::FILE*)>& write) {
