@@ -243,7 +243,7 @@ private:
     std::string device_;          // the device asked for by name; empty: the default
     std::string using_;           // the device asked for by name and opened; empty: the default
     bool device_missing_ = false;  // it wasn't there (reported once)
-    bool fallback_ = false;        // the named device stopped: the default for the rest of the run
+    bool fallback_ = false;  // try the default once after a named device is lost
     std::atomic<uint64_t> feeds_{0};  // the device's callbacks so far
     uint64_t feeds_seen_ = 0, checked_ns_ = 0;  // check_alive's own
     unsigned silent_ = 0;

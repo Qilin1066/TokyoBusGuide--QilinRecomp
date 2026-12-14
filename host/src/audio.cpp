@@ -105,7 +105,7 @@ void AudioOut::lost(const char* why, bool with_sdl_error) {
     const std::string detail = with_sdl_error ? std::string(" (") + SDL_GetError() + ")" : std::string();
     note("sound: " + (using_.empty() ? std::string("the output") : "\"" + using_ + "\"") + " " + why + detail +
          ": opening the system's default device");
-    if (!using_.empty()) fallback_ = true;
+    fallback_ = !using_.empty();
     close();
     warned_ = true;  // (so that playing again is said too)
     retry_at_ = {};
@@ -122,7 +122,8 @@ bool AudioOut::try_open() {
     // The device asked for, by name; the default (and SDL then follows the system's) otherwise.
     SDL_AudioDeviceID id = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
     using_.clear();
-    if (!device_.empty() && !fallback_) {
+    const bool prefer_default = std::exchange(fallback_, false);
+    if (!device_.empty() && !prefer_default) {
         int n = 0;
         if (SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&n)) {
             for (int i = 0; i < n; ++i)
@@ -143,7 +144,6 @@ bool AudioOut::try_open() {
         // (Connected, but it won't open: the default, as Billy Hatcher's.)
         note("sound: can't open \"" + device_ + "\": " + SDL_GetError() + " (trying the default)");
         stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, callback, this);
-        fallback_ = stream_ != nullptr;
     }
     if (!stream_) { unavailable("there is no sound output device"); close(); return false; }
     SDL_AudioSpec card{};
