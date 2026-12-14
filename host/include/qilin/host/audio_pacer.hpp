@@ -83,7 +83,11 @@ public:
 
     // A new target (the card's request has become known).
     void set_target_frames(double frames) {
-        if (std::isfinite(frames) && frames >= 0) c_.target_frames = frames;
+        if (!std::isfinite(frames) || frames < 0 || frames == c_.target_frames) return;
+        c_.target_frames = frames;
+        // The old device's queue length cannot guide the new target.
+        smoothed_ = frames;
+        ratio_ = 1.0;
     }
 
     int64_t due() const { return due_; }
