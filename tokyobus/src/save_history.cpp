@@ -313,6 +313,26 @@ bool request_save_restore(const fs::path& data, const fs::path& backup, std::str
     return true;
 }
 
+bool save_restore_pending(const fs::path& data) {
+    std::error_code ec;
+    return fs::is_regular_file(fs::symlink_status(data / kRequest, ec));
+}
+
+bool cancel_save_restore(const fs::path& data, std::string& error) {
+    const std::lock_guard lock(history_mutex);
+    const auto request = data / kRequest;
+    std::error_code ec;
+    const auto status = fs::symlink_status(request, ec);
+    if (status.type() != fs::file_type::not_found) {
+        if (ec) return fail(error, "Cannot inspect the restore request", ec);
+        if (!fs::is_regular_file(status)) return fail(error, "The restore request is not a regular file.");
+        fs::remove(request, ec);
+        if (ec) return fail(error, "Cannot cancel the restore request", ec);
+    }
+    error.clear();
+    return true;
+}
+
 bool apply_save_restore(const fs::path& data, std::string& error) {
     const std::lock_guard lock(history_mutex);
     const fs::path card = card_folder_of(data);

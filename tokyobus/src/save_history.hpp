@@ -34,6 +34,9 @@ bool request_save_restore(const std::filesystem::path& data, const std::filesyst
 // At start-up, before the card is read: the restore asked for, if any (and a restore cut short by a crash finished or
 // undone). False, with `error`, if one was asked for and couldn't be done (the request is kept, for a look at it).
 bool apply_save_restore(const std::filesystem::path& data, std::string& error);
+// Query or cancel a request before the next game start.
+bool save_restore_pending(const std::filesystem::path& data);
+bool cancel_save_restore(const std::filesystem::path& data, std::string& error);
 
 // Start this program again with its command line (the menu's "Restore and restart"); main records the command line
 // first. The new copy waits for this one's hold on the data folder (paths.hpp's lock) to go.

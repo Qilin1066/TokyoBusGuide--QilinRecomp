@@ -82,6 +82,7 @@ float window_aspect(SDL_Window* window) {
 
 Menu::Menu(host::Display& display, Settings& settings, std::filesystem::path folder, std::mutex& queue, std::string title, Hooks hooks)
     : display_(display), s_(settings), folder_(std::move(folder)), queue_(queue), title_(std::move(title)), hooks_(std::move(hooks)) {
+    restore_pending_ = save_restore_pending(folder_);
     auto* window = static_cast<SDL_Window*>(display.sdl_window());
     if (!window) return;
     IMGUI_CHECKVERSION();
@@ -922,11 +923,19 @@ void Menu::play_page() {
             if (ImGui::Button("Restore and restart")) {
                 s_.fullscreen = display_.fullscreen();
                 if (!save_settings(folder_, s_)) restore_note_ = "The settings couldn't be saved: the restore wasn't asked for.";
-                else if (request_save_restore(folder_, save_history_[i].dir, restore_note_)) restart_program();
+                else if (request_save_restore(folder_, save_history_[i].dir, restore_note_)) {
+                    restore_pending_ = true;
+                    restart_program();
+                }
             }
             ImGui::PopID();
         }
         ImGui::TreePop();
+    }
+    if (restore_pending_) {
+        ImGui::TextUnformatted("A save restore is queued for the next start.");
+        if (ImGui::Button("Cancel queued restore") && cancel_save_restore(folder_, restore_note_))
+            restore_pending_ = false;
     }
     if (!restore_note_.empty()) ImGui::TextWrapped("%s", restore_note_.c_str());
 

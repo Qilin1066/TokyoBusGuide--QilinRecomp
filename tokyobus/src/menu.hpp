@@ -68,6 +68,7 @@ public:
     bool quit_requested() const { return quit_; }
     // Text shown in the window's corner for a while (what the settings file had wrong, at the start).
     void notify(const std::string& text, uint64_t ms = 20000);
+    void set_restore_note(const std::string& text) { restore_note_ = text; }
     // Whether the controls changed since the last call (the main loop's table of them is rebuilt).
     bool take_controls_changed();
     // F9's capture for a report (captures/capture-<date>-<time>.tar in the data folder: the next frames as PNG, the log,
@@ -134,6 +135,7 @@ private:
     // The Play page's save recovery (save_history.hpp): the copies listed, and why a restore wasn't done.
     std::vector<SaveBackup> save_history_;
     bool history_loaded_ = false;
+    bool restore_pending_ = false;
     std::string restore_note_;
 };
 

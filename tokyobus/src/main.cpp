@@ -432,8 +432,9 @@ int run(int argc, char** argv) {
     qilin::rt::set_log_file(log);
     run_above_background();  // (before the game's threads start: they take the process's priority)
     // A restore asked for from the menu (save_history.hpp): before the memory card is read.
-    if (std::string error; !apply_save_restore(folder, error))
-        qilin::rt::log("saves: restore warning: %s", error.c_str());
+    std::string restore_problem;
+    if (!apply_save_restore(folder, restore_problem))
+        qilin::rt::log("saves: restore warning: %s", restore_problem.c_str());
     std::vector<std::string> problems;
     Settings settings = load_settings(folder, &problems);
     for (const std::string& pr : problems) qilin::rt::log("settings: %s", pr.c_str());
@@ -740,8 +741,9 @@ int run(int argc, char** argv) {
         hooks.wheel = &wheel;
         hooks.tbg2 = tbg2;
         Menu menu(display, settings, folder, queue, opt.title, hooks);
-        if (!problems.empty()) {
-            std::string notice;
+        if (!restore_problem.empty()) menu.set_restore_note(restore_problem);
+        if (!restore_problem.empty() || !problems.empty()) {
+            std::string notice = restore_problem;
             for (const auto& line : problems) notice += (notice.empty() ? "" : "\n") + line;
             menu.notify(notice);
         }
