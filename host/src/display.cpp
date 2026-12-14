@@ -256,6 +256,7 @@ struct Display::Impl {
         bool excluded = false;  // the game reads it some other way (set_pad_excluded), as of the last poll
     };
     std::vector<Pad> pads;
+    uint64_t next_pad_scan = 0;
     std::map<std::string, std::string> last_paths;
     uint64_t next_join_order = 0;
     std::vector<std::string> joined;  // the places' controllers, by key, in the order they joined
@@ -264,12 +265,13 @@ struct Display::Impl {
     bool log_input = false;    // QILIN_INPUT_LOG: every change of the buttons
     uint32_t logged = 0;
 
-    void open_pad(SDL_JoystickID id) {
+    void open_pad(SDL_JoystickID id, bool announce_wheel = true) {
         for (const Pad& p : pads)
             if (p.id == id) return;
         if (!options.wheels_as_pads && wheel_like(id)) {
             const char* name = SDL_GetJoystickNameForID(id);
-            say("controllers: \"%s\" is a steering wheel (or pedals): read as the wheel, not as a pad", name ? name : "a controller");
+            if (announce_wheel)
+                say("controllers: \"%s\" is a steering wheel (or pedals): read as the wheel, not as a pad", name ? name : "a controller");
             return;
         }
         SDL_Gamepad* pad = SDL_OpenGamepad(id);
@@ -310,10 +312,23 @@ struct Display::Impl {
                 return;
             }
     }
-    void open_all_pads() {
+    void close_disconnected_pads() {
+        for (size_t i = pads.size(); i > 0;) {
+            --i;
+            if (!SDL_GamepadConnected(pads[i].pad)) close_pad(pads[i].id);
+        }
+    }
+
+    void refresh_gamepads(bool force_scan) {
+        close_disconnected_pads();
+        if (force_scan || SDL_GetTicks() >= next_pad_scan) open_all_pads(false);
+    }
+
+    void open_all_pads(bool announce_wheel = true) {
+        next_pad_scan = SDL_GetTicks() + 1000;
         int n = 0;
         if (SDL_JoystickID* ids = SDL_GetGamepads(&n)) {
-            for (int i = 0; i < n; ++i) open_pad(ids[i]);
+            for (int i = 0; i < n; ++i) open_pad(ids[i], announce_wheel);
             SDL_free(ids);
         }
     }
@@ -968,8 +983,11 @@ bool Display::poll() {
             d.rumble_pad(pad, 0.0f, 0.0f);
         }
     };
+    bool refresh_pads = false;
     while (SDL_PollEvent(&e)) {
         if (!accepts_event(e, window_id)) continue;
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_DID_ENTER_FOREGROUND)
+            refresh_pads = true;
         // Clear input even when focus returns before this poll drains the queue.
         if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) clear_focus_input();
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return false;
@@ -999,7 +1017,11 @@ bool Display::poll() {
         }
 #endif
         if (e.type == SDL_EVENT_JOYSTICK_ADDED && !SDL_IsGamepad(e.jdevice.which)) list_controllers();  // say why it isn't used
-        if (e.type == SDL_EVENT_GAMEPAD_ADDED) d.open_pad(e.gdevice.which);
+        if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
+            // Free stale identities before a reconnected controller gets its key.
+            d.close_disconnected_pads();
+            d.open_pad(e.gdevice.which);
+        }
         if (e.type == SDL_EVENT_GAMEPAD_REMOVED) d.close_pad(e.gdevice.which);
         // Full screen, whatever else is going on.
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
@@ -1017,6 +1039,7 @@ bool Display::poll() {
             d.moved = true;
         }
     }
+    d.refresh_gamepads(refresh_pads);
     d.stick_x = d.stick_y = d.left_x = d.left_y = 0;
     d.left_trigger = d.right_trigger = 0;
     d.gyro[0] = d.gyro[1] = d.gyro[2] = 0;
