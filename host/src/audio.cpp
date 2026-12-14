@@ -24,13 +24,13 @@ namespace qilin::host {
 
 namespace {
 // Through the host's fatal path (vulkan.hpp), so the program's own handler has it too.
-[[noreturn]] void die_sdl(const char* what) { die("%s: %s", what, SDL_GetError()); }
 // SDL holds this recursive lock while calling feed(). Public methods take
 // the lifecycle mutex before this lock; callbacks never take that mutex.
 struct StreamLock {
     SDL_AudioStream* stream;
-    explicit StreamLock(SDL_AudioStream* s) : stream(s) { if (!SDL_LockAudioStream(stream)) die_sdl("sound lock failed"); }
-    ~StreamLock() { SDL_UnlockAudioStream(stream); }
+    explicit StreamLock(SDL_AudioStream* s) : stream(SDL_LockAudioStream(s) ? s : nullptr) {}
+    ~StreamLock() { if (stream) SDL_UnlockAudioStream(stream); }
+    explicit operator bool() const { return stream != nullptr; }
 };
 size_t frames_of(double ms, unsigned rate) { return static_cast<size_t>(ms * double(rate) / 1000.0); }
 constexpr size_t kMaxNotes = 64;  // kept for take_notes: the oldest go past this
@@ -217,6 +217,10 @@ void AudioOut::follow_device_period() {
     const size_t frames = static_cast<size_t>(std::llround(double(piece) * double(rate_) / double(card.freq)));
     if (frames == device_frames_ && period == device_period_ms_) return;
     const StreamLock lock(stream_);
+    if (!lock) {
+        mark_failed("cannot lock the audio stream");
+        return;
+    }
     const size_t queued = queue_.size();
     device_period_ms_ = period;
     device_frames_ = frames;
@@ -321,6 +325,10 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
         return;
     }
     const StreamLock stream_lock(stream_);
+    if (!stream_lock) {
+        mark_failed("cannot lock the audio stream");
+        return;
+    }
     if (!switch_mode(QueueMode::pushing)) return;
     fresh_ = false;
     size_t before, dropped;
@@ -370,6 +378,10 @@ void AudioOut::set_volume(unsigned percent, bool muted) {
     gain_ = gain;  // retained while unavailable, and reapplied before resume
     if (!stream_) return;
     const StreamLock stream_lock(stream_);
+    if (!stream_lock) {
+        mark_failed("cannot lock the audio stream");
+        return;
+    }
     if (!SDL_SetAudioStreamGain(stream_, gain)) mark_failed("cannot change volume");
 }
 
@@ -414,6 +426,10 @@ void AudioOut::put(const int16_t* lr, size_t frames, size_t prime_frames) {
     if (prime_frames) primed_ = prime_frames;
     if (!ready() || (!frames && !prime_frames)) return;
     const StreamLock stream_lock(stream_);
+    if (!stream_lock) {
+        mark_failed("cannot lock the audio stream");
+        return;
+    }
     if (!switch_mode(QueueMode::paced)) return;
     // The callback must not pull from the stream between sizing the prime and submitting the block.
     if (std::exchange(fresh_, false)) prime_frames = std::max(prime_frames, primed_);
@@ -447,6 +463,10 @@ size_t AudioOut::queued_frames() {
     size_t pushed;
     {
         const StreamLock stream_lock(stream_);
+        if (!stream_lock) {
+            mark_failed("cannot lock the audio stream");
+            return 0;
+        }
         bytes = SDL_GetAudioStreamQueued(stream_);
         pushed = queue_.size();
     }
