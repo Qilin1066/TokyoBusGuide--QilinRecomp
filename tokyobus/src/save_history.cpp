@@ -533,6 +533,15 @@ bool apply_save_restore(const fs::path& data, std::string& error) {
         // A confirmed replacement leaves the staged card absent. Keep that
         // proof until the request is gone, even if cleanup must wait a run.
         if (!settle_swap(card, error)) return false;
+        // Clear the superseded request before discarding the in-progress proof.
+        const auto queued = data / kRequest;
+        const auto status = fs::symlink_status(queued, ec);
+        if (status.type() != fs::file_type::not_found) {
+            if (ec) return fail(error, "the card was restored, but the older request couldn't be inspected", ec);
+            if (!fs::is_regular_file(status)) return fail(error, "the card was restored, but the older request isn't a regular file");
+            fs::remove(queued, ec);
+            if (ec) return fail(error, "the card was restored, but the older request couldn't be removed", ec);
+        }
         fs::remove(request, ec);
         if (ec) return fail(error, "the card was restored, but the request couldn't be removed", ec);
         const CardStage cleanup{stage};

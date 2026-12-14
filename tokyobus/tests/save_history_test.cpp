@@ -85,7 +85,12 @@ int main(int argc, char** argv) {
     // A restore of the oldest kept: at the next start, the present card kept first.
     const auto stray_request = root / "restore-save.txt.tmp";
     write(stray_request, "keep this");
+    const auto pending_request_path = root / "restore-save.txt";
+    check(tokyobus::request_save_restore(root, list.front().dir, error), "queue a backup to supersede");
+    const auto superseded_request = read(pending_request_path);
     check(tokyobus::request_save_restore(root, list[4].dir, error) && fs::exists(root / "restore-save.txt"), "a restore asked for");
+    fs::rename(pending_request_path, root / "restore-save.applying.txt");
+    std::ofstream(pending_request_path, std::ios::binary) << superseded_request;
     check(read(stray_request) == "keep this", "a queued restore keeps unrelated temporary files");
     write(card / "extra" / "file", "a folder the copy hadn't");
 #if defined(_WIN32)
@@ -100,6 +105,8 @@ int main(int argc, char** argv) {
     }
 #endif
     check(tokyobus::apply_save_restore(root, error) && saved(card) == "save 2", "the copy restored at the start");
+    check(!fs::exists(pending_request_path), "a completed restore clears the superseded request");
+    fs::remove(pending_request_path);
     check(!fs::exists(card / "extra"), "the card is the copy, nothing of the present one left in it");
     check(!fs::exists(root / "restore-save.txt") && !fs::exists(root / "memcards" / "card0.old") &&
               !fs::exists(root / "memcards" / "card0.restore.tmp"),
