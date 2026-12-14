@@ -168,8 +168,9 @@ bool TexturePacks::update() {
             // Index replacements in the load folder and its subdirectories.
             std::error_code ec;
             if (!load_.empty() && std::filesystem::is_directory(load_, ec)) {
-                for (auto it = std::filesystem::recursive_directory_iterator(load_, ec); !ec && it != std::filesystem::recursive_directory_iterator();
-                     it.increment(ec)) {
+                const auto options = std::filesystem::directory_options::skip_permission_denied;
+                for (auto it = std::filesystem::recursive_directory_iterator(load_, options, ec);
+                     !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
                     if (!it->is_regular_file(ec)) continue;
                     uint32_t w = 0, h = 0;
                     uint64_t hash = 0;
