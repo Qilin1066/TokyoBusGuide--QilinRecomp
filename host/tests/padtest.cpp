@@ -224,6 +224,18 @@ int main() {
               "a gamepad tap appears in both aggregate and per-port buttons");
         check(d.poll() && !(d.buttons() & h::kPadX) && !(d.pad_state(0).buttons & h::kPadX),
               "the gamepad tap expires at the next poll");
+        SDL_Event trigger{};
+        trigger.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+        trigger.gaxis.which = first;
+        trigger.gaxis.axis = SDL_GAMEPAD_AXIS_LEFT_TRIGGER;
+        trigger.gaxis.value = 28000;
+        check(SDL_PushEvent(&trigger), "queue a trigger squeeze");
+        trigger.gaxis.value = 0;
+        check(SDL_PushEvent(&trigger) && d.poll(), "release the trigger before polling");
+        check((d.buttons() & h::kPadLT) && d.pad_state(0).lt > 0.8f && d.pad_state(0).rt == 0,
+              "a quick trigger squeeze reaches both digital and analog input");
+        check(d.poll() && !(d.buttons() & h::kPadLT) && d.pad_state(0).lt == 0,
+              "the trigger squeeze expires at the next poll");
         SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, -32767);
         SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 32767);
         check(reaches(d, h::kPadLeft | h::kPadRT), "the left stick as the D-pad, the trigger as a button");
