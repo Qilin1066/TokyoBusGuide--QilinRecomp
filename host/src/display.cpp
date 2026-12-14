@@ -1039,6 +1039,8 @@ bool Display::poll() {
         for (Impl::Pad& pad : d.pads) {
             pad.state = {};
             pad.state.connected = !pad.excluded;
+            // Focus loss silences input but does not disconnect the pad.
+            if (pad.state.connected) pad.state.controller_instance = pad.id;
             pad.buttons = pad.analog_held = pad.pressed = 0;
             pad.trigger_tap_l = pad.trigger_tap_r = 0;
             d.rumble_pad(pad, 0.0f, 0.0f);
@@ -1268,6 +1270,7 @@ bool Display::poll() {
         held |= pad.pressed;
         Display::PadState& r = pad.state;
         r.connected = true;
+        r.controller_instance = pad.id;
         r.lx = unit(x), r.ly = unit(y);
         r.rx = unit(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX));
         r.ry = unit(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY));

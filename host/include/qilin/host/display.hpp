@@ -77,6 +77,7 @@ public:
         bool connected = false;
         uint32_t buttons = 0;
         float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
+        uint32_t controller_instance = 0;  // connection ID, changes on reconnect
     };
     // A player's pad: port A's (0) or another player's (1-3). Every
     // controller SDL lists is opened; each takes a place when it first has a

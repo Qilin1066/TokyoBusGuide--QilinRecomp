@@ -190,6 +190,26 @@ std::FILE* open_existing_range(const std::filesystem::path& destination) {
 }
 } // namespace
 
+bool atomic_replace_staged(const std::filesystem::path& staged, const std::filesystem::path& destination) {
+    if (!valid_path(staged) || !valid_path(destination) || staged == destination) return false;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(staged, ec)) || ec) return false;
+#ifdef _WIN32
+    return publish_windows(staged, destination, true);
+#else
+    if (rename(staged.c_str(), destination.c_str()) != 0) return false;
+    for (const auto& path : {staged.parent_path(), destination.parent_path()}) {
+        const auto directory = path.empty() ? std::filesystem::path(".") : path;
+        const int fd = open(directory.c_str(), O_RDONLY | O_DIRECTORY);
+        if (fd >= 0) {
+            (void)fsync(fd);
+            close(fd);
+        }
+    }
+    return true;
+#endif
+}
+
 bool atomic_create(const std::filesystem::path& destination, const std::function<bool(std::FILE*)>& write) {
     return write && replace_file(destination, write, Publish::create) == WriteResult::written;
 }
