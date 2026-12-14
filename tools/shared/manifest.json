@@ -33,6 +33,7 @@
         "recomp/runtime/command_line.hpp",
         "recomp/runtime/path.hpp",
         "recomp/runtime/disc_track_path.hpp",
+        "recomp/runtime/iso9660.hpp",
         "recomp/runtime/memory.hpp",
         "recomp/runtime/memory.cpp",
         "recomp/src/sha256.hpp",
