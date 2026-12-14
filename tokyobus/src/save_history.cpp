@@ -221,6 +221,23 @@ bool snapshot_card(const fs::path& data, fs::path& snapshot, std::string& error)
     return true;
 }
 
+bool read_restore_selection(const fs::path& data, const fs::path& request, fs::path& backup,
+                            std::string& relative, bool& missing, std::string& error) {
+    if (!qilin::host::read_file(request, relative, &missing, 1024))
+        return missing ? true : fail(error, "cannot read the restore request (at most 1024 bytes)");
+    if (relative.starts_with("\xEF\xBB\xBF")) relative.erase(0, 3);
+    if (relative.ends_with('\n')) relative.pop_back();
+    if (relative.ends_with('\r')) relative.pop_back();
+    if (relative.empty() || relative.find_first_of("\r\n") != std::string::npos || relative.find('\0') != std::string::npos)
+        return fail(error, "the restore request isn't one line");
+    try {
+        backup = data / kHistory / qilin::native_path(relative);
+    } catch (const std::system_error& e) {
+        return fail(error, "cannot decode the restore request path", e.code());
+    }
+    return true;
+}
+
 bool retain_backups(const fs::path& data, const fs::path& dir, std::string& error) {
     std::error_code ec;
     std::vector<fs::path> copies;
@@ -230,7 +247,15 @@ bool retain_backups(const fs::path& data, const fs::path& dir, std::string& erro
     }
     if (ec) return fail(error, "cannot list the copies", ec);
     std::sort(copies.begin(), copies.end());
+    // A final save during shutdown can rotate the history after the player
+    // has selected a restore point. Keep that selection until it is consumed.
+    fs::path selected;
+    std::string relative, ignored;
+    bool missing = false;
+    if (!read_restore_selection(data, data / kRequest, selected, relative, missing, ignored))
+        selected.clear();
     for (size_t i = 0; i + kSaveBackupsKept < copies.size(); ++i) {
+        if (!selected.empty() && copies[i].lexically_normal() == selected.lexically_normal()) continue;
         fs::remove_all(copies[i], ec);
         if (ec) return fail(error, "cannot remove an old copy", ec);
     }
@@ -294,16 +319,14 @@ bool apply_save_restore(const fs::path& data, std::string& error) {
     settle_swap(card);
     const fs::path request = data / kRequest;
     std::error_code ec;
+    fs::path backup;
     std::string relative;
     bool missing = false;
-    if (!qilin::host::read_file(request, relative, &missing, 1024))
-        return missing ? (error.clear(), true) : fail(error, "cannot read the restore request (at most 1024 bytes)");
-    if (relative.starts_with("\xEF\xBB\xBF")) relative.erase(0, 3);
-    if (relative.ends_with('\n')) relative.pop_back();
-    if (relative.ends_with('\r')) relative.pop_back();
-    if (relative.empty() || relative.find_first_of("\r\n") != std::string::npos || relative.find('\0') != std::string::npos)
-        return fail(error, "the restore request isn't one line");
-    const fs::path backup = data / kHistory / qilin::native_path(relative);
+    if (!read_restore_selection(data, request, backup, relative, missing, error)) return false;
+    if (missing) {
+        error.clear();
+        return true;
+    }
     if (!backup_ok(data, backup, error)) return false;
     // Keep the requested backup until the live card has been replaced. It may be the oldest in the history.
     fs::path staged = card, aside = card;
@@ -314,6 +337,11 @@ bool apply_save_restore(const fs::path& data, std::string& error) {
     if (!copy_tree(backup, staged, error)) {
         fs::remove_all(staged, ec);
         return false;
+    }
+    uintmax_t staged_bytes = 0;
+    if (!tree_bytes(staged, staged_bytes) || staged_bytes > kCardBytes) {
+        fs::remove_all(staged, ec);
+        return fail(error, "the staged copy is not a valid memory card");
     }
     fs::path snapshot;
     if (!snapshot_card(data, snapshot, error)) {
@@ -348,7 +376,7 @@ bool apply_save_restore(const fs::path& data, std::string& error) {
     fs::remove(request, ec);
     if (ec) return fail(error, "the card was restored, but the request couldn't be removed", ec);
     qilin::rt::log("saves: the memory card restored from %s", relative.c_str());
-    if (!snapshot.empty() && !retain_backups(data, snapshot.parent_path(), error)) {
+    if (!retain_backups(data, backup.parent_path(), error)) {
         error = "the card was restored, but " + error;
         return false;
     }
