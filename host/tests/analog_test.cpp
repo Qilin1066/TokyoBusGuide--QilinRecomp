@@ -12,6 +12,17 @@ int main() {
         std::printf("%s %s\n", ok ? "ok" : "FAIL", what);
         if (!ok) ++failures;
     };
+    {
+        const std::map<std::string, std::string> known{{"model:n:previous:2", "HID#A"}};
+        check(controller_key("model:n:new", "HID#A", {}, known) == "model:n:previous:2",
+              "a changed controller name on the same path keeps its key");
+        check(controller_key("model:s:serial", "HID#A", {}, known) == "model:n:previous:2",
+              "a newly readable serial keeps its anonymous binding");
+#if defined(_WIN32)
+        check(controller_key("model:n:previous", "hid#a", {}, known) == "model:n:previous:2",
+              "Windows HID path case does not change a controller key");
+#endif
+    }
     check(!axis_pressed(16000, 50, false), "resting below threshold");
     check(axis_pressed(17000, 50, false), "crossing press threshold");
     check(axis_pressed(15500, 50, true), "jitter does not release a held input");
