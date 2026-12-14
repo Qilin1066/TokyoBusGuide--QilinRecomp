@@ -294,7 +294,17 @@ int main() {
 
         // Give an assigned controller to the game's wheel reader. The next
         // waiting pad must be able to claim its port without an unplug.
+        SDL_SetJoystickVirtualButton(j3, SDL_GAMEPAD_BUTTON_SOUTH, false);
+        SDL_SetJoystickVirtualButton(j4, SDL_GAMEPAD_BUTTON_EAST, false);
+        SDL_SetJoystickVirtualButton(jw, SDL_GAMEPAD_BUTTON_NORTH, false);
+        d.poll();
         SDL_SetJoystickVirtualButton(jo, SDL_GAMEPAD_BUTTON_WEST, true);
+        d.poll();
+        SDL_SetJoystickVirtualButton(j3, SDL_GAMEPAD_BUTTON_SOUTH, true);
+        SDL_SetJoystickVirtualButton(j4, SDL_GAMEPAD_BUTTON_EAST, true);
+        SDL_SetJoystickVirtualButton(jw, SDL_GAMEPAD_BUTTON_NORTH, true);
+        d.poll();
+        check(d.pad_state(3).connected, "all four ports are occupied before the replacement queues");
         SDL_SetJoystickVirtualButton(jl, SDL_GAMEPAD_BUTTON_BACK, true);
         d.poll();
         const auto exclude = static_cast<uint32_t>(other);
@@ -307,8 +317,25 @@ int main() {
         check(replacement_port < 4 && d.pad_state(replacement_port).connected &&
                   (d.pad_state(replacement_port).buttons & h::kPadBack) && !(d.buttons() & h::kPadX),
               "a controller used as a wheel no longer takes up a gamepad port");
+        SDL_CloseJoystick(j3);
+        SDL_DetachVirtualJoystick(third);
+        d.poll();
         d.set_pad_excluded({});
-        SDL_CloseJoystick(j3); SDL_CloseJoystick(j4); SDL_CloseJoystick(jw);
+        d.poll();
+        const auto has_wheel_on_port = [&] {
+            for (unsigned port = 0; port < 4; ++port)
+                if (d.pad_state(port).buttons & h::kPadX) return true;
+            return false;
+        };
+        check((d.buttons() & h::kPadX) && !has_wheel_on_port(),
+              "returning a wheel to gamepad input does not join on its stale press");
+        SDL_SetJoystickVirtualButton(jo, SDL_GAMEPAD_BUTTON_WEST, false);
+        for (int i = 0; i < 20 && (d.buttons() & h::kPadX); ++i) { d.poll(); SDL_Delay(5); }
+        check(!(d.buttons() & h::kPadX), "returning controller releases its button");
+        SDL_SetJoystickVirtualButton(jo, SDL_GAMEPAD_BUTTON_WEST, true);
+        for (int i = 0; i < 20 && !has_wheel_on_port(); ++i) { d.poll(); SDL_Delay(5); }
+        check(has_wheel_on_port(), "a fresh press on the returning controller can join");
+        SDL_CloseJoystick(j4); SDL_CloseJoystick(jw);
         SDL_CloseJoystick(jo); SDL_CloseJoystick(jl);
 
         const SDL_JoystickID motion_first = attach_pad("First motion controller", nullptr, true);

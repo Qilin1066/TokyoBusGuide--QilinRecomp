@@ -1049,6 +1049,10 @@ bool Display::poll() {
         const bool excluded = d.pad_excluded && d.pad_excluded(static_cast<uint32_t>(pad.id));
         if (excluded == pad.excluded) continue;
         pad.excluded = excluded;
+        // A wheel's previous press cannot claim a new port when it returns
+        // to gamepad input. Existing port reservations still use the pad key.
+        pad.join_order = 0;
+        pad.awaiting_release = true;
         const char* name = SDL_GetGamepadName(pad.pad);
         say(excluded ? "controllers: \"%s\" is the game's own now (its wheel): not read as a pad"
                      : "controllers: \"%s\" is read as a pad again",
