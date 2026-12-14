@@ -889,6 +889,7 @@ int run(int argc, char** argv) {
             rumble_strengths(settings, r.small_motor, r.large_motor, low, high);
             display.rumble(block_pad ? 0.0f : low, block_pad ? 0.0f : high);
             bool presented = false;
+            uint64_t attempted_n = presented_n;
             {
                 const std::lock_guard use(shown_use);
                 GsVk::Picture pic;
@@ -899,12 +900,15 @@ int run(int argc, char** argv) {
                     n = newest.n;
                 }
                 if (n != presented_n && pic.image) {
-                    presented_n = n;
-                    presented = true;
+                    attempted_n = n;
                     // (The picture's number names its contents: shown again under the menu, SMAA's and FSR's results are
                     // kept rather than done again.)
-                    display.present_image(pic.image, pic.view, pic.width, pic.height, pic.aspect, pic.lines, true, n);
-                    if (menu.ok()) menu.frame_shown();  // (F9: a capture takes it)
+                    presented = display.present_image(pic.image, pic.view, pic.width, pic.height,
+                                                      pic.aspect, pic.lines, true, n);
+                    if (presented) {
+                        presented_n = n;
+                        if (menu.ok()) menu.frame_shown();  // (F9: a capture takes it)
+                    }
                 } else if (menu.ok() && menu.is_open()) {
                     display.present_again(true);  // (the last picture is GsVk's drawn image, kept as it is)
                 }
@@ -914,7 +918,7 @@ int run(int argc, char** argv) {
             // the window and the pads are still polled while no picture comes (a pause, the menu).
             if (!presented) {
                 std::unique_lock lk(newest.m);
-                newest.composed.wait_for(lk, std::chrono::milliseconds(2), [&] { return newest.n != presented_n && newest.pic.image; });
+                newest.composed.wait_for(lk, std::chrono::milliseconds(2), [&] { return newest.n != attempted_n && newest.pic.image; });
             }
             if (settings.render_resolution == 0) {  // "the window's": GsVk picks the scale from its height
                 int ww = 0, wh = 0;
@@ -925,6 +929,7 @@ int run(int argc, char** argv) {
             if (seconds > 0 && wall > seconds) kernel::request_exit(0);  // (the host's seconds, whatever the clock)
             if (end_reached(wall)) kernel::request_exit(0);
         }
+        menu.finish_pending_capture();
         // The game's threads keep running until the process ends (only the vertical blank and the sound hold them):
         // they go back to the software renderer before the Vulkan one and the display go.
         {
