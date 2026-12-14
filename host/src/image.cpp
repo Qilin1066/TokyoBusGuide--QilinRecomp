@@ -6,6 +6,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <new>
 
 namespace qilin::host {
@@ -63,13 +64,21 @@ bool save_png(const std::filesystem::path& file, uint32_t width, uint32_t height
 }
 
 NewPng save_new_png(const std::filesystem::path& file, uint32_t width, uint32_t height, const uint32_t* rgba, std::string& error) {
-    const auto exists = [&] {
+    const auto existing = [&]() -> std::optional<NewPng> {
         std::error_code ec;
-        return std::filesystem::exists(std::filesystem::symlink_status(file, ec));
+        const auto status = std::filesystem::symlink_status(file, ec);
+        if (status.type() == std::filesystem::file_type::not_found) return std::nullopt;
+        if (std::filesystem::is_regular_file(status) ||
+            (std::filesystem::is_symlink(status) && std::filesystem::is_regular_file(file, ec))) {
+            error.clear();
+            return NewPng::kept;
+        }
+        error = "PNG destination is not a regular file: " + utf8(file);
+        return NewPng::failed;
     };
-    if (exists()) { error.clear(); return NewPng::kept; }
+    if (const auto result = existing()) return *result;
     if (save_png_impl(file, width, height, rgba, error, true)) return NewPng::written;
-    if (exists()) { error.clear(); return NewPng::kept; }
+    if (const auto result = existing()) return *result;
     return NewPng::failed;
 }
 
