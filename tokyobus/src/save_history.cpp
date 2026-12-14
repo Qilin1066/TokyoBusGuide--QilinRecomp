@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <charconv>
 #include <algorithm>
+#include <map>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -453,6 +454,20 @@ std::vector<SaveBackup> save_backups(const fs::path& data) {
         out.push_back({it->path(), std::string("Memory card / ") + when});
     }
     std::sort(out.begin(), out.end(), [](const SaveBackup& a, const SaveBackup& b) { return a.dir.filename() > b.dir.filename(); });
+    // Separate choices that have the same local time, including unknown dates.
+    struct Position {
+        size_t total = 0;
+        size_t newest_first = 0;
+    };
+    std::map<std::string, Position> labels;
+    for (const auto& backup : out) ++labels[backup.label].total;
+    for (auto& backup : out) {
+        auto& position = labels.at(backup.label);
+        if (position.total > 1) {
+            backup.label += " (" + std::to_string(++position.newest_first) + " of " +
+                            std::to_string(position.total) + ")";
+        }
+    }
     return out;
 }
 
@@ -546,7 +561,8 @@ bool apply_save_restore(const fs::path& data, std::string& error) {
         if (ec) return fail(error, "the card was restored, but the request couldn't be removed", ec);
         const CardStage cleanup{stage};
         qilin::rt::log("saves: the memory card restored from %s", relative.c_str());
-        if (fs::is_directory(backup.parent_path(), ec) && !retain_backups(data, backup.parent_path(), error)) return false;
+        if (fs::is_directory(backup.parent_path(), ec) && !retain_backups(data, backup.parent_path(), error))
+            qilin::rt::log("saves: %s", error.c_str());
         error.clear();
         return true;
     };
