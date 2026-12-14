@@ -9,6 +9,7 @@
 // while the one before may still be in flight; an uploaded picture, or one
 // with effects (whose images are shared), waits for both.
 #include "qilin/host/display.hpp"
+#include "qilin/host/rumble.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -272,8 +273,7 @@ struct Display::Impl {
         uint32_t pressed = 0;     // button-down events collected for this poll
         int trigger_tap_l = 0, trigger_tap_r = 0;
         uint32_t analog_held = 0; // separate from the physical D-pad's buttons
-        uint16_t rumble_low = 0, rumble_high = 0;  // the strengths last asked of it
-        uint64_t rumble_refreshed = 0;             // when (SDL's ticks, ns)
+        RumbleOutput rumble;
         bool awaiting_release = false;
         uint64_t join_order = 0;  // first observed press, including while all ports are occupied
         bool gyro = false;      // it has a gyroscope, and it is on
@@ -398,13 +398,9 @@ struct Display::Impl {
         if (!has_focus() || p.excluded || !std::isfinite(low) || !std::isfinite(high)) low = high = 0.0f;
         const auto level = [](float v) { return static_cast<uint16_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 65535.0f)); };
         const uint16_t lo = level(low), hi = level(high);
-        const bool on = lo || hi;
-        const uint64_t now = SDL_GetTicksNS();
-        if (lo == p.rumble_low && hi == p.rumble_high && (!on || now - p.rumble_refreshed < 100'000'000)) return;
-        if (SDL_RumbleGamepad(p.pad, lo, hi, on ? 300 : 0)) {
-            p.rumble_low = lo, p.rumble_high = hi;
-            p.rumble_refreshed = now;
-        }
+        p.rumble.update(SDL_GetTicks(), lo, hi, [&](Uint16 low, Uint16 high) {
+            return SDL_RumbleGamepad(p.pad, low, high, low || high ? 300 : 0);
+        });
     }
     float stick_x = 0, stick_y = 0, left_x = 0, left_y = 0;  // the sticks, dead zone removed, y up
     float left_trigger = 0, right_trigger = 0;
