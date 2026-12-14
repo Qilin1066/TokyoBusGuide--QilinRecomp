@@ -780,6 +780,7 @@ int run(int argc, char** argv) {
         double fps_next = fps_every;
         uint64_t frames_logged = 0, vif1_logged = 0, vblanks_logged = 0;
         auto last = std::chrono::steady_clock::now();
+        bool wait_wheel_release = false;
         std::vector<std::string> unknown;
         ControlTable controls = control_table(settings, [&](const std::string& k) { return display.key_code(k.c_str()); }, unknown);
         for (const std::string& k : unknown) qilin::rt::log("settings: no key named %s", k.c_str());
@@ -857,12 +858,22 @@ int run(int argc, char** argv) {
             display.triggers(in.left_trigger, in.right_trigger);
             const bool menu_open = menu.ok() && menu.is_open();
             std::unique_lock iop_lock(g_iop_mutex);
-            PadState pad = menu_open ? PadState{} : compose(controls, in);
+            if (menu_open) display.wait_for_gameplay_release();
+            const bool block_pad = menu_open || !display.focused() || display.gameplay_input_blocked();
+            PadState pad = block_pad ? PadState{} : compose(controls, in);
             if (!menu_open) apply_script(script, t, pad);
             iop.pads().set_input(0, pad);
             // The steering wheel (docs/wheels.md): tbg2's own LGDEV, or as the pad.
             const auto now = std::chrono::steady_clock::now();
             WheelState w = wheel.poll(std::chrono::duration<float>(now - last).count());
+            const bool wheel_inactive = menu_open || !display.focused();
+            if (wheel_inactive) wait_wheel_release = true;
+            const bool block_wheel = wait_wheel_release;
+            if (!wheel_inactive && (!w.connected ||
+                (std::abs(w.steering) <= 0.15f && w.accelerator <= 0.10f && w.brake <= 0.10f && !w.buttons && !w.extra)))
+                wait_wheel_release = false;
+            wheel.pause(block_wheel);
+            if (block_wheel) w = WheelState{.connected = w.connected};
             if (!menu_open) script.events.apply(g_clock_ticks.load(std::memory_order_relaxed), w);
             last = now;
             if (tbg2 && settings.wheel.tbg2_mode == "lgdev") {
@@ -872,12 +883,11 @@ int run(int argc, char** argv) {
                 iop.pads().set_wheel(0, w, settings.wheel.pad);
                 wheel.set_force({});
             }
-            wheel.pause(menu_open || !display.focused());
             const iop::Rumble r = iop.pads().rumble(0);
             iop_lock.unlock();
             float low = 0, high = 0;
             rumble_strengths(settings, r.small_motor, r.large_motor, low, high);
-            display.rumble(low, high);
+            display.rumble(block_pad ? 0.0f : low, block_pad ? 0.0f : high);
             bool presented = false;
             {
                 const std::lock_guard use(shown_use);

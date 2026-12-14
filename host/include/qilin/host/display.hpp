@@ -102,6 +102,9 @@ public:
     // another window has it, the buttons, keys and pads all read as nothing
     // held, and no pad rumbles.
     bool focused() const;
+    // Keep raw input available to the menu while gameplay waits for neutral controls.
+    void wait_for_gameplay_release();
+    bool gameplay_input_blocked() const;
     // iPadOS and iOS: the app isn't in front (the system's "will enter the
     // background" until "did enter the foreground", as of the last poll).
     // Nothing is presented meanwhile (the system allows no GPU work there);

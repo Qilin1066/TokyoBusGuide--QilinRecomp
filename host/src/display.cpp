@@ -407,6 +407,7 @@ struct Display::Impl {
     unsigned deadzone = 25;  // the sticks' (set_stick_deadzone)
     float gyro[3] = {};      // rad/s
     bool gyro_ready = false;
+    bool gameplay_release_pending = false;
     bool moved = false;
     float mouse_x = 0, mouse_y = 0;  // window pixels
     float mouse_dx = 0, mouse_dy = 0;  // moved since the last poll, window pixels
@@ -999,6 +1000,7 @@ bool Display::poll() {
     SDL_MouseButtonFlags mouse_pressed = 0;
     for (Impl::Pad& pad : d.pads) pad.pressed = pad.trigger_tap_l = pad.trigger_tap_r = 0;
     const auto clear_focus_input = [&] {
+        d.gameplay_release_pending = true;
         mouse_pressed = 0;
         d.buttons = 0, d.moved = false, d.mouse_right = false;
         d.mouse_dx = d.mouse_dy = 0;
@@ -1210,6 +1212,15 @@ bool Display::poll() {
     if (d.log_input && b != d.logged) say("input: buttons 0x%05x", b);
     d.logged = b;
     d.buttons = b;
+    if (d.gameplay_release_pending) {
+        int count = 0;
+        const bool* keys = d.window ? SDL_GetKeyboardState(&count) : nullptr;
+        const bool key_held = keys && std::any_of(keys, keys + count, [](bool down) { return down; });
+        const auto moved = [](float x, float y) { return x * x + y * y > 0.10f * 0.10f; };
+        const bool analog = moved(d.left_x, d.left_y) || moved(d.stick_x, d.stick_y) ||
+                            d.left_trigger > 0.10f || d.right_trigger > 0.10f;
+        if (!key_held && !b && !d.mouse_right && !analog) d.gameplay_release_pending = false;
+    }
     return true;
 }
 
@@ -1244,6 +1255,11 @@ bool Display::resize_headless(uint32_t width, uint32_t height) {
 double Display::refresh_rate() const { return window_refresh(impl_->window); }
 
 bool Display::focused() const { return impl_->has_focus(); }
+void Display::wait_for_gameplay_release() {
+    impl_->gameplay_release_pending = true;
+    rumble(false);
+}
+bool Display::gameplay_input_blocked() const { return impl_->gameplay_release_pending; }
 bool Display::in_background() const { return impl_->background; }
 Display::PadState Display::pad_state() const { return pad_state(0); }
 Display::PadState Display::pad_state(unsigned player) const {
