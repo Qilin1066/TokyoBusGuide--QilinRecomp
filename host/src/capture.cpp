@@ -102,6 +102,16 @@ bool publish_capture_windows(const std::filesystem::path& stage, const std::file
 }
 #endif
 
+#if !defined(_WIN32)
+bool sync_descriptor(int fd) {
+    int result;
+    do {
+        result = fsync(fd);
+    } while (result == -1 && errno == EINTR);
+    return result == 0;
+}
+#endif
+
 void remove_staging_file(const std::filesystem::path& path) {
 #if defined(_WIN32)
     for (int attempt = 0;; ++attempt) {
@@ -142,9 +152,13 @@ bool sync_capture(std::FILE* file) {
 #else
     const int fd = fileno(file);
 #if defined(__APPLE__) && defined(F_FULLFSYNC)
-    if (fcntl(fd, F_FULLFSYNC) == 0) return true;
+    int result;
+    do {
+        result = fcntl(fd, F_FULLFSYNC);
+    } while (result == -1 && errno == EINTR);
+    if (result == 0) return true;
 #endif
-    return fsync(fd) == 0;
+    return sync_descriptor(fd);
 #endif
 }
 }  // namespace
@@ -331,7 +345,7 @@ bool TarWriter::close() {
 #if !defined(_WIN32)
     if (ok_) {
         const int dir = open(file_.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (dir >= 0) { (void)fsync(dir); ::close(dir); }
+        if (dir >= 0) { (void)sync_descriptor(dir); ::close(dir); }
     }
 #endif
     return ok_;
