@@ -17,6 +17,7 @@
 #pragma once
 
 #include "qilin/host/menu_shortcut.hpp"
+#include "qilin/host/menu_preview_input.hpp"
 
 #include "pad_wheel_sdl.hpp"
 #include <cstdint>
@@ -89,6 +90,7 @@ public:
 
 private:
     qilin::MenuShortcut menu_shortcut_;
+    qilin::MenuPreviewInput preview_input_;
     bool handle(const void* sdl_event);
     void toggle();
     void close();
