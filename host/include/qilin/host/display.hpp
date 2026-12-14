@@ -51,6 +51,8 @@ public:
     // but those set_pad_excluded names. Nothing is held while another window
     // has the keyboard's focus.
     uint32_t buttons() const;
+    // Physical mouse input also remains available to the settings controls.
+    uint32_t buttons_for_menu() const;
     // A key by its SDL name ("X", "Space", "Left Shift"): a code for key_down,
     // or -1 if there's no such key. Whether it's held, as of the last poll
     // (never, headless).
