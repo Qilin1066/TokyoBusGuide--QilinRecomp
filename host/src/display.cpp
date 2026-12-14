@@ -1378,6 +1378,13 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
     // A drawn picture without effects can be recorded while the one before is in flight (the slot's own
     // fence only). An upload (one staging buffer) and the effects (one set of images) wait for both.
     const bool drawn_only = main.image && !rgba && (!second || (second->image && !rgba2));
+    VkRect2D placed{};
+    bool want_fsr = false;
+    const auto place_picture = [&](VkExtent2D size) {
+        placed = d.place(size, main.aspect, main.lines);
+        want_fsr = d.picture.fsr && d.picture.scaling != Scaling::integer &&
+                   d.post.fsr_upscales(main.w, main.h, placed.extent.width, placed.extent.height);
+    };
     if (d.window) {
         if (d.background || (SDL_GetWindowFlags(d.window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
             d.counting = false;  // the gap across a hidden window isn't a frame interval
@@ -1397,7 +1404,8 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
             d.present_stats.wait_ms += std::chrono::duration<double, std::milli>(PresentClock::now() - started).count();
         };
         // Without present-wait, keep one submission in low-latency FIFO.
-        const bool overlap = drawn_only && !d.picture.smaa && !d.picture.fsr &&
+        place_picture(d.extent);
+        const bool overlap = drawn_only && !d.picture.smaa && !want_fsr &&
                              (!d.vsync_built || !d.low_latency_built || d.gpu.present_wait);
         const VkResult fence = overlap ? vkWaitForFences(d.gpu.device, 1, &slot.done, VK_TRUE, remaining_ns(deadline))
                                        : d.wait_all(remaining_ns(deadline));
@@ -1436,6 +1444,7 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
         dst = d.target.image;
         dst_view = d.target.view;
         dst_size = {d.target.width, d.target.height};
+        place_picture(dst_size);
     }
     // From here the picture is drawn: the uploads into their staging buffers (no submission is reading them).
     if (rgba) {
@@ -1453,9 +1462,6 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
     // pixels are the point): what the look samples is their result, through the sampler the settings ask for (FSR's
     // smoothly: it is the size it's shown at). The second is always smooth: it is drawn smaller than it is. (The
     // fences were waited for: no set is in use.)
-    const VkRect2D placed = d.place(dst_size, main.aspect, main.lines);
-    const bool want_fsr = d.picture.fsr && d.picture.scaling != Scaling::integer && placed.extent.width && placed.extent.height &&
-                          (placed.extent.width > main.w || placed.extent.height > main.h);
     const Post::Result fx = d.post.prepare(main.image ? main.view : d.frame.view, main.image ? main.revision : d.upload_revision, main.w,
                                            main.h, d.picture.smaa, want_fsr, placed.extent.width, placed.extent.height, d.picture.sharpness);
     const VkDescriptorImageInfo ii[2]{
