@@ -388,6 +388,21 @@ int main() {
         check(show_pixel(), "presentation resumes after the window returns");
         check(d.frame_times().size() == frames, "time spent hidden does not become a frame interval");
 
+        // The app may skip all draws while hidden. Send both visibility
+        // events together without hiding the native test window.
+        SDL_Event visibility{};
+        visibility.window.windowID = SDL_GetWindowID(test_window);
+        visibility.type = SDL_EVENT_WINDOW_HIDDEN;
+        check(SDL_PushEvent(&visibility), "queue hide without an intervening present");
+        visibility.type = SDL_EVENT_WINDOW_SHOWN;
+        check(SDL_PushEvent(&visibility), "queue show before the same poll");
+        const auto before_visibility_gap = d.frame_times().size();
+        check(show_pixel() && d.frame_times().size() == before_visibility_gap,
+              "a visibility gap with no draw is not counted as a slow frame");
+        const auto after_visibility_gap = d.frame_times().size();
+        check(show_pixel() && d.frame_times().size() == after_visibility_gap + 1,
+              "consecutive visible frames still contribute to timing");
+
         // A renderer-owned image uses the two submission slots in the
         // window path. Also switch to an effect and back with work queued.
         h::Gpu& gpu = d.gpu();
