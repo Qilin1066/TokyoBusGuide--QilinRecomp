@@ -83,6 +83,34 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - `TOKYOBUS_VU_RECORD` / `TOKYOBUS_VU_REPLAY` (development aids): record VU1 runs from a game session, replay them with
   another build's translations and compare bit for bit.
 
+## [0.1.2] - 2026-12-14
+
+- Fix Windows launchers reporting a complete player kit as incomplete
+- Fix a compiler error in the desktop launcher build
+- Handle long Windows launcher input and tool paths
+- Fix Windows launcher reopening player kit files
+- Publish display state only after a successful present
+- Recover playback across audio device and queue changes
+- Journal Tokyo Bus Guide memory card folder swaps
+- Protect Tokyo Bus Guide memory cards during snapshot and restore staging
+- Keep the active Android game intact until its replacement is ready
+- Recover Android on-device builds and serialize game imports
+- Complete requested captures and report missing output at shutdown
+- Report accepted window presents in playback diagnostics
+- Preserve pending F9 reports on exit and track accepted presents
+- Finish F9 reports with the readable frames collected
+- Keep settings navigation in focus and consume picture preview presses
+- Route Escape to active settings widgets and reset menu state between visits
+- Track settings shortcuts in event order and honor binding deadlines
+- Keep settings menus usable after resizing, reopening and controller changes
+- Fix Vulkan settings menu initialization and format recovery
+- Select a compute-capable Vulkan queue from complete device lists
+- Fix swapchain capture policy and reject oversized headless resizes
+- Honor screenshot cancellation and complete requests on window close
+- Use FSR only for supported viewport upscaling
+- Synchronize frame readback and skip targets without rendered pixels
+- Match texture packs by dimensions and hash
+
 ## [0.1.1] - 2026-12-14
 
 ### Fixed
