@@ -606,6 +606,7 @@ struct Display::Impl {
               "vkGetPhysicalDeviceSurfaceSupportKHR");
         if (!can) die("%s can't show the window any more (it is on a display another graphics adapter drives?)", gpu.name.c_str());
         need_rebuild = true;
+        suboptimal_rebuilds = 0;
         waitable_id = 0;
         say("the window's surface was lost: made again");
     }
@@ -1026,11 +1027,13 @@ bool Display::poll() {
             clear_focus_input();
         }
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return false;
-        // A new size, or a display with another mode or scale (moved, or changed under it): a new swapchain.
+        const bool fullscreen_event = e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || e.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN;
+        const bool display_event = e.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED || e.type == SDL_EVENT_DISPLAY_ORIENTATION;
         if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
-            e.type == SDL_EVENT_WINDOW_RESTORED || e.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED)
+            e.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED || e.type == SDL_EVENT_WINDOW_RESTORED || fullscreen_event ||
+            (display_event && e.display.displayID == SDL_GetDisplayForWindow(d.window)))
             d.need_rebuild = true, d.suboptimal_rebuilds = 0;
-        if (e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || e.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) d.fullscreen_changed = true;
+        if (fullscreen_event) d.fullscreen_changed = true;
 #if defined(QILIN_IOS)
         // iPadOS allows no GPU work in the background: from "will enter the
         // background" (the app no longer in front: Control Centre, a call,
@@ -1527,7 +1530,10 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
                 d.need_rebuild = true;
             }
         }
-        else if (!d.surface_ready(presented, "vkQueuePresentKHR")) return false;
+        else {
+            if (!d.surface_ready(presented, "vkQueuePresentKHR")) return false;
+            d.suboptimal_rebuilds = 0;
+        }
         d.waitable_id = id;
         d.surfaces_lost = 0;
         ++d.present_stats.presents;
