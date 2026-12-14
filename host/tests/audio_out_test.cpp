@@ -68,7 +68,11 @@ int main() {
         out.put(nullptr, 0);
         check(out.playing() && out.queued_frames() == 0, "an empty put can reopen the device without queueing audio");
         out.put(block.data(), kBlock);
-        check(out.queued_frames() == kPrime, "the first real block still uses the remembered prime");
+        check(out.queued_frames() == 0, "an audio block produced while paused is discarded");
+        out.set_paused(false);
+        out.stop_device_for_test();
+        out.put(block.data(), kBlock);
+        check(out.queued_frames() == kPrime, "the first block after resume still uses the remembered prime");
     }
     {
         AudioOut out(48000);
@@ -82,7 +86,7 @@ int main() {
     }
     {
         AudioOut out(48000);
-        out.set_paused(true);
+        out.stop_device_for_test();  // freeze playback without suppressing producer input
         const std::vector<int16_t> backlog(2 * kPrime, 2000);
         out.push(backlog.data(), kPrime, 48000);
         check(out.queued_frames() == kPrime, "the pushed queue has a backlog");

@@ -350,6 +350,7 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
         die("sound: an invalid buffer to play (%s, %zu frames at %u Hz)", lr ? "samples" : "no samples", frames, rate);
     const std::lock_guard device_lock(device_mutex_);
     if (!stream_) rate_ = rate;  // (a stream opened now is opened at it)
+    if (paused_) return;
     if (!ready()) {
         outage_us_.fetch_add(static_cast<uint64_t>(double(frames) * 1e6 / double(rate)), std::memory_order_relaxed);
         return;
@@ -405,13 +406,33 @@ void AudioOut::set_volume(unsigned percent, bool muted) {
 void AudioOut::set_paused(bool paused) {
     const std::lock_guard device_lock(device_mutex_);
     if (paused == paused_) return;
-    paused_ = paused;  // kept for a device opened again meanwhile (try_open)
-    if (!stream_) return;
-    if (!(paused ? SDL_PauseAudioStreamDevice(stream_) : SDL_ResumeAudioStreamDevice(stream_)))
-        mark_failed(paused ? "cannot pause the device" : "cannot resume the device");
+    paused_ = paused;  // a replacement opens in the same state
     silent_ = 0;
     checked_ns_ = SDL_GetTicksNS();
     feeds_seen_ = feeds_.load(std::memory_order_relaxed);
+    if (!stream_ || (!paused && failed_.load(std::memory_order_acquire))) return;
+    if (!(paused ? SDL_PauseAudioStreamDevice(stream_) : SDL_ResumeAudioStreamDevice(stream_))) {
+        if (paused) mark_failed("cannot pause the device");
+        else mark_failed("cannot resume the device");
+    }
+    if (!paused) return;
+
+    const StreamLock stream_lock(stream_);
+    if (!stream_lock) {
+        mark_failed("cannot lock the audio stream");
+        return;
+    }
+    // A resumed game starts with fresh samples, including the SDL buffer.
+    queue_.clear();
+    smoothed_ms_ = target_ms_;
+    ratio_ = 1.0;
+    ratio_ppm_.store(1000000, std::memory_order_relaxed);
+    expecting_.store(false, std::memory_order_relaxed);
+    last_pull_.store(0, std::memory_order_relaxed);
+    started_ = false;
+    fresh_ = true;
+    if (!SDL_ClearAudioStream(stream_)) mark_failed("cannot clear audio on pause");
+    if (!SDL_SetAudioStreamFrequencyRatio(stream_, 1.0f)) mark_failed("cannot reset playback speed on pause");
 }
 
 AudioOut::Stats AudioOut::take_stats() {
@@ -441,6 +462,7 @@ void AudioOut::put(const int16_t* lr, size_t frames, size_t prime_frames) {
         die("sound: too many frames to put at once (%zu samples, %zu priming frames)", frames, prime_frames);
     const std::lock_guard device_lock(device_mutex_);
     if (prime_frames) primed_ = prime_frames;
+    if (paused_) { (void)ready(); return; }
     if (!stream_) rate_ = paced_rate_;
     if (!ready()) {
         outage_us_.fetch_add(static_cast<uint64_t>(double(frames) * 1e6 / double(paced_rate_)), std::memory_order_relaxed);
