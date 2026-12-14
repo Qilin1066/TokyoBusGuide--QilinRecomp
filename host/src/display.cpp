@@ -436,6 +436,7 @@ struct Display::Impl {
     // last uploaded, ready to sample (the copy is recorded with the drawing that first shows it).
     Src last, last_second;
     bool last_had_second = false, shown_any = false;
+    bool headless_pixels_ready = false;
     Src last_upload, last_upload_second;
     bool last_upload_had_second = false, uploaded_any = false;
     uint64_t upload_revision = 0;  // the uploaded frame's contents (SMAA's and FSR's results kept while it stays)
@@ -1250,6 +1251,7 @@ bool Display::resize_headless(uint32_t width, uint32_t height) {
     d.target = Image::create(d.gpu, width, height, kFrameFormat,
                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     d.options.width = width, d.options.height = height;
+    d.headless_pixels_ready = false;
     return true;
 }
 double Display::refresh_rate() const { return window_refresh(impl_->window); }
@@ -1335,6 +1337,18 @@ void Display::rumble(float low, float high) {
 void Display::rumble(unsigned player, float strength) {
     Impl& d = *impl_;
     if (Impl::Pad* p = player < Impl::kPlaces ? d.at_place(player) : nullptr) d.rumble_pad(*p, strength, strength);
+}
+
+static void readback_to_host(VkCommandBuffer cmd) {
+    VkMemoryBarrier2 host{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    host.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    host.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    host.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    host.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.memoryBarrierCount = 1;
+    dep.pMemoryBarriers = &host;
+    vkCmdPipelineBarrier2(cmd, &dep);
 }
 
 bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const uint8_t* rgba2) {
@@ -1464,7 +1478,7 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
         readers.swap(d.window_readers);
         const bool rgba_swap = d.swap_format == VK_FORMAT_R8G8B8A8_UNORM || d.swap_format == VK_FORMAT_R8G8B8A8_SRGB;
         if (d.swap_copyable && (bgra || rgba_swap))
-            read_buf = Buffer::host_visible(d.gpu, VkDeviceSize{dst_size.width} * dst_size.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            read_buf = Buffer::readback(d.gpu, VkDeviceSize{dst_size.width} * dst_size.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     }
 
     VkResult presented = VK_SUCCESS;
@@ -1485,6 +1499,7 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
             region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             region.imageExtent = {dst_size.width, dst_size.height, 1};
             vkCmdCopyImageToBuffer(slot.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, read_buf.buffer, 1, &region);
+            readback_to_host(slot.cmd);
             transition(slot.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         }
         check(vkEndCommandBuffer(slot.cmd), "vkEndCommandBuffer");
@@ -1506,6 +1521,7 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
             si.pSignalSemaphoreInfos = &signal;
         }
         check(vkQueueSubmit2(d.gpu.queue, 1, &si, slot.done), "vkQueueSubmit2");
+        if (!d.window) d.headless_pixels_ready = true;
         if (d.window) {
             VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
             pi.waitSemaphoreCount = 1;
@@ -1530,6 +1546,7 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
     if (read_buf.buffer) {
         check(vkWaitForFences(d.gpu.device, 1, &slot.done, VK_TRUE, UINT64_MAX), "vkWaitForFences");
         if (shown) {
+            read_buf.invalidate(d.gpu, 0, read_buf.size);
             const auto* p = static_cast<const uint8_t*>(read_buf.mapped);
             pixels.assign(p, p + read_buf.size);
             if (bgra)
@@ -1669,6 +1686,7 @@ Gpu& Display::gpu() { return impl_->gpu; }
 std::vector<uint8_t> Display::read_back() {
     Impl& d = *impl_;
     if (d.window) die("read_back is for headless displays");
+    if (!d.headless_pixels_ready) return {};
     check(d.wait_all(UINT64_MAX), "vkWaitForFences");
     const Impl::Submission& slot = d.latest_submission();
     Buffer out = Buffer::readback(d.gpu, VkDeviceSize{d.target.width} * d.target.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
@@ -1680,16 +1698,7 @@ std::vector<uint8_t> Display::read_back() {
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     region.imageExtent = {d.target.width, d.target.height, 1};
     vkCmdCopyImageToBuffer(slot.cmd, d.target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out.buffer, 1, &region);
-    // (The copy's writes made visible to the host's reads below.)
-    VkMemoryBarrier2 host{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-    host.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-    host.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    host.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
-    host.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
-    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    dep.memoryBarrierCount = 1;
-    dep.pMemoryBarriers = &host;
-    vkCmdPipelineBarrier2(slot.cmd, &dep);
+    readback_to_host(slot.cmd);
     check(vkEndCommandBuffer(slot.cmd), "vkEndCommandBuffer");
     VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     cbi.commandBuffer = slot.cmd;
