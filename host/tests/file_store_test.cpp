@@ -88,6 +88,22 @@ int main() {
         check(written && io::read_file(briefly_locked, bytes) && bytes == "after",
               "a completed save survives a temporary reader on Windows");
     }
+    const auto staged_file = dir / "first-save.stage";
+    const auto first_save = dir / "first-save.bin";
+    check(io::atomic_write(staged_file, "first save"), "new save lock fixture contents");
+    const HANDLE staged_reader = CreateFileW(staged_file.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                            nullptr, OPEN_EXISTING, 0, nullptr);
+    check(staged_reader != INVALID_HANDLE_VALUE, "new save lock fixture handle");
+    if (staged_reader != INVALID_HANDLE_VALUE) {
+        std::thread release([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            CloseHandle(staged_reader);
+        });
+        const bool written = io::atomic_replace_staged(staged_file, first_save);
+        release.join();
+        check(written && !fs::exists(staged_file) && io::read_file(first_save, bytes) && bytes == "first save",
+              "a first save survives a temporary reader on its staging file");
+    }
 #endif
     bytes = "preserved";
     check(!io::read_file(file, bytes, &missing, 2) && !missing && bytes == "preserved", "oversized image refused before reading");

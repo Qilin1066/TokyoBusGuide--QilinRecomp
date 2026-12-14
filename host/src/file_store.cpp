@@ -80,9 +80,12 @@ bool publish_windows(const std::filesystem::path& source, const std::filesystem:
             (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION))
             return false;
         const DWORD attributes = GetFileAttributesW(destination.c_str());
-        if (attributes == INVALID_FILE_ATTRIBUTES ||
-            (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)))
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            // The staged file itself can be held briefly, even before the first save exists.
+            if (GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+        } else if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)) {
             return false;
+        }
         Sleep(10);
     }
 }
