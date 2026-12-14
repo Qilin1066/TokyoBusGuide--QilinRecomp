@@ -420,6 +420,24 @@ struct Display::Impl {
     // (asked of the swapchain once a read is first wanted: until then it's made as it always was).
     using WindowReader = std::function<void(std::vector<uint8_t>, uint32_t, uint32_t)>;
     std::vector<WindowReader> window_readers;
+    uint64_t window_read_epoch = 0;
+    bool window_closed = false;
+
+    void finish_window_reads(std::vector<WindowReader>& readers, uint64_t epoch,
+                             std::vector<uint8_t> pixels, uint32_t width, uint32_t height) {
+        for (size_t i = 0; i < readers.size() && epoch == window_read_epoch; ++i) {
+            if (window_closed) readers[i]({}, 0, 0);
+            else if (i + 1 == readers.size()) readers[i](std::move(pixels), width, height);
+            else readers[i](pixels, width, height);
+        }
+        readers.clear();
+    }
+
+    void close_window_reads() {
+        window_closed = true;
+        auto readers = std::exchange(window_readers, {});
+        finish_window_reads(readers, window_read_epoch, {}, 0, 0);
+    }
     bool want_copyable = false, swap_copyable = false, built_for_copy = false;
 
     // The picture's drawing.
@@ -993,6 +1011,7 @@ Display::~Display() {
 bool Display::poll() {
     Impl& d = *impl_;
     if (!d.window) return true;
+    if (d.window_closed) return false;
     SDL_Event e;
     d.moved = false;
     d.mouse_dx = d.mouse_dy = 0;
@@ -1031,7 +1050,10 @@ bool Display::poll() {
             accepts_presses = false;
             clear_focus_input();
         }
-        if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return false;
+        if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+            d.close_window_reads();
+            return false;
+        }
         const bool fullscreen_event = e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || e.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN;
         const bool display_event = e.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED || e.type == SDL_EVENT_DISPLAY_ORIENTATION;
         if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
@@ -1353,6 +1375,7 @@ static void readback_to_host(VkCommandBuffer cmd) {
 
 bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const uint8_t* rgba2) {
     Impl& d = *this;
+    if (d.window_closed) return false;
     if (second && inset_fraction <= 0) second = nullptr, rgba2 = nullptr;  // not wanted
     const auto valid_aspect = [](const Src& src) {
         return std::isfinite(src.aspect) && src.aspect > 0 ? src.aspect : float(src.w) / float(src.h);
@@ -1477,6 +1500,7 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
     vkUpdateDescriptorSets(d.gpu.device, second ? 2 : 1, wr, 0, nullptr);
 
     // read_window_next: the drawn image copied out before it is presented (where the swapchain allows it).
+    const uint64_t read_epoch = d.window_read_epoch;
     std::vector<WindowReader> readers;
     Buffer read_buf;
     const bool bgra = d.swap_format == VK_FORMAT_B8G8R8A8_UNORM || d.swap_format == VK_FORMAT_B8G8R8A8_SRGB;
@@ -1499,6 +1523,7 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
         check(vkBeginCommandBuffer(slot.cmd, &bi), "vkBeginCommandBuffer");
         d.record(slot, dst, dst_view, dst_size, d.window ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, main,
                  second, rgba != nullptr, rgba2 != nullptr, fx.reads_source);
+        if (read_buf.buffer && (read_epoch != d.window_read_epoch || d.window_closed)) read_buf.destroy(d.gpu);
         if (read_buf.buffer) {
             transition(slot.cmd, dst, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             VkBufferImageCopy region{};
@@ -1560,6 +1585,11 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
         }
         read_buf.destroy(d.gpu);
     }
+    if (read_epoch != d.window_read_epoch) readers.clear();
+    if (d.window_closed) {
+        d.finish_window_reads(readers, read_epoch, {}, 0, 0);
+        return false;
+    }
     if (!shown && !readers.empty()) {
         // Preserve request order if the frame was rejected and the overlay queued another capture.
         d.window_readers.insert(d.window_readers.begin(), std::make_move_iterator(readers.begin()),
@@ -1583,10 +1613,7 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
         d.hidden_next = {};
         ++d.present_stats.presents;
     }
-    for (size_t i = 0; i < readers.size(); ++i) {
-        if (i + 1 == readers.size()) readers[i](std::move(pixels), dst_size.width, dst_size.height);
-        else readers[i](pixels, dst_size.width, dst_size.height);
-    }
+    d.finish_window_reads(readers, read_epoch, std::move(pixels), dst_size.width, dst_size.height);
     return true;
 }
 
@@ -1726,10 +1753,11 @@ std::vector<uint8_t> Display::read_back() {
 void Display::read_window_next(std::function<void(std::vector<uint8_t> rgba, uint32_t width, uint32_t height)> done) {
     Impl& d = *impl_;
     if (!done) {
+        ++d.window_read_epoch;
         d.window_readers.clear();
         return;
     }
-    if (!d.window) {
+    if (!d.window || d.window_closed) {
         done({}, 0, 0);
         return;
     }
