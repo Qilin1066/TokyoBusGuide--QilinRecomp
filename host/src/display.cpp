@@ -751,7 +751,8 @@ struct Display::Impl {
         sci.compositeAlpha = (alpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
                                                                          : static_cast<VkCompositeAlphaFlagBitsKHR>(alpha & (0u - alpha));
         sci.presentMode = mode;
-        sci.clipped = VK_TRUE;
+        // Capture reads the whole image, even where another window covers it.
+        sci.clipped = swap_copyable ? VK_FALSE : VK_TRUE;
         sci.oldSwapchain = swapchain;
         wait_idle("vkDeviceWaitIdle before swapchain recreation");
         VkSwapchainKHR next = VK_NULL_HANDLE;
@@ -1267,6 +1268,10 @@ float Display::screen_aspect() const {
 bool Display::resize_headless(uint32_t width, uint32_t height) {
     Impl& d = *impl_;
     if (d.window || !width || !height) return false;
+    const auto& limits = d.gpu.properties.limits;
+    if (width > std::min({limits.maxImageDimension2D, limits.maxFramebufferWidth, limits.maxViewportDimensions[0]}) ||
+        height > std::min({limits.maxImageDimension2D, limits.maxFramebufferHeight, limits.maxViewportDimensions[1]}))
+        return false;
     if (d.options.width == width && d.options.height == height) return true;
     d.wait_idle("vkDeviceWaitIdle");
     d.target.destroy(d.gpu);
@@ -1755,6 +1760,7 @@ void Display::read_window_next(std::function<void(std::vector<uint8_t> rgba, uin
     if (!done) {
         ++d.window_read_epoch;
         d.window_readers.clear();
+        if (!d.swapchain || !d.built_for_copy) d.want_copyable = false;
         return;
     }
     if (!d.window || d.window_closed) {
