@@ -9,6 +9,7 @@
 // while the one before may still be in flight; an uploaded picture, or one
 // with effects (whose images are shared), waits for both.
 #include "qilin/host/display.hpp"
+#include "qilin/host/refresh_rate.hpp"
 #include "qilin/host/rumble.hpp"
 
 #include <SDL3/SDL.h>
@@ -84,8 +85,7 @@ double window_refresh(SDL_Window* window) {
     if (!window) return 0.0;
     const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
     if (!mode) return 0.0;
-    return mode->refresh_rate_numerator && mode->refresh_rate_denominator
-        ? double(mode->refresh_rate_numerator) / double(mode->refresh_rate_denominator) : double(mode->refresh_rate);
+    return display_refresh(mode->refresh_rate_numerator, mode->refresh_rate_denominator, mode->refresh_rate).hz();
 }
 
 std::chrono::nanoseconds wait_budget(double refresh) {
@@ -617,8 +617,8 @@ struct Display::Impl {
     void wait_hidden() {
         constexpr auto kPeriod = std::chrono::nanoseconds(16'683'350);
         const auto now = std::chrono::steady_clock::now();
-        if (hidden_next < now - kPeriod * 4) hidden_next = now;  // the start, or after a stall
         hidden_next += kPeriod;
+        if (hidden_next <= now) hidden_next = now + kPeriod;  // do not burst through missed ticks
         std::this_thread::sleep_until(hidden_next);
     }
 
@@ -1017,8 +1017,10 @@ bool Display::poll() {
         // Reset here even if hide and show are delivered in the same poll.
         if (e.type == SDL_EVENT_WINDOW_HIDDEN || e.type == SDL_EVENT_WINDOW_SHOWN ||
             e.type == SDL_EVENT_WINDOW_MINIMIZED || e.type == SDL_EVENT_WINDOW_RESTORED ||
-            e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_DID_ENTER_FOREGROUND)
+            e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
             d.counting = false;
+            d.hidden_next = {};
+        }
         if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_DID_ENTER_FOREGROUND)
             refresh_pads = true;
         // Clear input even when focus returns before this poll drains the queue.
@@ -1536,6 +1538,7 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
         }
         d.waitable_id = id;
         d.surfaces_lost = 0;
+        d.hidden_next = {};
         ++d.present_stats.presents;
     }
     for (size_t i = 0; i < readers.size(); ++i) {
@@ -1548,7 +1551,10 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
 void Display::present(uint32_t width, uint32_t height, const uint8_t* rgba, float aspect, uint32_t lines) {
     Impl& d = *impl_;
     const uint32_t most = d.gpu.properties.limits.maxImageDimension2D;
-    if (!rgba || !width || !height || width > most || height > most) return;
+    if (!rgba || !width || !height || width > most || height > most) {
+        d.counting = false;
+        return;
+    }
     if (d.show({VK_NULL_HANDLE, VK_NULL_HANDLE, width, height, aspect, lines, 0}, nullptr, rgba, nullptr)) d.count_new();
 }
 
@@ -1556,7 +1562,10 @@ bool Display::present_image(VkImage image, VkImageView view, uint32_t width, uin
                             bool new_picture, uint64_t source_revision) {
     Impl& d = *impl_;
     const auto limit = d.gpu.properties.limits.maxImageDimension2D;
-    if (!image || !view || !width || !height || width > limit || height > limit) return false;
+    if (!image || !view || !width || !height || width > limit || height > limit) {
+        d.counting = false;
+        return false;
+    }
     if (!new_picture) d.counting = false;  // a paused menu isn't a frame time
     if (!d.show({image, view, width, height, aspect, lines, source_revision}, nullptr, nullptr, nullptr)) return false;
     if (new_picture) d.count_new();
@@ -1567,7 +1576,10 @@ void Display::present_pair(const Frame& main, const Frame& second) {
     Impl& d = *impl_;
     const uint32_t most = d.gpu.properties.limits.maxImageDimension2D;
     const auto fits = [most](const Frame& f) { return f.rgba && f.width && f.height && f.width <= most && f.height <= most; };
-    if (!fits(main)) return;
+    if (!fits(main)) {
+        d.counting = false;
+        return;
+    }
     const Impl::Src b{VK_NULL_HANDLE, VK_NULL_HANDLE, second.width, second.height, second.aspect, second.lines, 0};
     const bool with_second = fits(second);
     if (d.show({VK_NULL_HANDLE, VK_NULL_HANDLE, main.width, main.height, main.aspect, main.lines, 0}, with_second ? &b : nullptr,
@@ -1581,7 +1593,10 @@ void Display::present_images(const Drawn& main, const Drawn& second) {
     const auto fits = [limit](const Drawn& frame) {
         return frame.image && frame.view && frame.width && frame.height && frame.width <= limit && frame.height <= limit;
     };
-    if (!fits(main)) return;
+    if (!fits(main)) {
+        d.counting = false;
+        return;
+    }
     const Impl::Src b{second.image, second.view, second.width, second.height, second.aspect, second.lines, 0};
     if (d.show({main.image, main.view, main.width, main.height, main.aspect, main.lines, 0}, fits(second) ? &b : nullptr, nullptr,
                nullptr))
@@ -1715,8 +1730,7 @@ static const SDL_DisplayMode* even_mode(SDL_DisplayID id, const Picture& p, std:
     const SDL_DisplayMode* desk = SDL_GetDesktopDisplayMode(id);
     if (!desk || p.variable_refresh || !p.match_refresh || !p.vsync) return nullptr;
     const auto even = [](const SDL_DisplayMode& m) {
-        const double hz = m.refresh_rate_numerator && m.refresh_rate_denominator
-                              ? double(m.refresh_rate_numerator) / double(m.refresh_rate_denominator) : double(m.refresh_rate);
+        const double hz = display_refresh(m.refresh_rate_numerator, m.refresh_rate_denominator, m.refresh_rate).hz();
         for (int k = 1; k <= 8; ++k)
             if (std::fabs(hz / k - 60.0) <= 0.3 || std::fabs(hz / k - 59.94) <= 0.3) return true;
         return false;
