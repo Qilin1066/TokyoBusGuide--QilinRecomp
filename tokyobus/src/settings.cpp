@@ -1,5 +1,6 @@
 // The settings file and the controller from its bindings (settings.hpp). Runtime code: no std::format.
 #include "settings.hpp"
+#include "qilin/host/settings_storage.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -666,7 +667,7 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     const std::string name = qilin::utf8_path(file);
     std::string text;
     bool missing = false;
-    if (host::read_file(file, text, &missing)) {
+    if (qilin::settings_io::read_text(file, text, missing)) {
         Settings s;
         std::string error;
         if (parse_settings(text, s, error)) {
@@ -678,18 +679,17 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         // kept beside it as tokyobus.ini.bad.
         std::vector<std::string> errors;
         s = parse_settings_keeping_going(text, errors);
-        std::filesystem::path bad = file;
-        bad += ".bad";
-        const bool backed_up = host::atomic_write(bad, text);
+        const auto bad = qilin::settings_io::keep_bad_copy(file, text);
+        const bool backed_up = !bad.empty();
         if (!backed_up)
-            qilin::rt::log("settings: cannot back up %s to %s; the original file was kept", name.c_str(), qilin::utf8_path(bad).c_str());
+            qilin::rt::log("settings: cannot back up %s; the original file was kept", name.c_str());
         for (const std::string& e : errors) qilin::rt::log("settings: %s, %s: left at its default", name.c_str(), e.c_str());
         const bool kept = backed_up && save_settings(folder, s);
         qilin::rt::log("settings: %zu line%s of %s didn't read%s", errors.size(), errors.size() == 1 ? "" : "s", name.c_str(),
-                       kept ? " (the file as it was is tokyobus.ini.bad; the rest is kept)" : "");
+                       kept ? " (the original is kept beside it; the rest is kept)" : "");
         if (problems) {
             problems->push_back("tokyobus.ini: " + std::to_string(errors.size()) + (errors.size() == 1 ? " line" : " lines") +
-                                " didn't read and went back to the default" + (backed_up ? " (the old file is tokyobus.ini.bad)" : "") + ":");
+                                " didn't read and went back to the default" + (backed_up ? " (the old file is " + qilin::utf8_path(bad.filename()) + ")" : "") + ":");
             if (!kept) problems->push_back("  The settings file could not be repaired on disk.");
             for (size_t i = 0; i < errors.size() && i < 3; ++i) problems->push_back("  " + errors[i]);
             if (errors.size() > 3) problems->push_back("  ... (the log has the rest)");
