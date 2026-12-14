@@ -122,8 +122,7 @@ bool AudioOut::try_open() {
     // The device asked for, by name; the default (and SDL then follows the system's) otherwise.
     SDL_AudioDeviceID id = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
     using_.clear();
-    const bool prefer_default = std::exchange(fallback_, false);
-    if (!device_.empty() && !prefer_default) {
+    if (!device_.empty() && !fallback_) {
         int n = 0;
         if (SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&n)) {
             for (int i = 0; i < n; ++i)
@@ -138,33 +137,47 @@ bool AudioOut::try_open() {
     const auto callback = [](void* self, SDL_AudioStream* stream, int additional, int total) {
         static_cast<AudioOut*>(self)->feed(stream, additional, total);
     };
-    stream_ = SDL_OpenAudioDeviceStream(id, &spec, callback, this);
-    if (stream_ && id != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) using_ = device_;
-    if (!stream_ && id != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) {
-        // (Connected, but it won't open: the default, as Billy Hatcher's.)
-        note("sound: can't open \"" + device_ + "\": " + SDL_GetError() + " (trying the default)");
-        stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, callback, this);
+    const auto start_stream = [&](SDL_AudioDeviceID output) {
+        stream_ = SDL_OpenAudioDeviceStream(output, &spec, callback, this);
+        if (!stream_) return false;
+        SDL_AudioSpec card{};
+        int piece = 0;
+        device_period_ms_ = 0;
+        device_frames_ = 0;
+        if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream_), &card, &piece) && card.freq > 0 && piece > 0) {
+            device_period_ms_ = double(piece) * 1000.0 / double(card.freq);
+            // The card's buffer, in this stream's frames: what it takes at a time until it has said (pull_frames).
+            device_frames_ = static_cast<size_t>(std::llround(double(piece) * double(rate_) / double(card.freq)));
+        }
+        last_pull_.store(0, std::memory_order_relaxed);
+        target_ms_ = std::max(kTargetMs, 2.0 * device_period_ms_ + 10.0);
+        smoothed_ms_ = target_ms_;
+        ratio_ = 1;
+        ratio_ppm_.store(1000000, std::memory_order_relaxed);
+        queue_.set_limits(frames_of(target_ms_, rate_), frames_of(2.0 * target_ms_, rate_));
+        failed_.store(false, std::memory_order_release);
+        if (SDL_SetAudioStreamGain(stream_, gain_) &&
+            (paused_ || SDL_ResumeAudioStreamDevice(stream_))) return true;
+
+        // Destroying a failed stream can itself make SDL calls. Preserve the
+        // reason it could not start before trying the other output.
+        const std::string error = SDL_GetError();
+        SDL_DestroyAudioStream(stream_);
+        stream_ = nullptr;
+        SDL_SetError("%s", error.c_str());
+        return false;
+    };
+    if (id != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) {
+        if (start_stream(id)) using_ = device_;
+        else note("sound: can't start the requested output: " + device_ + ": " + SDL_GetError() + " (trying the default)");
     }
-    if (!stream_) { unavailable("there is no sound output device"); close(); return false; }
-    SDL_AudioSpec card{};
-    int piece = 0;
-    device_period_ms_ = 0;
-    device_frames_ = 0;
-    if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream_), &card, &piece) && card.freq > 0 && piece > 0) {
-        device_period_ms_ = double(piece) * 1000.0 / double(card.freq);
-        // The card's buffer, in this stream's frames: what it takes at a time until it has said (pull_frames).
-        device_frames_ = static_cast<size_t>(std::llround(double(piece) * double(rate_) / double(card.freq)));
+    if (!stream_ && !start_stream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK)) {
+        unavailable("there is no usable sound output device");
+        close();
+        return false;
     }
-    last_pull_.store(0, std::memory_order_relaxed);
-    target_ms_ = std::max(kTargetMs, 2.0 * device_period_ms_ + 10.0);
-    smoothed_ms_ = target_ms_;
-    ratio_ = 1;
-    ratio_ppm_.store(1000000, std::memory_order_relaxed);
-    queue_.set_limits(frames_of(target_ms_, rate_), frames_of(2.0 * target_ms_, rate_));
-    failed_.store(false, std::memory_order_release);
-    if (!SDL_SetAudioStreamGain(stream_, gain_) || (!paused_ && !SDL_ResumeAudioStreamDevice(stream_))) {
-        unavailable("the playback device won't start"); close(); return false;
-    }
+    // Keep a fallback pending until a replacement actually starts.
+    fallback_ = false;
     fresh_ = true;
     silent_ = 0;
     checked_ns_ = SDL_GetTicksNS();
