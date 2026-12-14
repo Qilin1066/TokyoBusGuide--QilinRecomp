@@ -191,7 +191,7 @@ std::optional<uint64_t> shot_due(uint64_t presented) {
     const uint64_t tick = g_clock_ticks.load(std::memory_order_relaxed);
     return g_shot_schedule.due(tick, g_frame_clock ? tick : presented, g_shot_every);
 }
-bool save_shot(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t n) {
+bool save_shot(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t n, bool preserve_existing = false) {
     if (!rgba || !width || !height) return false;
     const uint64_t pixels = uint64_t(width) * height;
     if (pixels > SIZE_MAX / 4) qilin::rt::fatal("TOKYOBUS_SHOTS: picture is too large");
@@ -201,7 +201,10 @@ bool save_shot(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t n)
     std::snprintf(suffix, sizeof suffix, "_%05llu.bmp", static_cast<unsigned long long>(n));
     auto path = g_shots;
     path += suffix;
-    if (!qilin::host::atomic_write(path, bmp))
+    const bool written = preserve_existing
+        ? !qilin::host::atomic_write_unique(path, [&](std::FILE* f) { return std::fwrite(bmp.data(), 1, bmp.size(), f) == bmp.size(); }).empty()
+        : qilin::host::atomic_write(path, bmp);
+    if (!written)
         qilin::rt::fatal("TOKYOBUS_SHOTS: can't write %s", qilin::utf8_path(path).c_str());
     return true;
 }
@@ -790,7 +793,7 @@ int run(int argc, char** argv) {
                     last_window_shot_key = key;
                     display.read_window_next([key](std::vector<uint8_t> rgba, uint32_t w, uint32_t h) {
                         if (rgba.empty()) qilin::rt::log("TOKYOBUS_MENU: window_shot: the window's images can't be read");
-                        else save_shot(rgba.data(), w, h, key);
+                        else save_shot(rgba.data(), w, h, key, true);
                     });
                     ++menu_next;
                     continue;

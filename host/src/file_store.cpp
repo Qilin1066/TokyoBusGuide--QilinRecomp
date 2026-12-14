@@ -200,6 +200,25 @@ bool atomic_write(const std::filesystem::path& destination, const std::function<
     return replace_file(destination, write) == WriteResult::written;
 }
 
+std::filesystem::path atomic_write_unique(const std::filesystem::path& path, const std::function<bool(std::FILE*)>& write) {
+    if (!valid_path(path) || !path.has_filename() || path.filename() == "." || path.filename() == ".." || !write) return {};
+    auto stem = path.parent_path() / path.stem();
+    for (unsigned suffix = 0; suffix < 10000; ++suffix) {
+        auto candidate = path;
+        if (suffix) {
+            candidate = stem;
+            candidate += "_" + std::to_string(suffix);
+            candidate += path.extension();
+        }
+        std::error_code ec;
+        if (std::filesystem::exists(std::filesystem::symlink_status(candidate, ec))) continue;
+        const auto result = replace_file(candidate, write, Publish::create);
+        if (result == WriteResult::written) return candidate;
+        if (result != WriteResult::already_exists) return {};
+    }
+    return {};
+}
+
 bool write_range(const std::filesystem::path& destination, const uint8_t* image, size_t size, size_t offset, size_t count) {
     if (!valid_path(destination) || (!image && size) || offset > size || count > size - offset ||
         size > static_cast<uint64_t>(std::numeric_limits<FileOffset>::max())) return false;
