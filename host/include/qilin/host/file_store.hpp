@@ -20,6 +20,8 @@ bool write_range(const std::filesystem::path& destination, const uint8_t* image,
 // Publish a new file without replacing an existing entry. Add a numbered suffix on collision.
 // Return the chosen path, or an empty path on failure.
 std::filesystem::path atomic_write_unique(const std::filesystem::path& path, const std::function<bool(std::FILE*)>& write);
+// Publish a complete new file only if the destination does not exist.
+bool atomic_create(const std::filesystem::path& destination, const std::function<bool(std::FILE*)>& write);
 bool atomic_write(const std::filesystem::path& destination, std::string_view text);
 // The writer borrows the file. Publish only if writing, flushing, and closing all succeed.
 bool atomic_write(const std::filesystem::path& destination, const std::function<bool(std::FILE*)>& write);

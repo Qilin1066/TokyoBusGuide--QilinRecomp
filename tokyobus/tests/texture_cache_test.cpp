@@ -1,3 +1,4 @@
+#include "qilin/host/image.hpp"
 // The texture packs' bounds (texture_packs.hpp): at most kPackPendingLoads reads at once (one asked for beyond that is
 // asked for again later), the replacements kept within the cache's bytes with the least recently used let go first,
 // and the largest side the device allows handed to the PNG reader. The reader is this test's own: each "PNG" is
@@ -46,6 +47,10 @@ bool load_png(const std::filesystem::path& file, uint32_t& width, uint32_t& heig
     return true;
 }
 bool save_png(const std::filesystem::path&, uint32_t, uint32_t, const uint32_t*, std::string&) { return true; }
+NewPng save_new_png(const std::filesystem::path& file, uint32_t width, uint32_t height, const uint32_t* pixels, std::string& error) {
+    return save_png(file, width, height, pixels, error) ? NewPng::written : NewPng::failed;
+}
+
 }  // namespace qilin::host
 
 int main(int argc, char** argv) {

@@ -35,7 +35,7 @@ size_t SDLCALL write_png(void* context, const void* data, size_t size, SDL_IOSta
 
 }  // namespace
 
-bool save_png(const std::filesystem::path& file, uint32_t width, uint32_t height, const uint32_t* rgba, std::string& error) {
+static bool save_png_impl(const std::filesystem::path& file, uint32_t width, uint32_t height, const uint32_t* rgba, std::string& error, bool create) {
     if (width == 0 || height == 0 || width > 16384 || height > 16384) return error = "an empty or too large picture", false;
     if (!rgba) return error = "missing picture pixels", false;
     const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> s(
@@ -43,7 +43,7 @@ bool save_png(const std::filesystem::path& file, uint32_t width, uint32_t height
                               const_cast<uint32_t*>(rgba), static_cast<int>(width * 4)), SDL_DestroySurface);
     if (!s) return error = SDL_GetError(), false;
     error.clear();
-    const bool ok = atomic_write(file, [&](std::FILE* staged) {
+    const auto encode = [&](std::FILE* staged) {
         SDL_IOStreamInterface writer;
         SDL_INIT_INTERFACE(&writer);
         writer.write = write_png;
@@ -52,9 +52,25 @@ bool save_png(const std::filesystem::path& file, uint32_t width, uint32_t height
         const bool encoded = stream && SDL_SavePNG_IO(s.get(), stream, true) && output.complete;
         if (!encoded) error = SDL_GetError();
         return encoded;
-    });
+    };
+    const bool ok = create ? atomic_create(file, encode) : atomic_write(file, encode);
     if (!ok && error.empty()) error = "Could not publish PNG: " + utf8(file);
     return ok;
+}
+
+bool save_png(const std::filesystem::path& file, uint32_t width, uint32_t height, const uint32_t* rgba, std::string& error) {
+    return save_png_impl(file, width, height, rgba, error, false);
+}
+
+NewPng save_new_png(const std::filesystem::path& file, uint32_t width, uint32_t height, const uint32_t* rgba, std::string& error) {
+    const auto exists = [&] {
+        std::error_code ec;
+        return std::filesystem::exists(std::filesystem::symlink_status(file, ec));
+    };
+    if (exists()) { error.clear(); return NewPng::kept; }
+    if (save_png_impl(file, width, height, rgba, error, true)) return NewPng::written;
+    if (exists()) { error.clear(); return NewPng::kept; }
+    return NewPng::failed;
 }
 
 bool load_png(const std::filesystem::path& file, uint32_t& width, uint32_t& height, std::vector<uint32_t>& rgba,

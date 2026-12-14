@@ -190,6 +190,10 @@ std::FILE* open_existing_range(const std::filesystem::path& destination) {
 }
 } // namespace
 
+bool atomic_create(const std::filesystem::path& destination, const std::function<bool(std::FILE*)>& write) {
+    return write && replace_file(destination, write, Publish::create) == WriteResult::written;
+}
+
 bool atomic_write(const std::filesystem::path& destination, std::string_view text) {
     return replace_file(destination, [&](std::FILE* file) {
         return text.empty() || std::fwrite(text.data(), 1, text.size(), file) == text.size();
