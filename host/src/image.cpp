@@ -100,22 +100,25 @@ bool load_png(const std::filesystem::path& file, uint32_t& width, uint32_t& heig
     if (!loaded) return error = SDL_GetError(), false;
     if (loaded->w != static_cast<int>(w) || loaded->h != static_cast<int>(h))
         return error = "PNG dimensions differ from header", false;
-    Surface s(SDL_ConvertSurface(loaded.get(), SDL_PIXELFORMAT_RGBA32), SDL_DestroySurface);
-    if (!s) return error = SDL_GetError(), false;
-    loaded.reset();
-    if (!SDL_LockSurface(s.get())) return error = SDL_GetError(), false;
-    const std::unique_ptr<SDL_Surface, decltype(&SDL_UnlockSurface)> locked(s.get(), SDL_UnlockSurface);
+    // SDL_ConvertSurface makes a copy even if the format already matches.
+    if (loaded->format != SDL_PIXELFORMAT_RGBA32 || SDL_SurfaceHasColorKey(loaded.get())) {
+        Surface converted(SDL_ConvertSurface(loaded.get(), SDL_PIXELFORMAT_RGBA32), SDL_DestroySurface);
+        if (!converted) return error = SDL_GetError(), false;
+        loaded = std::move(converted);
+    }
+    if (!SDL_LockSurface(loaded.get())) return error = SDL_GetError(), false;
+    const std::unique_ptr<SDL_Surface, decltype(&SDL_UnlockSurface)> locked(loaded.get(), SDL_UnlockSurface);
     const size_t row_bytes = size_t{w} * sizeof(uint32_t);
-    if (!s->pixels || s->pitch < static_cast<int>(row_bytes))
+    if (!loaded->pixels || loaded->pitch < static_cast<int>(row_bytes))
         return error = "PNG decoder returned an invalid pixel buffer", false;
     try {
         rgba.resize(size_t{w} * h);
     } catch (const std::bad_alloc&) {
         return error = "Cannot allocate PNG pixels", false;
     }
-    const auto* row = static_cast<const uint8_t*>(s->pixels);
+    const auto* row = static_cast<const uint8_t*>(loaded->pixels);
     for (uint32_t y = 0; y < h; ++y)
-        std::memcpy(rgba.data() + size_t{y} * w, row + size_t{y} * static_cast<size_t>(s->pitch), row_bytes);
+        std::memcpy(rgba.data() + size_t{y} * w, row + size_t{y} * static_cast<size_t>(loaded->pitch), row_bytes);
     width = w;
     height = h;
     error.clear();
