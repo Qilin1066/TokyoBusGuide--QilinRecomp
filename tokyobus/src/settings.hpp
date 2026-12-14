@@ -106,6 +106,10 @@ struct Settings {
     std::string sound_device;         // the playback device by its name; empty: the system's default (from the next start)
     // [console]
     int time_zone = 540;              // minutes from UTC, -720 to 840, for the console's clock (540: Japan, the console's)
+
+    // Session state, never written to the INI. A failed recovery must not
+    // let a later menu save or autosave discard the original file.
+    bool save_allowed = true;
 };
 
 Settings default_settings();
