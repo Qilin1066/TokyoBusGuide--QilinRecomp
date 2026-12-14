@@ -38,6 +38,8 @@ public:
         // mapping for them. False: left alone, for a game that reads its wheel itself (set_pad_excluded too).
         bool wheels_as_pads = true;
         Picture picture;
+        // Whether gameplay consumes the right stick.
+        bool wait_for_right_stick_release = true;
     };
     explicit Display(const Options& options);
     ~Display();
