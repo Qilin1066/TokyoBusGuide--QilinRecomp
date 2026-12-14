@@ -222,6 +222,7 @@ public:
 private:
     enum class QueueMode { idle, pushing, paced };
     bool switch_mode(QueueMode mode);  // lifecycle and stream locks held
+    bool set_stream_rate(unsigned rate);  // lifecycle and stream locks held
     void feed(SDL_AudioStream* stream, int additional, int total);
     bool try_open();  // construction or device_mutex_ held; no callback until resume
     void close();     // device_mutex_ held; destroy waits for the callback
@@ -247,7 +248,8 @@ private:
     std::atomic<uint64_t> feeds_{0};  // the device's callbacks so far
     uint64_t feeds_seen_ = 0, checked_ns_ = 0;  // check_alive's own
     unsigned silent_ = 0;
-    unsigned rate_ = 0;
+    const unsigned paced_rate_;          // the producer-paced format requested at construction
+    unsigned rate_ = 0;                  // the live stream format
     double target_ms_ = kTargetMs, device_period_ms_ = 0;
     double smoothed_ms_ = kTargetMs, ratio_ = 1.0;  // the pushing thread's own
     // SDL stream lock protects the queue, format and resampler state, including callbacks.

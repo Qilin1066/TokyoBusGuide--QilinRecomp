@@ -34,6 +34,10 @@ int main() {
         check(!out.playing(), "no sound system: the output is made all the same, silent");
         check(said(out.take_notes(), "goes on without sound"), "and says so");
         for (int i = 0; i < 20; ++i) out.put(block.data(), kBlock, i == 0 ? kPrime : 0);
+        const double paced_outage = out.take_stats().outage_ms;
+        check(paced_outage > 106.0 && paced_outage < 107.0,
+              "discarded producer-paced blocks count toward outage time");
+        check(out.take_stats().outage_ms == 0, "reading outage time resets the interval");
         out.set_volume(50);
         out.fade_out();
         check(out.queued_frames() == 0 && !out.playing() && out.take_notes().empty(), "sound put to it is let go, without another word");
@@ -88,6 +92,14 @@ int main() {
         check(out.queued_frames() == kBlock, "pushing discards old paced frames too");
         out.fade_out();
         check(out.queued_frames() == kBlock, "a previous paced frame does not create a fade in push mode");
+
+        out.push(block.data(), kBlock, 24000);
+        const auto pushed_request = out.pull_frames();
+        out.put(block.data(), kBlock);
+        const auto paced_request = out.pull_frames();
+        check(pushed_request > 0 && paced_request + 1 >= pushed_request * 2 &&
+                  paced_request <= pushed_request * 2 + 1 && out.queued_frames() == kBlock,
+              "paced audio restores the constructor rate after variable-rate pushes");
     }
     {
         // An intentional pause and resume must give the device a full new watchdog interval.

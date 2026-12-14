@@ -36,7 +36,7 @@ size_t frames_of(double ms, unsigned rate) { return static_cast<size_t>(ms * dou
 constexpr size_t kMaxNotes = 64;  // kept for take_notes: the oldest go past this
 }  // namespace
 
-AudioOut::AudioOut(std::string device, unsigned initial_rate) : device_(std::move(device)), rate_(initial_rate) {
+AudioOut::AudioOut(std::string device, unsigned initial_rate) : device_(std::move(device)), paced_rate_(initial_rate), rate_(initial_rate) {
     if (rate_ == 0 || rate_ > 192000) die("invalid initial sample rate %u", rate_);
     const std::lock_guard lock(device_mutex_);
     (void)try_open();
@@ -313,6 +313,23 @@ bool AudioOut::switch_mode(QueueMode mode) {
     return true;
 }
 
+bool AudioOut::set_stream_rate(unsigned rate) {
+    if (rate == rate_) return true;
+    if (!SDL_ClearAudioStream(stream_)) { mark_failed("cannot clear old samples"); return false; }
+    smoothed_ms_ = target_ms_;
+    const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, static_cast<int>(rate)};
+    if (!SDL_SetAudioStreamFormat(stream_, &spec, nullptr)) { mark_failed("cannot change format"); return false; }
+    if (!SDL_SetAudioStreamFrequencyRatio(stream_, 1.0f)) { mark_failed("cannot reset rate correction"); return false; }
+    ratio_ = 1.0;
+    ratio_ppm_.store(1000000, std::memory_order_relaxed);
+    rate_ = rate;
+    device_frames_ = static_cast<size_t>(std::llround(device_period_ms_ * double(rate) / 1000.0));
+    last_pull_.store(0, std::memory_order_relaxed);
+    queue_.clear();
+    queue_.set_limits(frames_of(target_ms_, rate_), frames_of(2.0 * target_ms_, rate_));
+    return true;
+}
+
 void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
     if (!frames) return;
     // (The caller's mistake, not SDL's: SDL's last error would be another's.)
@@ -333,20 +350,7 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
     fresh_ = false;
     size_t before, dropped;
     {
-        if (rate != rate_) {  // what is queued was made for the old rate: it goes
-            if (!SDL_ClearAudioStream(stream_)) { mark_failed("cannot clear old samples"); return; }
-            smoothed_ms_ = target_ms_;
-            const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, static_cast<int>(rate)};
-            if (!SDL_SetAudioStreamFormat(stream_, &spec, nullptr)) { mark_failed("cannot change format"); return; }
-            if (!SDL_SetAudioStreamFrequencyRatio(stream_, 1.0f)) { mark_failed("cannot reset rate correction"); return; }
-            ratio_ = 1.0;
-            ratio_ppm_.store(1000000, std::memory_order_relaxed);
-            rate_ = rate;
-            device_frames_ = static_cast<size_t>(std::llround(device_period_ms_ * double(rate) / 1000.0));
-            last_pull_.store(0, std::memory_order_relaxed);
-            queue_.clear();
-            queue_.set_limits(frames_of(target_ms_, rate_), frames_of(2.0 * target_ms_, rate_));
-        }
+        if (!set_stream_rate(rate)) return;
         before = queue_.size();
         dropped = queue_.push(lr, frames);
     }
@@ -424,13 +428,18 @@ void AudioOut::put(const int16_t* lr, size_t frames, size_t prime_frames) {
         die("sound: too many frames to put at once (%zu samples, %zu priming frames)", frames, prime_frames);
     const std::lock_guard device_lock(device_mutex_);
     if (prime_frames) primed_ = prime_frames;
-    if (!ready() || (!frames && !prime_frames)) return;
+    if (!stream_) rate_ = paced_rate_;
+    if (!ready()) {
+        outage_us_.fetch_add(static_cast<uint64_t>(double(frames) * 1e6 / double(paced_rate_)), std::memory_order_relaxed);
+        return;
+    }
+    if (!frames && !prime_frames) return;
     const StreamLock stream_lock(stream_);
     if (!stream_lock) {
         mark_failed("cannot lock the audio stream");
         return;
     }
-    if (!switch_mode(QueueMode::paced)) return;
+    if (!switch_mode(QueueMode::paced) || !set_stream_rate(paced_rate_)) return;
     // The callback must not pull from the stream between sizing the prime and submitting the block.
     if (std::exchange(fresh_, false)) prime_frames = std::max(prime_frames, primed_);
     size_t queued = 0;
