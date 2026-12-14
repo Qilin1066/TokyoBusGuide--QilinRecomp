@@ -16,6 +16,8 @@
 // Runtime code: no std::format.
 #pragma once
 
+#include "qilin/host/menu_shortcut.hpp"
+
 #include "pad_wheel_sdl.hpp"
 #include <cstdint>
 #include <filesystem>
@@ -86,6 +88,7 @@ public:
     bool script(const std::string& action);
 
 private:
+    qilin::MenuShortcut menu_shortcut_;
     bool handle(const void* sdl_event);
     void toggle();
     void close();
