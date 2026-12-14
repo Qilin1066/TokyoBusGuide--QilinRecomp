@@ -102,6 +102,21 @@ bool publish_capture_windows(const std::filesystem::path& stage, const std::file
 }
 #endif
 
+void remove_staging_file(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    for (int attempt = 0;; ++attempt) {
+        if (DeleteFileW(path.c_str())) return;
+        const DWORD error = GetLastError();
+        if (attempt == 50 || (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION))
+            return;
+        Sleep(10);
+    }
+#else
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+#endif
+}
+
 bool publish_tar(const std::filesystem::path& stage, const std::filesystem::path& destination) {
 #if defined(_WIN32)
     return publish_capture_windows(stage, destination, false);
@@ -210,8 +225,7 @@ TarWriter::TarWriter(const std::filesystem::path& file) {
 TarWriter::~TarWriter() {
     if (!out_) return;
     std::fclose(out_);
-    std::error_code ignored;
-    std::filesystem::remove(temporary_, ignored);
+    remove_staging_file(temporary_);
 }
 
 bool TarWriter::header(const std::string& name, uint64_t size) {
@@ -313,8 +327,7 @@ bool TarWriter::close() {
     ok_ = std::fclose(out_) == 0 && ok_;
     out_ = nullptr;
     ok_ = ok_ && publish_tar(temporary_, file_);
-    std::error_code ignored;
-    std::filesystem::remove(temporary_, ignored);
+    remove_staging_file(temporary_);
 #if !defined(_WIN32)
     if (ok_) {
         const int dir = open(file_.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);

@@ -64,6 +64,22 @@ bool read_file(const std::filesystem::path& path, std::string& bytes, bool* miss
 }
 
 namespace {
+
+void remove_staging_file(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    for (int attempt = 0;; ++attempt) {
+        if (DeleteFileW(path.c_str())) return;
+        const DWORD error = GetLastError();
+        if (attempt == 50 || (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION))
+            return;
+        Sleep(10);
+    }
+#else
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+#endif
+}
+
 std::atomic<uint64_t> serial{0};
 enum class Publish { replace, create };
 enum class WriteResult { failed, written, already_exists };
@@ -135,8 +151,7 @@ WriteResult replace_file(const std::filesystem::path& requested, Write write, Pu
         ok = write(file) && std::fflush(file) == 0 && std::ferror(file) == 0;
     } catch (...) {
         std::fclose(file);
-        std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
+        remove_staging_file(temporary);
         throw;
     }
 #ifdef _WIN32
@@ -169,8 +184,7 @@ WriteResult replace_file(const std::filesystem::path& requested, Write write, Pu
 #endif
     }
     if (!ok) {
-        std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
+        remove_staging_file(temporary);
     }
     return ok ? WriteResult::written : exists ? WriteResult::already_exists : WriteResult::failed;
 }
