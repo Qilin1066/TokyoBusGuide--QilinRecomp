@@ -83,6 +83,12 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - `TOKYOBUS_VU_RECORD` / `TOKYOBUS_VU_REPLAY` (development aids): record VU1 runs from a game session, replay them with
   another build's translations and compare bit for bit.
 
+## [0.1.1] - 2026-12-14
+
+### Fixed
+
+- Fixed Windows launchers reporting a complete player kit as incomplete when opening the icon object or another file with an extended-length path.
+
 ## [0.1.0] - unreleased
 
 The project's start: a static recompilation of Tokyo Bus Guide (SLPM-65032) and Tokyo Bus Guide 2 (SLPM-65982), Japanese PlayStation 2 discs, seeded from RidgeRacer7--QilinRecomp (PS3). Neither game runs yet.
