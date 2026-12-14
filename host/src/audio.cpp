@@ -195,22 +195,23 @@ bool AudioOut::try_open() {
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { unavailable("SDL's sound can't start"); return false; }
     audio_initialized_ = true;
     // SDL follows the system's default playback device when no named device is in use.
-    SDL_AudioDeviceID id = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
     using_.clear();
-    if (!device_.empty() && !fallback_) {
-        id = find_playback_device(device_);
-        if (id == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK && !device_missing_) {
-            note("sound: the playback device \"" + device_ + "\" isn't there: the system's default instead");
+    // Prefer the default after a named device failed, but try the named
+    // device again if the system still has no usable default.
+    SDL_AudioStream* stream = fallback_ ? start_stream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) : nullptr;
+    if (!stream && !device_.empty()) {
+        const auto id = find_playback_device(device_);
+        if (id != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) {
+            stream = start_stream(id);
+            if (stream) using_ = device_;
+            else if (!fallback_)
+                note("sound: can't start the requested output: " + device_ + ": " + SDL_GetError() + " (trying the default)");
+        } else if (!fallback_ && !device_missing_) {
+            note("sound: the playback device "" + device_ + "" isn't there: the system's default instead");
             device_missing_ = true;
         }
     }
-    SDL_AudioStream* stream = nullptr;
-    if (id != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) {
-        stream = start_stream(id);
-        if (stream) using_ = device_;
-        else note("sound: can't start the requested output: " + device_ + ": " + SDL_GetError() + " (trying the default)");
-    }
-    if (!stream) stream = start_stream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
+    if (!stream && !fallback_) stream = start_stream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
     if (!stream) {
         unavailable("there is no usable sound output device");
         close();
