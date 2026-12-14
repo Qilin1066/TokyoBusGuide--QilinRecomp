@@ -1138,7 +1138,8 @@ bool Display::poll() {
         say(excluded ? "controllers: \"%s\" is the game's own now (its wheel): not read as a pad"
                      : "controllers: \"%s\" is read as a pad again",
             name ? name : "the controller");
-        if (excluded) d.rumble_pad(pad, 0.0f, 0.0f);
+        pad.pressed = pad.trigger_tap_l = pad.trigger_tap_r = 0;
+        pad.analog_held = 0;
     }
     // Another window has the keyboard: the game sees nothing held, and no pad rumbles.
     if (!focused()) {
@@ -1149,6 +1150,8 @@ bool Display::poll() {
     for (Impl::Pad& pad : d.pads) {
         SDL_Gamepad* const p = pad.pad;
         if (pad.excluded) {
+            // Retry a stop while the game owns this device as a wheel.
+            d.rumble_pad(pad, 0.0f, 0.0f);
             pad.state = {};
             pad.buttons = pad.analog_held = 0;
             continue;
