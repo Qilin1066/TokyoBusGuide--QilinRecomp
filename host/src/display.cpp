@@ -196,6 +196,7 @@ bool wheel_like(SDL_JoystickID id) {
 struct Display::Impl {
     std::array<bool, SDL_SCANCODE_COUNT> tapped_keys{};
     std::array<bool, SDL_SCANCODE_COUNT> consumed_keys{};
+    SDL_MouseButtonFlags consumed_mouse = 0;
 
     // A picture to show: drawn by the caller (image), or uploaded (null: frame, or frame2 for the second).
     struct Src {
@@ -1125,8 +1126,21 @@ bool Display::poll() {
             set_fullscreen(!fullscreen());
             continue;
         }
+        const SDL_MouseButtonFlags mouse_button = [&] {
+            if ((e.type != SDL_EVENT_MOUSE_BUTTON_DOWN && e.type != SDL_EVENT_MOUSE_BUTTON_UP) ||
+                e.button.windowID != keyboard_window) return SDL_MouseButtonFlags{0};
+            switch (e.button.button) {
+            case SDL_BUTTON_LEFT: return SDL_BUTTON_LMASK;
+            case SDL_BUTTON_RIGHT: return SDL_BUTTON_RMASK;
+            case SDL_BUTTON_MIDDLE: return SDL_BUTTON_MMASK;
+            default: return SDL_MouseButtonFlags{0};
+            }
+        }();
+        // A press starts fresh, and a release clears any menu ownership.
+        d.consumed_mouse &= ~mouse_button;
         if (d.hook && d.hook(&e)) {
             if (local_key && e.type == SDL_EVENT_KEY_DOWN) d.consumed_keys[e.key.scancode] = true;
+            if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) d.consumed_mouse |= mouse_button;
             continue;
         }
         // SDL's held state is already up for a press and release in this poll.
@@ -1255,7 +1269,9 @@ bool Display::poll() {
     }
     d.join_waiting_pads();
     // (The mouse's buttons only while it is over this window: a click in another window that covers it isn't the game's.)
-    const SDL_MouseButtonFlags mouse = SDL_GetMouseFocus() == d.window ? (SDL_GetMouseState(nullptr, nullptr) | mouse_pressed) : SDL_MouseButtonFlags{0};
+    const bool mouse_focused = SDL_GetMouseFocus() == d.window;
+    const SDL_MouseButtonFlags mouse_held = mouse_focused ? SDL_GetMouseState(nullptr, nullptr) : SDL_MouseButtonFlags{0};
+    const SDL_MouseButtonFlags mouse = (mouse_held & ~d.consumed_mouse) | (mouse_focused ? mouse_pressed : 0);
     if (mouse & SDL_BUTTON_LMASK) b |= kPadClick;
     d.mouse_right = (mouse & SDL_BUTTON_RMASK) != 0;
     if (d.log_input && b != d.logged) say("input: buttons 0x%05x", b);
@@ -1268,7 +1284,8 @@ bool Display::poll() {
         const auto moved = [](float x, float y) { return x * x + y * y > 0.10f * 0.10f; };
         const bool analog = moved(d.left_x, d.left_y) || moved(d.stick_x, d.stick_y) ||
                             d.left_trigger > 0.10f || d.right_trigger > 0.10f;
-        if (!key_held && !b && !d.mouse_right && !analog) d.gameplay_release_pending = false;
+        const bool mouse_held_for_release = (mouse_held & (SDL_BUTTON_LMASK | SDL_BUTTON_RMASK)) != 0;
+        if (!key_held && !b && !d.mouse_right && !mouse_held_for_release && !analog) d.gameplay_release_pending = false;
     }
     return true;
 }
