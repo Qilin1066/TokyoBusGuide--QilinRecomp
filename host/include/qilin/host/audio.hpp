@@ -232,7 +232,10 @@ private:
     bool switch_mode(QueueMode mode);  // lifecycle and stream locks held
     bool set_stream_rate(unsigned rate);  // lifecycle and stream locks held
     void feed(SDL_AudioStream* stream, int additional, int total);
-    bool try_open();  // construction or device_mutex_ held; no callback until resume
+    bool try_open();  // construction or device_mutex_ held
+    SDL_AudioStream* start_stream(uint32_t device);
+    void adopt_stream(SDL_AudioStream* replacement);
+    void try_preferred_device();
     void close();     // device_mutex_ held; destroy waits for the callback
     bool ready();     // device_mutex_ held: a stream to play on, looked after first
     void check_alive();  // device_mutex_ held
@@ -249,6 +252,8 @@ private:
     std::atomic<uint64_t> outage_us_{0};
 
     SDL_AudioStream* stream_ = nullptr;
+    std::atomic<SDL_AudioStream*> callback_stream_{nullptr};
+    uint64_t preferred_probe_ns_ = 0;
     std::string device_;          // the device asked for by name; empty: the default
     std::string using_;           // the device asked for by name and opened; empty: the default
     bool device_missing_ = false;  // it wasn't there (reported once)
