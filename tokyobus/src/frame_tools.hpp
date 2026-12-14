@@ -83,6 +83,7 @@ public:
     std::optional<uint64_t> due(uint64_t picture_clock, uint64_t periodic_picture, uint64_t every) const;
     void saved(uint64_t key);
     bool pending() const;
+    uint64_t last_exact() const { return exact_.empty() ? 0 : exact_.back(); }
 private:
     std::vector<uint64_t> exact_;
     std::atomic<size_t> next_{0};

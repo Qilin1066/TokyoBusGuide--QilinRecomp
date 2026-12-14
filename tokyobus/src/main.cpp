@@ -185,18 +185,7 @@ frame_tools::ShotSchedule g_shot_schedule;
 // TOKYOBUS_PICTURES=<n>: the run ends (exit 0) once the picture clock reaches n and the shots asked for are taken, with
 // "TOKYOBUS_PICTURES: reached <n>" in the log (tools/check/run_smoke.ps1 looks for it).
 uint64_t g_end_picture = 0;
-// Whether a shot is due at the n'th picture presented; `key` names it.
-std::optional<uint64_t> shot_due(uint64_t presented) {
-    if (g_shots.empty()) return std::nullopt;
-    const uint64_t tick = g_clock_ticks.load(std::memory_order_relaxed);
-    return g_shot_schedule.due(tick, g_frame_clock ? tick : presented, g_shot_every);
-}
-bool save_shot(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t n, bool preserve_existing = false) {
-    if (!rgba || !width || !height) return false;
-    const uint64_t pixels = uint64_t(width) * height;
-    if (pixels > SIZE_MAX / 4) qilin::rt::fatal("TOKYOBUS_SHOTS: picture is too large");
-    const std::string bmp = frame_tools::encode_bmp({rgba, static_cast<size_t>(pixels) * 4}, width, height);
-    if (bmp.empty()) qilin::rt::fatal("TOKYOBUS_SHOTS: picture is too large for a BMP");
+void publish_shot(std::string_view bmp, uint64_t n, bool preserve_existing = false) {
     char suffix[32];
     std::snprintf(suffix, sizeof suffix, "_%05llu.bmp", static_cast<unsigned long long>(n));
     auto path = g_shots;
@@ -206,7 +195,25 @@ bool save_shot(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t n,
         : qilin::host::atomic_write(path, bmp);
     if (!written)
         qilin::rt::fatal("TOKYOBUS_SHOTS: can't write %s", qilin::utf8_path(path).c_str());
-    return true;
+}
+
+template<class ReadPicture>
+void save_due_shots(uint64_t presented, ReadPicture read) {
+    if (g_shots.empty()) return;
+    const uint64_t tick = g_clock_ticks.load(std::memory_order_relaxed);
+    const uint64_t periodic = g_frame_clock ? tick : presented;
+    auto key = g_shot_schedule.due(tick, periodic, g_shot_every);
+    if (!key) return;
+
+    uint32_t width = 0, height = 0;
+    const auto rgba = read(width, height);
+    const std::string bmp = frame_tools::encode_bmp(rgba, width, height);
+    if (bmp.empty()) return;  // Leave the requests pending for the next valid render.
+    do {
+        publish_shot(bmp, *key);
+        g_shot_schedule.saved(*key);
+        key = g_shot_schedule.due(tick, periodic, g_shot_every);
+    } while (key);
 }
 
 // TOKYOBUS_PRESS (frame_tools.hpp; headless: a pad in port 1; with a window too, added to the player's input): events
@@ -231,12 +238,20 @@ void apply_script(const Script& script, double seconds, PadState& pad) {
 }
 // TOKYOBUS_PICTURES's end: true once (the run is to end now).
 bool end_reached(double wall) {
-    static double reached_at = -1;
-    if (!g_end_picture || g_clock_ticks.load(std::memory_order_relaxed) < g_end_picture) return false;
-    if (reached_at < 0) reached_at = wall;
-    // (The shots asked for first: a picture or two after the clock reaches them; five seconds at most.)
+    if (!g_end_picture) return false;
+    const uint64_t tick = g_clock_ticks.load(std::memory_order_relaxed);
+    if (tick < g_end_picture) return false;
     if (g_shot_schedule.pending()) {
-        if (wall - reached_at < 5.0) return false;
+        // Allow the clock to reach later requested pictures. Once it stalls or reaches the last
+        // request, give the renderer five seconds to provide the missing readbacks.
+        static double last_progress_at = wall;
+        static uint64_t last_progress = 0;
+        const uint64_t progress = std::min(tick, g_shot_schedule.last_exact());
+        if (progress > last_progress) {
+            last_progress = progress;
+            last_progress_at = wall;
+        }
+        if (wall - last_progress_at < 5.0) return false;
         qilin::rt::fatal("TOKYOBUS_SHOT_AT: requested pictures were not captured before the run timed out");
     }
     static bool said = false;
@@ -495,8 +510,13 @@ int run(int argc, char** argv) {
     gs.on_interrupt = [] { intc::raise(intc::kGs); };
     gs.on_present = [](const Gs::Frame& f) {  // (the software path)
         const uint64_t n = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (const auto key = shot_due(n); key && save_shot(f.rgba, f.width, f.height, *key))
-            g_shot_schedule.saved(*key);
+        save_due_shots(n, [&](uint32_t& width, uint32_t& height) -> std::span<const uint8_t> {
+            width = f.width;
+            height = f.height;
+            const uint64_t pixels = uint64_t{width} * height;
+            if (!f.rgba || pixels > SIZE_MAX / 4) return {};
+            return {f.rgba, static_cast<size_t>(pixels) * 4};
+        });
     };
     if (!env_on("TOKYOBUS_GS_SYNC")) g_gs_thread = new GsThread(gs);  // never freed: it runs until the end
     p.gs_write = [&gs](uint32_t a, uint64_t v) {
@@ -680,13 +700,7 @@ int run(int argc, char** argv) {
         std::mutex shown_use;
         vk.on_present = [&newest, &vk](const GsVk::Picture& pic) {
             const uint64_t n = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (const auto key = shot_due(n)) {  // (under the GS's lock: the GS's thread)
-                uint32_t w = 0, h = 0;
-                const std::vector<uint8_t> px = vk.read_picture(w, h);
-                if (!px.empty() && px.size() % 4 == 0 && uint64_t(w) * h == px.size() / 4 &&
-                    save_shot(px.data(), w, h, *key))
-                    g_shot_schedule.saved(*key);
-            }
+            save_due_shots(n, [&](uint32_t& width, uint32_t& height) { return vk.read_picture(width, height); });
             {
                 const std::lock_guard lk(newest.m);
                 newest.pic = pic;
@@ -796,8 +810,9 @@ int run(int argc, char** argv) {
                     const uint64_t key = std::max(last_window_shot_key + 1, 1000000 + static_cast<uint64_t>(t * 60.0));
                     last_window_shot_key = key;
                     display.read_window_next([key](std::vector<uint8_t> rgba, uint32_t w, uint32_t h) {
-                        if (rgba.empty()) qilin::rt::log("TOKYOBUS_MENU: window_shot: the window's images can't be read");
-                        else save_shot(rgba.data(), w, h, key, true);
+                        const auto bmp = frame_tools::encode_bmp(rgba, w, h);
+                        if (bmp.empty()) qilin::rt::log("TOKYOBUS_MENU: window_shot: no valid window image was read");
+                        else publish_shot(bmp, key, true);
                     });
                     ++menu_next;
                     continue;
