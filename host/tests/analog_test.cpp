@@ -71,8 +71,8 @@ int main() {
     check(connect("controller", "usb2") == "controller:1" && connect("controller", "usb1") == "controller:0",
           "identical controllers keep their numbers when reconnected in reverse order");
     open.clear();
-    check(connect("controller", nullptr) == "controller:0" && connect("controller", "usb1") == "controller:1",
-          "missing paths and occupied numbers fall back to an available number");
+    check(connect("controller", nullptr) == "controller:2" && connect("controller", "usb1") == "controller:0",
+          "missing paths do not consume numbers reserved for known paths");
     check(connect("another", "usb2") == "another:0", "a different controller family keeps its own numbers");
     return failures ? 1 : 0;
 }
