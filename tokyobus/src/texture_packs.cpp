@@ -130,6 +130,8 @@ void TexturePacks::configure(const std::filesystem::path& load, const std::files
     if (load == asked_load_ && dump == asked_dump_) return;  // (the same as asked before: nothing to do)
     if (dump != asked_dump_) {
         const std::lock_guard jobs(m_);
+        ++dump_generation_;
+        failed_dumps_.clear();
         std::erase_if(queue_, [this](const Job& job) {
             if (!job.save) return false;
             dump_bytes_ -= job.pixels.capacity() * sizeof(uint32_t);
@@ -143,6 +145,7 @@ void TexturePacks::configure(const std::filesystem::path& load, const std::files
 void TexturePacks::reload() {
     const std::lock_guard lock(asked_m_);
     asked_ = true;
+    retry_failed_dumps_ = true;
 }
 
 bool TexturePacks::update() {
@@ -160,6 +163,11 @@ bool TexturePacks::update() {
             // Stop spending I/O and decode time on the old load generation.
             {
                 const std::lock_guard jobs(m_);
+                if (retry_failed_dumps_) {
+                    for (const auto& name : failed_dumps_) dumped_.erase(name);
+                    failed_dumps_.clear();
+                    retry_failed_dumps_ = false;
+                }
                 loads_ -= std::erase_if(queue_, [generation = generation_](const Job& job) { return !job.save && job.generation != generation; });
             }
 
@@ -256,7 +264,7 @@ void TexturePacks::dump(const std::string& name, uint32_t width, uint32_t height
         // A single large snapshot can still be written when the queue is empty.
         if (dump_bytes_ && (dump_bytes_ >= kDumpBacklog || bytes > kDumpBacklog - dump_bytes_)) return;
         dumped_.insert(name);
-        queue_.push_back(Job{generation_, name, dump_ / name, false, true, width, height, std::move(rgba)});
+        queue_.push_back(Job{dump_generation_, name, dump_ / name, false, true, width, height, std::move(rgba)});
         dump_bytes_ += bytes;
     }
     work_.notify_one();
@@ -276,12 +284,15 @@ void TexturePacks::run() {
         std::string error;
         if (job.save) {
             // (A file already there is kept: a pack's author may have edited it in place.)
-            if (qilin::host::save_new_png(job.file, job.width, job.height, job.pixels.data(), error) == qilin::host::NewPng::failed)
+            const bool failed = qilin::host::save_new_png(job.file, job.width, job.height, job.pixels.data(), error) == qilin::host::NewPng::failed;
+            if (failed)
                 qilin::rt::log("texture packs: %s can't be written: %s", qilin::utf8_path(job.file).c_str(), error.c_str());
             const size_t bytes = job.pixels.capacity() * sizeof(uint32_t);
             std::vector<uint32_t>().swap(job.pixels);
             const std::lock_guard lock(m_);
             dump_bytes_ -= bytes;
+            // An in-flight failure from an old folder must not reopen a dump in the new one.
+            if (failed && job.generation == dump_generation_) failed_dumps_.push_back(std::move(job.name));
             continue;
         }
         auto image = std::make_unique<PackImage>();
