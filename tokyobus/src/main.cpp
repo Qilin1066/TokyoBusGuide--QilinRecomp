@@ -129,7 +129,7 @@ const GameInfo& this_game() {
 // (the vertical blank). One lock around every call into it.
 std::mutex g_gs_mutex;
 
-std::atomic<uint64_t> g_frames{0};  // pictures the GS presented
+std::atomic<uint64_t> g_frames{0};  // pictures produced by the GS
 
 std::atomic<bool> g_iop_vsync{false};
 // The IOP is not thread-safe: the guest's kernel calls, the clock thread's polls (while a guest thread spins on memory
@@ -652,6 +652,7 @@ int run(int argc, char** argv) {
         stop = true;
     });
     int exit_code = 0;
+    uint64_t window_presents = 0;
 #if defined(TOKYOBUS_WINDOW)
     if (!env_on("TOKYOBUS_HEADLESS")) {
         qilin::host::Display::Options opt;
@@ -808,7 +809,7 @@ int run(int argc, char** argv) {
             if (fps_every > 0 && wall >= fps_next) {
                 fps_next += fps_every;
                 const qilin::host::FrameTimes::Summary fs = display.frame_times().summary();
-                const uint64_t nf = g_frames.load(), flips = g_flips.load();
+                const uint64_t nf = window_presents, flips = g_flips.load();
                 qilin::rt::log("fps: %.1f s: %.1f fps presented (%.2f ms mean, 1%% low %.1f, worst %.1f ms), %llu pictures, %llu flips, scale %u",
                                wall, fs.fps, fs.average_ms, fs.low1_fps, fs.worst_ms, static_cast<unsigned long long>(nf - frames_logged),
                                static_cast<unsigned long long>(flips), vk.scale());
@@ -907,6 +908,7 @@ int run(int argc, char** argv) {
                                                       pic.aspect, pic.lines, true, n);
                     if (presented) {
                         presented_n = n;
+                        ++window_presents;
                         if (menu.ok()) menu.frame_shown();  // (F9: a capture takes it)
                     }
                 } else if (menu.ok() && menu.is_open()) {
@@ -969,9 +971,9 @@ int run(int argc, char** argv) {
     if (exit_code == 0 && g_shot_schedule.pending())
         qilin::rt::fatal("TOKYOBUS_SHOT_AT: the run ended before all requested pictures were captured");
     const kernel::Stats st = kernel::stats();
-    qilin::rt::log("tokyobus_%s: ended (%d): %llu vertical blanks, %llu frames presented, %llu kernel calls, %llu interrupts, %llu delivered alongside, %llu IOP polls alongside",
+    qilin::rt::log("tokyobus_%s: ended (%d): %llu vertical blanks, %llu frames composed, %llu window presents, %llu kernel calls, %llu interrupts, %llu delivered alongside, %llu IOP polls alongside",
                    game.key, exit_code, static_cast<unsigned long long>(st.vblanks), static_cast<unsigned long long>(g_frames.load()),
-                   static_cast<unsigned long long>(st.syscalls), static_cast<unsigned long long>(st.interrupts),
+                   static_cast<unsigned long long>(window_presents), static_cast<unsigned long long>(st.syscalls), static_cast<unsigned long long>(st.interrupts),
                    static_cast<unsigned long long>(st.lent), static_cast<unsigned long long>(st.iop_lent));
     host_profile_report();
     if (const auto path = qilin::env_path("TOKYOBUS_RAM_AT_EXIT"); !path.empty()) {
