@@ -40,6 +40,21 @@ namespace {
 constexpr VkFormat kFrameFormat = VK_FORMAT_R8G8B8A8_UNORM;
 using PresentClock = std::chrono::steady_clock;
 
+struct GamepadButton {
+    SDL_GamepadButton sdl;
+    uint32_t bit;
+};
+static constexpr GamepadButton kGamepadButtons[] = {
+    {SDL_GAMEPAD_BUTTON_DPAD_UP, kPadUp},         {SDL_GAMEPAD_BUTTON_DPAD_DOWN, kPadDown},
+    {SDL_GAMEPAD_BUTTON_DPAD_LEFT, kPadLeft},     {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, kPadRight},
+    {SDL_GAMEPAD_BUTTON_SOUTH, kPadA},            {SDL_GAMEPAD_BUTTON_EAST, kPadB},
+    {SDL_GAMEPAD_BUTTON_WEST, kPadX},             {SDL_GAMEPAD_BUTTON_NORTH, kPadY},
+    {SDL_GAMEPAD_BUTTON_START, kPadStart},        {SDL_GAMEPAD_BUTTON_BACK, kPadBack},
+    {SDL_GAMEPAD_BUTTON_GUIDE, kPadGuide},        {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, kPadLB},
+    {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, kPadRB},  {SDL_GAMEPAD_BUTTON_LEFT_STICK, kPadL3},
+    {SDL_GAMEPAD_BUTTON_RIGHT_STICK, kPadR3},
+};
+
 bool accepts_event(const SDL_Event& event, SDL_WindowID window) {
     if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST)
         return event.window.windowID == window;
@@ -247,6 +262,7 @@ struct Display::Impl {
         std::string key;
         Display::PadState state;  // as of the last poll
         uint32_t buttons = 0;     // with the stick's ways and the triggers as buttons
+        uint32_t pressed = 0;     // button-down events collected for this poll
         uint32_t analog_held = 0; // separate from the physical D-pad's buttons
         uint16_t rumble_low = 0, rumble_high = 0;  // the strengths last asked of it
         uint64_t rumble_refreshed = 0;             // when (SDL's ticks, ns)
@@ -974,13 +990,17 @@ bool Display::poll() {
     d.moved = false;
     d.mouse_dx = d.mouse_dy = 0;
     const SDL_WindowID window_id = SDL_GetWindowID(d.window);
+    bool accepts_presses = focused();
+    SDL_MouseButtonFlags mouse_pressed = 0;
+    for (Impl::Pad& pad : d.pads) pad.pressed = 0;
     const auto clear_focus_input = [&] {
+        mouse_pressed = 0;
         d.buttons = 0, d.moved = false, d.mouse_right = false;
         d.mouse_dx = d.mouse_dy = 0;
         for (Impl::Pad& pad : d.pads) {
             pad.state = {};
             pad.state.connected = !pad.excluded;
-            pad.buttons = pad.analog_held = 0;
+            pad.buttons = pad.analog_held = pad.pressed = 0;
             d.rumble_pad(pad, 0.0f, 0.0f);
         }
     };
@@ -996,7 +1016,12 @@ bool Display::poll() {
         if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_DID_ENTER_FOREGROUND)
             refresh_pads = true;
         // Clear input even when focus returns before this poll drains the queue.
-        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) clear_focus_input();
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+            accepts_presses = false;
+            clear_focus_input();
+        } else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+            accepts_presses = focused();
+        }
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return false;
         // A new size, or a display with another mode or scale (moved, or changed under it): a new swapchain.
         if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
@@ -1037,13 +1062,36 @@ bool Display::poll() {
             continue;
         }
         if (d.hook && d.hook(&e)) continue;
-        if (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.windowID == window_id) {
+        if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && accepts_presses) {
+            const auto pad = std::find_if(d.pads.begin(), d.pads.end(), [&](const Impl::Pad& item) {
+                return item.id == e.gbutton.which;
+            });
+            if (pad != d.pads.end())
+                for (const auto& m : kGamepadButtons)
+                    if (m.sdl == e.gbutton.button) pad->pressed |= m.bit;
+        }
+        if (e.type == SDL_EVENT_MOUSE_MOTION) {
             const float density = SDL_GetWindowPixelDensity(d.window);
-            d.mouse_x = e.motion.x * density;
-            d.mouse_y = e.motion.y * density;
-            d.mouse_dx += e.motion.xrel * density;
-            d.mouse_dy += e.motion.yrel * density;
-            d.moved = true;
+            const float x = e.motion.x * density, y = e.motion.y * density;
+            if (std::isfinite(x) && std::isfinite(y)) {
+                d.mouse_x = x, d.mouse_y = y;
+                d.moved = true;
+            }
+            const float dx = d.mouse_dx + e.motion.xrel * density;
+            const float dy = d.mouse_dy + e.motion.yrel * density;
+            if (std::isfinite(dx)) d.mouse_dx = dx;
+            if (std::isfinite(dy)) d.mouse_dy = dy;
+        } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && accepts_presses &&
+                   (e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_RIGHT)) {
+            const float density = SDL_GetWindowPixelDensity(d.window);
+            const float x = e.button.x * density, y = e.button.y * density;
+            if (std::isfinite(x) && std::isfinite(y)) {
+                d.mouse_x = x, d.mouse_y = y;
+                d.moved = true;
+            }
+            mouse_pressed |= e.button.button == SDL_BUTTON_LEFT ? SDL_BUTTON_LMASK : SDL_BUTTON_RMASK;
+        } else if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+            mouse_pressed = 0;
         }
     }
     d.refresh_gamepads(refresh_pads);
@@ -1083,27 +1131,15 @@ bool Display::poll() {
             pad.gyro = SDL_GamepadHasSensor(p, SDL_SENSOR_GYRO) && SDL_SetGamepadSensorEnabled(p, SDL_SENSOR_GYRO, true);
             if (pad.gyro) say("controllers: \"%s\" has a gyroscope (for aiming by motion)", SDL_GetGamepadName(p) ? SDL_GetGamepadName(p) : "it");
         }
-        struct Map {
-            SDL_GamepadButton sdl;
-            uint32_t bit;
-        };
-        static constexpr Map kMap[] = {
-            {SDL_GAMEPAD_BUTTON_DPAD_UP, kPadUp},         {SDL_GAMEPAD_BUTTON_DPAD_DOWN, kPadDown},
-            {SDL_GAMEPAD_BUTTON_DPAD_LEFT, kPadLeft},     {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, kPadRight},
-            {SDL_GAMEPAD_BUTTON_SOUTH, kPadA},            {SDL_GAMEPAD_BUTTON_EAST, kPadB},
-            {SDL_GAMEPAD_BUTTON_WEST, kPadX},             {SDL_GAMEPAD_BUTTON_NORTH, kPadY},
-            {SDL_GAMEPAD_BUTTON_START, kPadStart},        {SDL_GAMEPAD_BUTTON_BACK, kPadBack},
-            {SDL_GAMEPAD_BUTTON_GUIDE, kPadGuide},        {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, kPadLB},
-            {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, kPadRB},  {SDL_GAMEPAD_BUTTON_LEFT_STICK, kPadL3},
-            {SDL_GAMEPAD_BUTTON_RIGHT_STICK, kPadR3},
-        };
         uint32_t held = 0;
-        for (const Map& m : kMap)
+        for (const auto& m : kGamepadButtons)
             if (SDL_GetGamepadButton(p, m.sdl)) held |= m.bit;
         const auto unit = [](int v) { return std::clamp(v / 32767.0f, -1.0f, 1.0f); };
         const int x = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTY);
         const int lt = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
         const int rt = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+        // SDL's held state may already be up again after a fast tap.
+        held |= pad.pressed;
         Display::PadState& r = pad.state;
         r.connected = true;
         r.lx = unit(x), r.ly = unit(y);
@@ -1138,7 +1174,7 @@ bool Display::poll() {
     }
     d.join_waiting_pads();
     // (The mouse's buttons only while it is over this window: a click in another window that covers it isn't the game's.)
-    const SDL_MouseButtonFlags mouse = SDL_GetMouseFocus() == d.window ? SDL_GetMouseState(nullptr, nullptr) : SDL_MouseButtonFlags{0};
+    const SDL_MouseButtonFlags mouse = SDL_GetMouseFocus() == d.window ? (SDL_GetMouseState(nullptr, nullptr) | mouse_pressed) : SDL_MouseButtonFlags{0};
     if (mouse & SDL_BUTTON_LMASK) b |= kPadClick;
     d.mouse_right = (mouse & SDL_BUTTON_RMASK) != 0;
     if (d.log_input && b != d.logged) say("input: buttons 0x%05x", b);

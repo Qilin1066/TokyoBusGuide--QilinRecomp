@@ -24,6 +24,7 @@
 // point as its video backends so virtual controllers work on a CI desktop
 // that cannot activate a window. Display still enforces its normal focus gate.
 extern "C" bool SDL_SetKeyboardFocus(SDL_Window* window);
+extern "C" void SDL_SetMouseFocus(SDL_Window* window);
 
 namespace {
 int g_failures = 0;
@@ -168,6 +169,33 @@ int main() {
         SDL_SetKeyboardFocus(test_window);
 
         namespace h = qilin::host;
+        d.poll();
+        const auto density = SDL_GetWindowPixelDensity(test_window);
+        motion.motion.xrel = std::numeric_limits<float>::quiet_NaN();
+        motion.motion.yrel = 3;
+        check(SDL_PushEvent(&motion), "queue invalid movement on one axis");
+        motion.motion.xrel = 2;
+        motion.motion.yrel = 4;
+        check(SDL_PushEvent(&motion) && d.poll(), "queue valid movement after the invalid event");
+        d.mouse_delta(dx, dy);
+        check(dx == 2 * density && dy == 7 * density,
+              "nonfinite movement cannot erase other movement in the same poll");
+
+        SDL_SetMouseFocus(test_window);
+        d.poll();
+        SDL_Event click{};
+        click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+        click.button.windowID = SDL_GetWindowID(test_window);
+        click.button.button = SDL_BUTTON_LEFT;
+        click.button.x = 24;
+        click.button.y = 36;
+        check(SDL_PushEvent(&click), "queue a mouse press");
+        click.type = SDL_EVENT_MOUSE_BUTTON_UP;
+        check(SDL_PushEvent(&click) && d.poll(), "queue its release before polling");
+        float px = 0, py = 0;
+        check((d.buttons() & h::kPadClick) && d.mouse_moved(px, py),
+              "a quick click supplies its own position and is visible for one poll");
+        check(reaches(d, 0) && !(d.buttons() & h::kPadClick), "the quick click clears at the next poll");
         check(reaches(d, 0), "connected before the window: nothing held");
         SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, true);
         check(reaches(d, h::kPadA), "A (south) reaches the game: the pad was opened at start-up");
@@ -184,6 +212,18 @@ int main() {
         check(reaches(d, h::kPadB | h::kPadRB), "B and RB together");
         SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_EAST, false);
         SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false);
+        check(reaches(d, 0), "pad is neutral before the tap");
+        SDL_Event tap{};
+        tap.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+        tap.gbutton.which = first;
+        tap.gbutton.button = SDL_GAMEPAD_BUTTON_WEST;
+        check(SDL_PushEvent(&tap), "queue a gamepad press");
+        tap.type = SDL_EVENT_GAMEPAD_BUTTON_UP;
+        check(SDL_PushEvent(&tap) && d.poll(), "queue both gamepad edges before polling");
+        check((d.buttons() & h::kPadX) && (d.pad_state(0).buttons & h::kPadX),
+              "a gamepad tap appears in both aggregate and per-port buttons");
+        check(d.poll() && !(d.buttons() & h::kPadX) && !(d.pad_state(0).buttons & h::kPadX),
+              "the gamepad tap expires at the next poll");
         SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, -32767);
         SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 32767);
         check(reaches(d, h::kPadLeft | h::kPadRT), "the left stick as the D-pad, the trigger as a button");
