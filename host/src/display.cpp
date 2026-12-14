@@ -16,6 +16,7 @@
 #include <SDL3/SDL_vulkan.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -193,6 +194,8 @@ bool wheel_like(SDL_JoystickID id) {
 }  // namespace
 
 struct Display::Impl {
+    std::array<bool, SDL_SCANCODE_COUNT> tapped_keys{};
+
     // A picture to show: drawn by the caller (image), or uploaded (null: frame, or frame2 for the second).
     struct Src {
         VkImage image = VK_NULL_HANDLE;
@@ -1010,6 +1013,9 @@ bool Display::poll() {
     Impl& d = *impl_;
     if (!d.window) return true;
     if (d.window_closed) return false;
+    d.tapped_keys.fill(false);
+    const SDL_WindowID keyboard_window = SDL_GetWindowID(d.window);
+    bool accepts_keys = focused();
     SDL_Event e;
     d.moved = false;
     d.mouse_dx = d.mouse_dy = 0;
@@ -1032,6 +1038,14 @@ bool Display::poll() {
     };
     bool refresh_pads = false;
     while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_DID_ENTER_BACKGROUND ||
+            (e.type == SDL_EVENT_WINDOW_FOCUS_LOST && e.window.windowID == keyboard_window)) {
+            d.tapped_keys.fill(false);
+            accepts_keys = false;
+        } else if (e.type == SDL_EVENT_DID_ENTER_FOREGROUND ||
+                   (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED && e.window.windowID == keyboard_window)) {
+            accepts_keys = focused();
+        }
         if (!accepts_event(e, window_id)) continue;
         // No present may have been attempted during the visibility gap.
         // Reset here even if hide and show are delivered in the same poll.
@@ -1104,6 +1118,10 @@ bool Display::poll() {
             continue;
         }
         if (d.hook && d.hook(&e)) continue;
+        // SDL's held state is already up for a press and release in this poll.
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && accepts_keys &&
+            e.key.windowID == keyboard_window && e.key.scancode > SDL_SCANCODE_UNKNOWN && e.key.scancode < SDL_SCANCODE_COUNT)
+            d.tapped_keys[e.key.scancode] = true;
         const bool button_down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
         const bool trigger_motion = e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
             (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
@@ -1251,10 +1269,10 @@ int Display::key_code(const char* name) const {
     return sc == SDL_SCANCODE_UNKNOWN ? -1 : static_cast<int>(sc);
 }
 bool Display::key_down(int code) const {
-    if (impl_->window == nullptr || code < 0 || !focused()) return false;
+    if (impl_->window == nullptr || code <= SDL_SCANCODE_UNKNOWN || code >= SDL_SCANCODE_COUNT || !focused()) return false;
     int n = 0;
     const bool* k = SDL_GetKeyboardState(&n);
-    return code < n && k[code];
+    return impl_->tapped_keys[code] || (k && code < n && k[code]);
 }
 float Display::screen_aspect() const {
     if (!impl_->window) return float(impl_->options.width) / float(impl_->options.height);
