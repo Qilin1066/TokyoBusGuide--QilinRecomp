@@ -575,10 +575,10 @@ void AudioOut::fade_out() {
     const std::lock_guard device_lock(device_mutex_);
     expecting_.store(false, std::memory_order_relaxed);
     if (!std::exchange(started_, false)) return;
-    constexpr size_t kFrames = 256;  // 5.3 ms at 48 kHz
-    silence_.resize(kFrames * 2);
-    for (size_t i = 0; i < kFrames; ++i) {
-        const double k = 1.0 - double(i + 1) / double(kFrames);
+    const size_t frames = std::max(size_t{1}, (size_t(rate_) * 256 + 24000) / 48000);  // 5.3 ms
+    silence_.resize(frames * 2);
+    for (size_t i = 0; i < frames; ++i) {
+        const double k = 1.0 - double(i + 1) / double(frames);
         silence_[2 * i] = static_cast<int16_t>(std::lround(last_[0] * k));
         silence_[2 * i + 1] = static_cast<int16_t>(std::lround(last_[1] * k));
     }

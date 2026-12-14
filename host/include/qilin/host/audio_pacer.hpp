@@ -130,14 +130,14 @@ public:
             ++s_.queue_readings;
         }
         const auto period = std::llround(static_cast<double>(c_.period_ns) * ratio_);
-        due_ += period;
-        // After giving up on the guest, on from now: catching up the wait would hand it a burst of blocks.
-        if (forced) due_ = std::max(due_, now + c_.period_ns);
         if (now - due_ > c_.resync_ns) {
-            due_ = now + period;
+            due_ = now + (forced ? std::max<int64_t>(period, c_.period_ns) : period);
             ++s_.resyncs;
             return true;
         }
+        due_ += period;
+        // After giving up on the guest, wait a full block before taking again.
+        if (forced) due_ = std::max(due_, now + c_.period_ns);
         return forced;
     }
 
