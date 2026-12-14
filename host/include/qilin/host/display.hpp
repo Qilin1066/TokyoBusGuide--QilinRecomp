@@ -222,6 +222,8 @@ public:
     // A window: the next picture presented, as the window shows it (the overlay too), handed to `done` as RGBA8 at the
     // window's size once it is drawn (on the presenting thread). For development aids (a run's shots of its own
     // window); nothing else is read. A window whose images can't be copied from calls `done` with no pixels.
+    // Each request gets the next accepted present. An empty callback cancels pending requests.
+    // Headless displays reply immediately with no pixels or dimensions.
     void read_window_next(std::function<void(std::vector<uint8_t> rgba, uint32_t width, uint32_t height)> done);
     const std::string& device_name() const;
 

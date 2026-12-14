@@ -381,7 +381,8 @@ struct Display::Impl {
     std::function<void(VkCommandBuffer)> overlay;
     // read_window_next's: who gets the next presented picture; whether the swapchain's images can be copied from
     // (asked of the swapchain once a read is first wanted: until then it's made as it always was).
-    std::function<void(std::vector<uint8_t>, uint32_t, uint32_t)> window_read;
+    using WindowReader = std::function<void(std::vector<uint8_t>, uint32_t, uint32_t)>;
+    std::vector<WindowReader> window_readers;
     bool want_copyable = false, swap_copyable = false, built_for_copy = false;
 
     // The picture's drawing.
@@ -1336,12 +1337,11 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
     vkUpdateDescriptorSets(d.gpu.device, second ? 2 : 1, wr, 0, nullptr);
 
     // read_window_next: the drawn image copied out before it is presented (where the swapchain allows it).
-    std::function<void(std::vector<uint8_t>, uint32_t, uint32_t)> reader;
+    std::vector<WindowReader> readers;
     Buffer read_buf;
     const bool bgra = d.swap_format == VK_FORMAT_B8G8R8A8_UNORM || d.swap_format == VK_FORMAT_B8G8R8A8_SRGB;
-    if (d.window && d.window_read) {
-        reader = std::move(d.window_read);
-        d.window_read = nullptr;
+    if (d.window && !d.window_readers.empty()) {
+        readers.swap(d.window_readers);
         const bool rgba_swap = d.swap_format == VK_FORMAT_R8G8B8A8_UNORM || d.swap_format == VK_FORMAT_R8G8B8A8_SRGB;
         if (d.swap_copyable && (bgra || rgba_swap))
             read_buf = Buffer::host_visible(d.gpu, VkDeviceSize{dst_size.width} * dst_size.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
@@ -1405,17 +1405,23 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
     d.present_stats.uploads += uint32_t(rgba != nullptr) + uint32_t(rgba2 != nullptr);
     d.present_stats.smaa_passes += fx.smaa_pass ? 3u : 0u;
     d.present_stats.fsr_passes += uint32_t(fx.easu_pass) + uint32_t(fx.rcas_pass);
-    if (reader) {
-        std::vector<uint8_t> px;
-        if (read_buf.buffer) {
-            check(vkWaitForFences(d.gpu.device, 1, &slot.done, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    const bool shown = presented == VK_SUCCESS || presented == VK_SUBOPTIMAL_KHR;
+    std::vector<uint8_t> pixels;
+    if (read_buf.buffer) {
+        check(vkWaitForFences(d.gpu.device, 1, &slot.done, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        if (shown) {
             const auto* p = static_cast<const uint8_t*>(read_buf.mapped);
-            px.assign(p, p + read_buf.size);
+            pixels.assign(p, p + read_buf.size);
             if (bgra)
-                for (size_t i = 0; i + 3 < px.size(); i += 4) std::swap(px[i], px[i + 2]);
-            read_buf.destroy(d.gpu);
+                for (size_t i = 0; i + 3 < pixels.size(); i += 4) std::swap(pixels[i], pixels[i + 2]);
         }
-        reader(std::move(px), dst_size.width, dst_size.height);
+        read_buf.destroy(d.gpu);
+    }
+    if (!shown && !readers.empty()) {
+        // Preserve request order if the frame was rejected and the overlay queued another capture.
+        d.window_readers.insert(d.window_readers.begin(), std::make_move_iterator(readers.begin()),
+                                std::make_move_iterator(readers.end()));
+        readers.clear();
     }
     if (d.window) {
         // (After the queue's lock is let go: a lost surface is made again, which takes it.)
@@ -1429,6 +1435,10 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
         d.waitable_id = id;
         d.surfaces_lost = 0;
         ++d.present_stats.presents;
+    }
+    for (size_t i = 0; i < readers.size(); ++i) {
+        if (i + 1 == readers.size()) readers[i](std::move(pixels), dst_size.width, dst_size.height);
+        else readers[i](pixels, dst_size.width, dst_size.height);
     }
     return true;
 }
@@ -1564,7 +1574,15 @@ std::vector<uint8_t> Display::read_back() {
 
 void Display::read_window_next(std::function<void(std::vector<uint8_t> rgba, uint32_t width, uint32_t height)> done) {
     Impl& d = *impl_;
-    d.window_read = std::move(done);
+    if (!done) {
+        d.window_readers.clear();
+        return;
+    }
+    if (!d.window) {
+        done({}, 0, 0);
+        return;
+    }
+    d.window_readers.push_back(std::move(done));
     d.want_copyable = true;  // (the swapchain is made again, copyable, at the next present if it isn't)
 }
 

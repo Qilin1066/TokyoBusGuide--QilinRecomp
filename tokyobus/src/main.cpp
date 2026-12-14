@@ -766,6 +766,7 @@ int run(int argc, char** argv) {
             }
         }
         size_t menu_next = 0;
+        uint64_t last_window_shot_key = 999999;
         // TOKYOBUS_FPS=<seconds> (a development aid): the frame times over each period in the log.
         const double fps_every = [] {
             const char* e = std::getenv("TOKYOBUS_FPS");
@@ -785,7 +786,8 @@ int run(int argc, char** argv) {
                 // TOKYOBUS_SHOTS's prefix with the time in sixtieths and 1000000 added (beside the pictures' shots).
                 if (menu_steps[menu_next].action == "window_shot") {
                     if (g_shots.empty()) qilin::rt::fatal("TOKYOBUS_MENU: window_shot needs TOKYOBUS_SHOTS");
-                    const uint64_t key = 1000000 + static_cast<uint64_t>(t * 60.0);
+                    const uint64_t key = std::max(last_window_shot_key + 1, 1000000 + static_cast<uint64_t>(t * 60.0));
+                    last_window_shot_key = key;
                     display.read_window_next([key](std::vector<uint8_t> rgba, uint32_t w, uint32_t h) {
                         if (rgba.empty()) qilin::rt::log("TOKYOBUS_MENU: window_shot: the window's images can't be read");
                         else save_shot(rgba.data(), w, h, key);
