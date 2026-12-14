@@ -53,7 +53,7 @@ struct Gpu {
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
-    VkQueue queue = VK_NULL_HANDLE;  // graphics, transfer and (with a surface) present
+    VkQueue queue = VK_NULL_HANDLE;  // graphics, compute, transfer and (with a surface) present
     uint32_t family = 0;
     VkPhysicalDeviceProperties properties{};
     VkPhysicalDeviceMemoryProperties memory{};

@@ -165,8 +165,8 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
         if (surface_out) *surface_out = surface;
     }
 
-    // The first device with 1.3, the features, a queue for graphics (and the
-    // surface), preferring a discrete GPU, then an integrated one.
+    // The first device with Vulkan 1.3, the required features, and one queue
+    // for graphics, compute and window presentation. Prefer a discrete GPU.
     std::vector<VkPhysicalDevice> devices;
     check(detail::enumerate(devices, [&](uint32_t* count, VkPhysicalDevice* entries) {
         return vkEnumeratePhysicalDevices(g.instance, count, entries);
@@ -203,16 +203,17 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
         vkGetPhysicalDeviceQueueFamilyProperties(pd, &qn, nullptr);
         std::vector<VkQueueFamilyProperties> qs(qn);
         vkGetPhysicalDeviceQueueFamilyProperties(pd, &qn, qs.data());
+        constexpr VkQueueFlags required_queue = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
         int family = -1;
         for (uint32_t i = 0; i < qn && family < 0; ++i) {
-            if (!(qs[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) continue;
+            if ((qs[i].queueFlags & required_queue) != required_queue) continue;
             // A family the query fails for (a lost surface, a driver's error) can't be shown to.
             VkBool32 present = surface ? VK_FALSE : VK_TRUE;
             if (surface && vkGetPhysicalDeviceSurfaceSupportKHR(pd, i, surface, &present) != VK_SUCCESS) present = VK_FALSE;
             if (present) family = static_cast<int>(i);
         }
         if (family < 0) {
-            reject("no queue that draws and presents");
+            reject(surface ? "no queue for graphics, compute and presentation" : "no queue for graphics and compute");
             continue;
         }
         g.usable.push_back(p.deviceName);
