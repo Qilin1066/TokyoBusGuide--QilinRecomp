@@ -1039,6 +1039,8 @@ bool Display::poll() {
         for (Impl::Pad& pad : d.pads) {
             pad.state = {};
             pad.state.connected = !pad.excluded;
+            // Focus loss silences input but does not disconnect the pad.
+            if (pad.state.connected) pad.state.controller_instance = pad.id;
             pad.buttons = pad.analog_held = pad.pressed = 0;
             pad.trigger_tap_l = pad.trigger_tap_r = 0;
             d.rumble_pad(pad, 0.0f, 0.0f);
@@ -1268,6 +1270,7 @@ bool Display::poll() {
         held |= pad.pressed;
         Display::PadState& r = pad.state;
         r.connected = true;
+        r.controller_instance = pad.id;
         r.lx = unit(x), r.ly = unit(y);
         r.rx = unit(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX));
         r.ry = unit(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY));
@@ -1317,7 +1320,8 @@ bool Display::poll() {
         const bool* keys = d.window ? SDL_GetKeyboardState(&count) : nullptr;
         const bool key_held = keys && std::any_of(keys, keys + count, [](bool down) { return down; });
         const auto moved = [](float x, float y) { return x * x + y * y > 0.10f * 0.10f; };
-        const bool analog = moved(d.left_x, d.left_y) || moved(d.stick_x, d.stick_y) ||
+        const bool right_stick_moved = d.options.wait_for_right_stick_release && moved(d.stick_x, d.stick_y);
+        const bool analog = moved(d.left_x, d.left_y) || right_stick_moved ||
                             d.left_trigger > 0.10f || d.right_trigger > 0.10f;
         const bool mouse_held_for_release = (mouse_held & (SDL_BUTTON_LMASK | SDL_BUTTON_RMASK)) != 0;
         if (!key_held && !b && !d.mouse_right && !mouse_held_for_release && !d.menu_pad_buttons && !analog) d.gameplay_release_pending = false;

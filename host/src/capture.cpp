@@ -83,9 +83,53 @@ std::FILE* open_staged_tar(const std::filesystem::path& file, std::filesystem::p
     return nullptr;
 }
 
+#if defined(_WIN32)
+bool publish_capture_windows(const std::filesystem::path& stage, const std::filesystem::path& destination, bool replace) {
+    const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
+    for (int attempt = 0;; ++attempt) {
+        if (MoveFileExW(stage.c_str(), destination.c_str(), flags)) return true;
+        const DWORD error = GetLastError();
+        if (attempt == 50 ||
+            (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION))
+            return false;
+        const DWORD attributes = GetFileAttributesW(destination.c_str());
+        const bool can_retry = attributes == INVALID_FILE_ATTRIBUTES
+            ? GetLastError() == ERROR_FILE_NOT_FOUND
+            : replace && !(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY));
+        if (!can_retry) return false;
+        Sleep(10);
+    }
+}
+#endif
+
+#if !defined(_WIN32)
+bool sync_descriptor(int fd) {
+    int result;
+    do {
+        result = fsync(fd);
+    } while (result == -1 && errno == EINTR);
+    return result == 0;
+}
+#endif
+
+void remove_staging_file(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    for (int attempt = 0;; ++attempt) {
+        if (DeleteFileW(path.c_str())) return;
+        const DWORD error = GetLastError();
+        if (attempt == 50 || (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION))
+            return;
+        Sleep(10);
+    }
+#else
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+#endif
+}
+
 bool publish_tar(const std::filesystem::path& stage, const std::filesystem::path& destination) {
 #if defined(_WIN32)
-    return MoveFileExW(stage.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH) != 0;
+    return publish_capture_windows(stage, destination, false);
 #else
 #if defined(__linux__) && defined(SYS_renameat2)
     constexpr unsigned dont_replace = 1;
@@ -108,9 +152,13 @@ bool sync_capture(std::FILE* file) {
 #else
     const int fd = fileno(file);
 #if defined(__APPLE__) && defined(F_FULLFSYNC)
-    if (fcntl(fd, F_FULLFSYNC) == 0) return true;
+    int result;
+    do {
+        result = fcntl(fd, F_FULLFSYNC);
+    } while (result == -1 && errno == EINTR);
+    if (result == 0) return true;
 #endif
-    return fsync(fd) == 0;
+    return sync_descriptor(fd);
 #endif
 }
 }  // namespace
@@ -191,8 +239,7 @@ TarWriter::TarWriter(const std::filesystem::path& file) {
 TarWriter::~TarWriter() {
     if (!out_) return;
     std::fclose(out_);
-    std::error_code ignored;
-    std::filesystem::remove(temporary_, ignored);
+    remove_staging_file(temporary_);
 }
 
 bool TarWriter::header(const std::string& name, uint64_t size) {
@@ -294,12 +341,11 @@ bool TarWriter::close() {
     ok_ = std::fclose(out_) == 0 && ok_;
     out_ = nullptr;
     ok_ = ok_ && publish_tar(temporary_, file_);
-    std::error_code ignored;
-    std::filesystem::remove(temporary_, ignored);
+    remove_staging_file(temporary_);
 #if !defined(_WIN32)
     if (ok_) {
         const int dir = open(file_.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (dir >= 0) { (void)fsync(dir); ::close(dir); }
+        if (dir >= 0) { (void)sync_descriptor(dir); ::close(dir); }
     }
 #endif
     return ok_;

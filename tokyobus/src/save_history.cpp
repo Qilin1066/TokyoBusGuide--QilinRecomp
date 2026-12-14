@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <charconv>
 #include <algorithm>
+#include <map>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -453,6 +454,20 @@ std::vector<SaveBackup> save_backups(const fs::path& data) {
         out.push_back({it->path(), std::string("Memory card / ") + when});
     }
     std::sort(out.begin(), out.end(), [](const SaveBackup& a, const SaveBackup& b) { return a.dir.filename() > b.dir.filename(); });
+    // Separate choices that have the same local time, including unknown dates.
+    struct Position {
+        size_t total = 0;
+        size_t newest_first = 0;
+    };
+    std::map<std::string, Position> labels;
+    for (const auto& backup : out) ++labels[backup.label].total;
+    for (auto& backup : out) {
+        auto& position = labels.at(backup.label);
+        if (position.total > 1) {
+            backup.label += " (" + std::to_string(++position.newest_first) + " of " +
+                            std::to_string(position.total) + ")";
+        }
+    }
     return out;
 }
 
@@ -533,11 +548,21 @@ bool apply_save_restore(const fs::path& data, std::string& error) {
         // A confirmed replacement leaves the staged card absent. Keep that
         // proof until the request is gone, even if cleanup must wait a run.
         if (!settle_swap(card, error)) return false;
+        // Clear the superseded request before discarding the in-progress proof.
+        const auto queued = data / kRequest;
+        const auto status = fs::symlink_status(queued, ec);
+        if (status.type() != fs::file_type::not_found) {
+            if (ec) return fail(error, "the card was restored, but the older request couldn't be inspected", ec);
+            if (!fs::is_regular_file(status)) return fail(error, "the card was restored, but the older request isn't a regular file");
+            fs::remove(queued, ec);
+            if (ec) return fail(error, "the card was restored, but the older request couldn't be removed", ec);
+        }
         fs::remove(request, ec);
         if (ec) return fail(error, "the card was restored, but the request couldn't be removed", ec);
         const CardStage cleanup{stage};
         qilin::rt::log("saves: the memory card restored from %s", relative.c_str());
-        if (fs::is_directory(backup.parent_path(), ec) && !retain_backups(data, backup.parent_path(), error)) return false;
+        if (fs::is_directory(backup.parent_path(), ec) && !retain_backups(data, backup.parent_path(), error))
+            qilin::rt::log("saves: %s", error.c_str());
         error.clear();
         return true;
     };

@@ -14,7 +14,7 @@ which every member carries too.
   sync.py --record                   in a group's master: write its record again, after a change
   sync.py --to <repo> [--dry-run]    copy this repository's groups (those it is the master of)
                                      to a sister repository, deleting what the master no longer has
-                                     (use --overwrite-local to replace local edits)
+                                     (use --overwrite-local to replace local edits or unrecorded destination files)
   sync.py --from <repo> --to <repo>  the same from another master (a group mastered elsewhere)
   sync.py --list [--group <name>]    the shared files of this repository
 
@@ -337,6 +337,14 @@ def copy(source: Path, target: Path, dry_run: bool, include_planned: bool, overw
         # The group's files in the target, under the same manifest (the master's).
         theirs = {rel: digest(target / rel) for rel in git_files(target, manifest["groups"][name]["paths"])
                   if not is_record(rel) and owner(rel, manifest) == name}
+        modified_targets = {rel for rel, digest_ in theirs.items() if files.get(rel) != digest_}
+        if modified_targets and not overwrite_local:
+            target_record = read_record(target, name) or {}
+            unrecorded = sorted(modified_targets - target_record.keys())
+            if unrecorded:
+                names = "\n  ".join(unrecorded)
+                raise Error(f"{name}: destination files are not in its shared record:\n  {names}"
+                            "\nKeep them outside the shared paths, or use --overwrite-local")
         for rel in sorted(theirs.keys() - files.keys()):
             changes[rel] = ("delete", None)
         for rel in sorted(files):

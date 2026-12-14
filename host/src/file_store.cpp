@@ -64,6 +64,32 @@ bool read_file(const std::filesystem::path& path, std::string& bytes, bool* miss
 }
 
 namespace {
+
+#if !defined(_WIN32)
+bool sync_descriptor(int fd) {
+    int result;
+    do {
+        result = fsync(fd);
+    } while (result == -1 && errno == EINTR);
+    return result == 0;
+}
+#endif
+
+void remove_staging_file(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    for (int attempt = 0;; ++attempt) {
+        if (DeleteFileW(path.c_str())) return;
+        const DWORD error = GetLastError();
+        if (attempt == 50 || (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION))
+            return;
+        Sleep(10);
+    }
+#else
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+#endif
+}
+
 std::atomic<uint64_t> serial{0};
 enum class Publish { replace, create };
 enum class WriteResult { failed, written, already_exists };
@@ -72,17 +98,21 @@ enum class WriteResult { failed, written, already_exists };
 bool publish_windows(const std::filesystem::path& source, const std::filesystem::path& destination,
                      bool replace) {
     const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
-    // Indexers and sync clients can briefly open the destination without delete sharing.
+    // Indexers and sync clients can briefly hold either file without delete sharing.
     for (int tries = 0;; ++tries) {
         if (MoveFileExW(source.c_str(), destination.c_str(), flags)) return true;
         const DWORD error = GetLastError();
-        if (!replace || tries == 50 ||
+        if (tries == 50 ||
             (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION))
             return false;
         const DWORD attributes = GetFileAttributesW(destination.c_str());
-        if (attributes == INVALID_FILE_ATTRIBUTES ||
-            (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)))
+        const bool can_retry = attributes == INVALID_FILE_ATTRIBUTES
+            ? GetLastError() == ERROR_FILE_NOT_FOUND
+            : replace && !(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY));
+        if (!can_retry) {
+            SetLastError(error);
             return false;
+        }
         Sleep(10);
     }
 }
@@ -131,14 +161,13 @@ WriteResult replace_file(const std::filesystem::path& requested, Write write, Pu
         ok = write(file) && std::fflush(file) == 0 && std::ferror(file) == 0;
     } catch (...) {
         std::fclose(file);
-        std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
+        remove_staging_file(temporary);
         throw;
     }
 #ifdef _WIN32
     if (ok) ok = _commit(_fileno(file)) == 0;
 #else
-    if (ok) ok = fsync(fileno(file)) == 0;
+    if (ok) ok = sync_descriptor(fileno(file));
 #endif
     if (std::fclose(file) != 0) ok = false;
     bool exists = false;
@@ -160,13 +189,12 @@ WriteResult replace_file(const std::filesystem::path& requested, Write write, Pu
         if (ok) {
             const auto parent = destination.has_parent_path() ? destination.parent_path() : std::filesystem::path(".");
             const int directory = open(parent.c_str(), O_RDONLY | O_DIRECTORY);
-            if (directory >= 0) { (void)fsync(directory); close(directory); }
+            if (directory >= 0) { (void)sync_descriptor(directory); close(directory); }
         }
 #endif
     }
     if (!ok) {
-        std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
+        remove_staging_file(temporary);
     }
     return ok ? WriteResult::written : exists ? WriteResult::already_exists : WriteResult::failed;
 }
@@ -190,6 +218,26 @@ std::FILE* open_existing_range(const std::filesystem::path& destination) {
 }
 } // namespace
 
+bool atomic_replace_staged(const std::filesystem::path& staged, const std::filesystem::path& destination) {
+    if (!valid_path(staged) || !valid_path(destination) || staged == destination) return false;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(staged, ec)) || ec) return false;
+#ifdef _WIN32
+    return publish_windows(staged, destination, true);
+#else
+    if (rename(staged.c_str(), destination.c_str()) != 0) return false;
+    for (const auto& path : {staged.parent_path(), destination.parent_path()}) {
+        const auto directory = path.empty() ? std::filesystem::path(".") : path;
+        const int fd = open(directory.c_str(), O_RDONLY | O_DIRECTORY);
+        if (fd >= 0) {
+            (void)sync_descriptor(fd);
+            close(fd);
+        }
+    }
+    return true;
+#endif
+}
+
 bool atomic_create(const std::filesystem::path& destination, const std::function<bool(std::FILE*)>& write) {
     return write && replace_file(destination, write, Publish::create) == WriteResult::written;
 }
@@ -201,7 +249,7 @@ bool atomic_write(const std::filesystem::path& destination, std::string_view tex
 }
 
 bool atomic_write(const std::filesystem::path& destination, const std::function<bool(std::FILE*)>& write) {
-    return replace_file(destination, write) == WriteResult::written;
+    return write && replace_file(destination, write) == WriteResult::written;
 }
 
 std::filesystem::path atomic_write_unique(const std::filesystem::path& path, const std::function<bool(std::FILE*)>& write) {

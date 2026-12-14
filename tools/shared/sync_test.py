@@ -82,6 +82,47 @@ class CopyTests(unittest.TestCase):
             self.copy()
         self.assertEqual((self.target / "first/add.txt").read_bytes(), b"local")
 
+    def test_committed_unrecorded_files_prevent_overwrite_and_deletion(self):
+        self.put(self.source, "first/file.txt", b"new")
+        self.record(self.source, "first")
+        self.put(self.source, "last/collision.txt", b"master")
+        self.record(self.source, "last")
+        self.put(self.target, "last/collision.txt", b"local version")
+        self.put(self.target, "last/local-only.txt", b"local only")
+        self.git(self.target, "add", "last")
+        self.git(self.target, "-c", "user.name=Qilin test", "-c", "user.email=test@invalid",
+                 "commit", "-qm", "local additions")
+        with self.assertRaisesRegex(sync.Error, "last/collision.txt"):
+            self.copy()
+        self.assertEqual((self.target / "first/file.txt").read_bytes(), b"old\n")
+        self.assertEqual((self.target / "last/collision.txt").read_bytes(), b"local version")
+        self.assertEqual((self.target / "last/local-only.txt").read_bytes(), b"local only")
+
+        self.assertEqual(self.copy(overwrite_local=True), 0)
+        self.assertEqual((self.target / "last/collision.txt").read_bytes(), b"master")
+        self.assertFalse((self.target / "last/local-only.txt").exists())
+
+    def test_recorded_deletions_and_matching_unrecorded_files_still_sync(self):
+        (self.source / "first/file.txt").unlink()
+        self.record(self.source, "first")
+        self.put(self.source, "last/equal.txt", b"same")
+        self.record(self.source, "last")
+        self.put(self.target, "last/equal.txt", b"same")
+        self.git(self.target, "add", "last/equal.txt")
+        self.git(self.target, "-c", "user.name=Qilin test", "-c", "user.email=test@invalid",
+                 "commit", "-qm", "matching file")
+        self.assertEqual(self.copy(), 0)
+        self.assertFalse((self.target / "first/file.txt").exists())
+        self.assertIn("last/equal.txt", sync.read_record(self.target, "last"))
+
+    def test_corrupt_target_record_can_be_repaired_when_files_match(self):
+        stamp = sync.record_path("first")
+        self.put(self.target, stamp, b"damaged checksum record\n")
+        self.git(self.target, "add", stamp)
+        self.git(self.target, "-c", "user.name=Qilin test", "-c", "user.email=test@invalid",
+                 "commit", "-qm", "damaged checksum")
+        self.assertEqual(self.copy(), 0)
+        self.assertEqual(sync.read_record(self.target, "first"), sync.read_record(self.source, "first"))
     def test_bad_later_record_does_not_leave_earlier_group_copied(self):
         self.put(self.source, "first/file.txt", b"new\n")
         self.record(self.source, "first")

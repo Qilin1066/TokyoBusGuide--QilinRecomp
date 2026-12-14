@@ -11,6 +11,8 @@ namespace qilin::host {
 // Unique sibling temporary, checked write/flush/close, then atomic replacement.
 // Failure before replacement preserves the destination, including on Windows.
 bool read_file(const std::filesystem::path& path, std::string& bytes, bool* missing = nullptr, size_t limit = std::numeric_limits<size_t>::max());
+// Publish an already flushed regular file by renaming it over its destination.
+bool atomic_replace_staged(const std::filesystem::path& staged, const std::filesystem::path& destination);
 // Stream a regular file through the same checked replacement path.
 bool atomic_copy(const std::filesystem::path& source, const std::filesystem::path& destination);
 // Checked in-place updates for the VMU's small packets; a new file gets the

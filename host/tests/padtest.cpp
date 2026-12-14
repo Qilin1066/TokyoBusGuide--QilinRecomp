@@ -330,6 +330,8 @@ int main() {
         SDL_SetKeyboardFocus(nullptr);
         d.poll();
         check(!d.focused() && d.buttons() == 0 && d.pad_state(0).buttons == 0, "focus loss suppresses controller input");
+        check(d.pad_state(0).connected && d.pad_state(0).controller_instance == waiting,
+              "focus loss preserves the physical controller's connection ID");
         SDL_SetKeyboardFocus(test_window);
         check(reaches(d, h::kPadY | h::kPadA | h::kPadB), "focus restoration resumes held controller input");
         Rumble spare_rumble;

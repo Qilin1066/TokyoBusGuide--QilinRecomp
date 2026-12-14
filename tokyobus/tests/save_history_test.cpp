@@ -79,13 +79,59 @@ int main(int argc, char** argv) {
     check(list.size() == 5 && saved(list[0].dir) == "save 6" && saved(list[4].dir) == "save 2" &&
               read(list[0].dir / "BISLPM-65032" / "icon.sys") == "icon",
           "the newest first, whole folders, the oldest two gone");
-    check(!list.empty() && list[0].label.starts_with("Memory card / ") && list[0].label.size() == sizeof "Memory card / 2026-11-22 10:41:07" - 1,
+    check(!list.empty() && list[0].label.starts_with("Memory card / ") && list[0].label.size() >= sizeof "Memory card / 2026-11-22 10:41:07" - 1,
           "labelled with the computer's own time");
+
+    {
+        const auto folder = root / "label-test";
+        const auto history = folder / "save-backups" / "card0";
+        const auto older = history / "00001700000000000000-000001";
+        const auto newer = history / "00001700000000000000-000002";
+        save(older, "older");
+        save(newer, "newer");
+        const auto choices = tokyobus::save_backups(folder);
+        check(choices.size() == 2 && choices[0].dir == newer && choices[0].label.ends_with(" (1 of 2)") &&
+              choices[1].dir == older && choices[1].label.ends_with(" (2 of 2)"),
+              "same-second card backups have distinct labels ordered newest first");
+    }
+#ifdef _WIN32
+    {
+        const auto folder = root / "locked-retention";
+        const auto live = tokyobus::card_folder_of(folder);
+        const auto history = folder / "save-backups" / "card0";
+        const std::string prefix = "00001700000000000000-00000";
+        save(live, "live before restore");
+        for (int i = 0; i < 5; ++i) save(history / (prefix + std::to_string(i)), "restore target");
+        const auto expired = history / (prefix + "0");
+        const auto selected = history / (prefix + "4");
+        const HANDLE held = CreateFileW(expired.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        check(held != INVALID_HANDLE_VALUE, "hold an expired backup directory open");
+        if (held != INVALID_HANDLE_VALUE) {
+            check(tokyobus::request_save_restore(folder, selected, error), "queue restore with an expired backup locked");
+            check(tokyobus::apply_save_restore(folder, error) && error.empty(),
+                  "a locked expired folder does not fail a completed card restore");
+            const auto choices = tokyobus::save_backups(folder);
+            check(saved(live) == "restore target" && !tokyobus::save_restore_pending(folder) &&
+                  choices.size() == 6 && saved(choices.front().dir) == "live before restore",
+                  "the completed card restore retains the previous card and clears its request");
+            CloseHandle(held);
+            check(tokyobus::backup_card(folder, error) && !fs::exists(expired) &&
+                  tokyobus::save_backups(folder).size() == 5,
+                  "the next backup prunes expired copies after the lock clears");
+        }
+    }
+#endif
 
     // A restore of the oldest kept: at the next start, the present card kept first.
     const auto stray_request = root / "restore-save.txt.tmp";
     write(stray_request, "keep this");
+    const auto pending_request_path = root / "restore-save.txt";
+    check(tokyobus::request_save_restore(root, list.front().dir, error), "queue a backup to supersede");
+    const auto superseded_request = read(pending_request_path);
     check(tokyobus::request_save_restore(root, list[4].dir, error) && fs::exists(root / "restore-save.txt"), "a restore asked for");
+    fs::rename(pending_request_path, root / "restore-save.applying.txt");
+    std::ofstream(pending_request_path, std::ios::binary) << superseded_request;
     check(read(stray_request) == "keep this", "a queued restore keeps unrelated temporary files");
     write(card / "extra" / "file", "a folder the copy hadn't");
 #if defined(_WIN32)
@@ -100,6 +146,8 @@ int main(int argc, char** argv) {
     }
 #endif
     check(tokyobus::apply_save_restore(root, error) && saved(card) == "save 2", "the copy restored at the start");
+    check(!fs::exists(pending_request_path), "a completed restore clears the superseded request");
+    fs::remove(pending_request_path);
     check(!fs::exists(card / "extra"), "the card is the copy, nothing of the present one left in it");
     check(!fs::exists(root / "restore-save.txt") && !fs::exists(root / "memcards" / "card0.old") &&
               !fs::exists(root / "memcards" / "card0.restore.tmp"),
