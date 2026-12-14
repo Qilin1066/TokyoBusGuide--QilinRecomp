@@ -1024,8 +1024,6 @@ bool Display::poll() {
         if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
             accepts_presses = false;
             clear_focus_input();
-        } else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
-            accepts_presses = focused();
         }
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return false;
         // A new size, or a display with another mode or scale (moved, or changed under it): a new swapchain.
@@ -1054,9 +1052,20 @@ bool Display::poll() {
         }
 #endif
         if (e.type == SDL_EVENT_JOYSTICK_ADDED && !SDL_IsGamepad(e.jdevice.which)) list_controllers();  // say why it isn't used
-        if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_DID_ENTER_FOREGROUND)
+            accepts_presses = focused();
+        if (e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMAPPED) {
             // Free stale identities before a reconnected controller gets its key.
             d.close_disconnected_pads();
+            if (e.type == SDL_EVENT_GAMEPAD_REMAPPED) {
+                for (Impl::Pad& pad : d.pads) {
+                    if (pad.id != e.gdevice.which) continue;
+                    // Buffered presses and hysteresis belong to the old mapping.
+                    pad.pressed = pad.trigger_tap_l = pad.trigger_tap_r = 0;
+                    pad.analog_held = 0;
+                    break;
+                }
+            }
             d.open_pad(e.gdevice.which);
         }
         if (e.type == SDL_EVENT_GAMEPAD_REMOVED) d.close_pad(e.gdevice.which);
