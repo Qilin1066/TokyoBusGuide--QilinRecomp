@@ -411,6 +411,10 @@ void AudioOut::set_paused(bool paused) {
     checked_ns_ = SDL_GetTicksNS();
     feeds_seen_ = feeds_.load(std::memory_order_relaxed);
     if (!stream_ || (!paused && failed_.load(std::memory_order_acquire))) return;
+    if (!paused) {
+        follow_device_period();
+        if (failed_.load(std::memory_order_acquire)) return;
+    }
     if (!(paused ? SDL_PauseAudioStreamDevice(stream_) : SDL_ResumeAudioStreamDevice(stream_))) {
         if (paused) mark_failed("cannot pause the device");
         else mark_failed("cannot resume the device");
