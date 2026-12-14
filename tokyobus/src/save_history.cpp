@@ -5,11 +5,13 @@
 #include <cstdint>
 #include <charconv>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <fstream>
 #include <mutex>
 #include <string_view>
 #include <system_error>
@@ -39,6 +41,7 @@ namespace {
 constexpr const char* kHistory = "save-backups";
 constexpr const char* kCard = "card0";
 constexpr const char* kRequest = "restore-save.txt";
+constexpr const char* kApplying = "restore-save.applying.txt";
 std::mutex history_mutex;
 constexpr uintmax_t kCardBytes = uintmax_t{8} << 20;  // a copy larger than the card is no copy of it
 
@@ -141,12 +144,13 @@ bool tree_bytes(const fs::path& dir, uintmax_t& bytes) {
 
 // A copy in the history: save-backups/card0/<time>-<sequence>, a folder of folders and files no larger than a card,
 // reached through no link.
-bool backup_ok(const fs::path& data, const fs::path& backup, std::string& error) {
+bool backup_ok(const fs::path& data, const fs::path& backup, std::string& error, bool require_card = true) {
     const fs::path history = data / kHistory;
     const fs::path relative = backup.lexically_normal().lexically_relative(history.lexically_normal());
     const std::vector<fs::path> parts(relative.begin(), relative.end());
     if (parts.size() != 2 || parts[0] != kCard || !copy_name(qilin::utf8_path(parts[1])))
         return fail(error, "not a copy in the saves' history");
+    if (!require_card) return true;
     std::error_code ec;
     for (const fs::path& p : {history, history / kCard, backup}) {
         const auto status = fs::symlink_status(p, ec);
@@ -185,12 +189,21 @@ bool settle_swap(const fs::path& card, std::string& error) {
 
 constexpr std::string_view kStagePrefix = ".qilin-card-stage-";
 
+bool card_stage_name(std::string_view name) {
+    if (!name.starts_with(kStagePrefix)) return false;
+    const auto suffix = name.substr(kStagePrefix.size());
+    const auto dash = suffix.find('-');
+    return dash != 0 && dash != suffix.npos && dash + 1 != suffix.size() &&
+           suffix.find_first_not_of("0123456789-") == suffix.npos && suffix.find('-', dash + 1) == suffix.npos;
+}
+
+
 struct CardStage {
     fs::path root;
     ~CardStage() {
         if (root.empty()) return;
         std::error_code ec;
-        fs::remove_all(root, ec);
+        if (fs::is_directory(fs::symlink_status(root, ec))) fs::remove_all(root, ec);
     }
 };
 
@@ -214,17 +227,12 @@ fs::path reserve_card_stage(const fs::path& parent, std::string& error) {
     return {};
 }
 
-void prune_card_stages(const fs::path& parent) {
+void prune_card_stages(const fs::path& parent, std::string_view active = {}) {
     std::error_code ec;
     for (fs::directory_iterator it(parent, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code inspect;
         const std::string name = qilin::utf8_path(it->path().filename());
-        if (!name.starts_with(kStagePrefix)) continue;
-        const auto suffix = std::string_view(name).substr(kStagePrefix.size());
-        const auto dash = suffix.find('-');
-        if (dash == 0 || dash == suffix.npos || dash + 1 == suffix.size() ||
-            suffix.find_first_not_of("0123456789-") != suffix.npos ||
-            suffix.find('-', dash + 1) != suffix.npos || !fs::is_directory(it->symlink_status(inspect))) continue;
+        if (!card_stage_name(name) || name == active || !fs::is_directory(it->symlink_status(inspect))) continue;
         const auto age = fs::last_write_time(it->path(), inspect);
         if (!inspect && fs::file_time_type::clock::now() - age > std::chrono::minutes(10))
             fs::remove_all(it->path(), inspect);
@@ -288,21 +296,88 @@ bool snapshot_card(const fs::path& data, fs::path& snapshot, std::string& error)
     return true;
 }
 
+struct RestorePreparation {
+    std::string stage;
+    bool had_card = false;
+};
+
 bool read_restore_selection(const fs::path& data, const fs::path& request, fs::path& backup,
-                            std::string& relative, bool& missing, std::string& error) {
-    if (!qilin::host::read_file(request, relative, &missing, 1024))
-        return missing ? true : fail(error, "cannot read the restore request (at most 1024 bytes)");
+                            std::string& relative, bool& missing, std::string& error,
+                            RestorePreparation* preparation = nullptr) {
+    std::error_code ec;
+    const auto status = fs::symlink_status(request, ec);
+    missing = status.type() == fs::file_type::not_found;
+    if (missing) return true;
+    if (ec || !fs::is_regular_file(status)) return fail(error, "the restore request is not a regular file", ec);
+    const bool applying = request.filename() == kApplying;
+    if (!qilin::host::read_file(request, relative, nullptr, applying ? 1120 : 1024))
+        return fail(error, "cannot read the restore request");
     if (relative.starts_with("\xEF\xBB\xBF")) relative.erase(0, 3);
     if (relative.ends_with('\n')) relative.pop_back();
     if (relative.ends_with('\r')) relative.pop_back();
-    if (relative.empty() || relative.find_first_of("\r\n") != std::string::npos || relative.find('\0') != std::string::npos)
-        return fail(error, "the restore request isn't one line");
+    if (const auto separator = relative.find('\n'); separator != std::string::npos) {
+        constexpr std::string_view prefix = "prepared ";
+        const auto record = std::string_view(relative).substr(separator + 1);
+        if (!applying || !record.starts_with(prefix) || record.size() < prefix.size() + 3 ||
+            record[record.size() - 2] != ' ' || (record.back() != '0' && record.back() != '1'))
+            return fail(error, "invalid prepared restore request");
+        const auto stage = record.substr(prefix.size(), record.size() - prefix.size() - 2);
+        if (!card_stage_name(stage)) return fail(error, "invalid memory card restore stage");
+        if (preparation) *preparation = {std::string(stage), record.back() == '1'};
+        relative.resize(separator);
+    }
+    if (relative.empty() || relative.size() > 1024 || relative.find('\r') != std::string::npos ||
+        relative.find('\0') != std::string::npos)
+        return fail(error, "invalid restore request");
     try {
         backup = data / kHistory / qilin::native_path(relative);
     } catch (const std::system_error& e) {
         return fail(error, "cannot decode the restore request path", e.code());
     }
     return true;
+}
+
+bool same_card_files(const fs::path& a, const fs::path& b) {
+    std::ifstream left(a, std::ios::binary), right(b, std::ios::binary);
+    if (!left || !right) return false;
+    std::array<char, 8192> x, y;
+    for (;;) {
+        left.read(x.data(), x.size());
+        right.read(y.data(), y.size());
+        const auto count = left.gcount();
+        if (left.bad() || right.bad() || count != right.gcount() ||
+            !std::equal(x.begin(), x.begin() + count, y.begin())) return false;
+        if (left.eof() || right.eof()) return left.eof() && right.eof();
+        if (!left || !right) return false;
+    }
+}
+
+bool same_card_entries(const fs::path& a, const fs::path& b) {
+    std::error_code ec;
+    size_t left_count = 0, right_count = 0;
+    for (fs::directory_iterator it(a, ec), end; !ec && it != end; it.increment(ec)) {
+        ++left_count;
+        const auto source = it->symlink_status(ec);
+        if (ec) return false;
+        const auto other = b / it->path().filename();
+        const auto dest = fs::symlink_status(other, ec);
+        if (ec || source.type() != dest.type()) return false;
+        if (fs::is_directory(source)) {
+            if (!same_card_entries(it->path(), other)) return false;
+        } else if (!fs::is_regular_file(source) || !same_card_files(it->path(), other)) {
+            return false;
+        }
+    }
+    if (ec) return false;
+    for (fs::directory_iterator it(b, ec), end; !ec && it != end; it.increment(ec)) ++right_count;
+    return !ec && left_count == right_count;
+}
+
+bool same_card(const fs::path& a, const fs::path& b) {
+    std::error_code ec;
+    if (!fs::is_directory(fs::symlink_status(a, ec)) || !fs::is_directory(fs::symlink_status(b, ec))) return false;
+    uintmax_t left_bytes = 0, right_bytes = 0;
+    return tree_bytes(a, left_bytes) && tree_bytes(b, right_bytes) && left_bytes == right_bytes && same_card_entries(a, b);
 }
 
 bool retain_backups(const fs::path& data, const fs::path& dir, std::string& error) {
@@ -316,17 +391,18 @@ bool retain_backups(const fs::path& data, const fs::path& dir, std::string& erro
     std::sort(copies.begin(), copies.end());
     // A final save during shutdown can rotate the history after the player
     // has selected a restore point. Keep that selection until it is consumed.
-    fs::path selected;
+    fs::path selected, applying;
     std::string relative, ignored;
     bool missing = false;
-    if (!read_restore_selection(data, data / kRequest, selected, relative, missing, ignored))
-        selected.clear();
+    if (!read_restore_selection(data, data / kRequest, selected, relative, missing, ignored)) selected.clear();
+    if (!read_restore_selection(data, data / kApplying, applying, relative, missing, ignored)) applying.clear();
     if (copies.size() <= kSaveBackupsKept) return error.clear(), true;
     const CardStage retired{reserve_card_stage(dir, error)};
     if (retired.root.empty()) return false;
     std::error_code first_error;
     for (size_t i = 0; i + kSaveBackupsKept < copies.size(); ++i) {
-        if (!selected.empty() && copies[i].lexically_normal() == selected.lexically_normal()) continue;
+        const auto copy = copies[i].lexically_normal();
+        if (copy == selected.lexically_normal() || copy == applying.lexically_normal()) continue;
         fs::rename(copies[i], retired.root / copies[i].filename(), ec);
         if (ec && !first_error) first_error = ec;
     }
@@ -392,19 +468,34 @@ bool request_save_restore(const fs::path& data, const fs::path& backup, std::str
 
 bool save_restore_pending(const fs::path& data) {
     std::error_code ec;
-    return fs::is_regular_file(fs::symlink_status(data / kRequest, ec));
+    return fs::is_regular_file(fs::symlink_status(data / kApplying, ec)) ||
+           fs::is_regular_file(fs::symlink_status(data / kRequest, ec));
 }
 
 bool cancel_save_restore(const fs::path& data, std::string& error) {
     const std::lock_guard lock(history_mutex);
-    const auto request = data / kRequest;
     std::error_code ec;
-    const auto status = fs::symlink_status(request, ec);
-    if (status.type() != fs::file_type::not_found) {
-        if (ec) return fail(error, "Cannot inspect the restore request", ec);
-        if (!fs::is_regular_file(status)) return fail(error, "The restore request is not a regular file.");
+    for (const char* name : {kApplying, kRequest}) {
+        const auto request = data / name;
+        const auto status = fs::symlink_status(request, ec);
+        if (status.type() == fs::file_type::not_found) continue;
+        if (ec || !fs::is_regular_file(status))
+            return fail(error, "The restore request is not a regular file.", ec);
+        RestorePreparation preparation;
+        const auto card = card_folder_of(data);
+        if (request.filename() == kApplying) {
+            fs::path source;
+            std::string relative;
+            bool missing = false;
+            if (!read_restore_selection(data, request, source, relative, missing, error, &preparation)) return false;
+            if (!settle_swap(card, error)) return false;
+        }
         fs::remove(request, ec);
         if (ec) return fail(error, "Cannot cancel the restore request", ec);
+        if (!preparation.stage.empty()) {
+            const CardStage cleanup{card.parent_path() / preparation.stage};
+        }
+        break;
     }
     error.clear();
     return true;
@@ -413,64 +504,128 @@ bool cancel_save_restore(const fs::path& data, std::string& error) {
 bool apply_save_restore(const fs::path& data, std::string& error) {
     const std::lock_guard lock(history_mutex);
     const fs::path card = card_folder_of(data);
-    if (!settle_swap(card, error)) return false;
-    prune_card_stages(card.parent_path());
-    const fs::path request = data / kRequest;
-    std::error_code ec;
+    const auto aside = card.parent_path() / "card0.old";
+    const auto request = data / kApplying;
     fs::path backup;
     std::string relative;
     bool missing = false;
-    if (!read_restore_selection(data, request, backup, relative, missing, error)) return false;
+    RestorePreparation preparation;
+    if (!read_restore_selection(data, request, backup, relative, missing, error, &preparation)) return false;
+    prune_card_stages(card.parent_path(), preparation.stage);
+
+    if (preparation.stage.empty() && !settle_swap(card, error)) return false;  // Legacy swap or unprepared request.
+    std::error_code ec;
     if (missing) {
+        const auto queued = data / kRequest;
+        if (!read_restore_selection(data, queued, backup, relative, missing, error)) return false;
+        if (missing) {
+            error.clear();
+            return true;
+        }
+        if (!backup_ok(data, backup, error)) return false;
+        rename_retrying(queued, request, ec);
+        if (ec) return fail(error, "cannot claim the memory card restore request", ec);
+    } else if (!backup_ok(data, backup, error, preparation.stage.empty())) {
+        return false;
+    }
+
+    const auto finish = [&](const fs::path& stage) {
+        // A confirmed replacement leaves the staged card absent. Keep that
+        // proof until the request is gone, even if cleanup must wait a run.
+        if (!settle_swap(card, error)) return false;
+        fs::remove(request, ec);
+        if (ec) return fail(error, "the card was restored, but the request couldn't be removed", ec);
+        const CardStage cleanup{stage};
+        qilin::rt::log("saves: the memory card restored from %s", relative.c_str());
+        if (fs::is_directory(backup.parent_path(), ec) && !retain_backups(data, backup.parent_path(), error)) return false;
         error.clear();
         return true;
-    }
-    if (!backup_ok(data, backup, error)) return false;
-    // Keep the requested backup until the live card has been replaced. It may be the oldest in the history.
-    fs::path aside = card;
-    aside += ".old";
-    fs::create_directories(card.parent_path(), ec);
-    if (ec) return fail(error, "cannot create the memory card directory", ec);
-    const CardStage stage{reserve_card_stage(card.parent_path(), error)};
-    if (stage.root.empty()) return false;
-    const auto staged = stage.root / kCard;
-    uintmax_t remaining = kCardBytes;
-    if (!copy_tree(backup, staged, remaining, error)) return false;
-    fs::path snapshot;
-    if (!snapshot_card(data, snapshot, error)) return false;
-    const auto discard_staged = [&] {
-        std::error_code ignored;
-        if (!snapshot.empty()) fs::remove_all(snapshot, ignored);
     };
-    const bool had_card = fs::exists(card, ec);
-    if (ec) {
-        discard_staged();
-        return fail(error, "cannot inspect the present card", ec);
+
+    if (preparation.stage.empty()) {
+        const auto original = fs::symlink_status(card, ec);
+        const bool absent = original.type() == fs::file_type::not_found;
+        if (!absent && (ec || !fs::is_directory(original)))
+            return fail(error, "the present memory card is not a directory", ec);
+        if (!absent && same_card(backup, card)) return finish({});
+
+        fs::create_directories(card.parent_path(), ec);
+        if (ec) return fail(error, "cannot create the memory card directory", ec);
+        CardStage fresh{reserve_card_stage(card.parent_path(), error)};
+        if (fresh.root.empty()) return false;
+        uintmax_t remaining = kCardBytes;
+        if (!copy_tree(backup, fresh.root / kCard, remaining, error)) return false;
+        if (!absent) {
+            remaining = kCardBytes;
+            if (!copy_tree(card, fresh.root / "before", remaining, error)) return false;
+        }
+        preparation.stage = qilin::utf8_path(fresh.root.filename());
+        preparation.had_card = !absent;
+        const std::string record = relative + "\nprepared " + preparation.stage + (absent ? " 0\n" : " 1\n");
+        if (!qilin::host::atomic_write(request, record)) return fail(error, "cannot record the prepared memory card restore");
+        fresh.root.clear();
     }
-    if (had_card) {
+
+    const auto stage = card.parent_path() / preparation.stage;
+    if (!fs::is_directory(fs::symlink_status(stage, ec)))
+        return fail(error, "the prepared memory card staging directory is missing or invalid", ec);
+    const auto staged = stage / kCard;
+    const auto incoming = fs::symlink_status(staged, ec);
+    if (incoming.type() == fs::file_type::not_found) {
+        const auto live = fs::symlink_status(card, ec);
+        if (live.type() == fs::file_type::not_found && fs::is_directory(fs::symlink_status(aside, ec))) {
+            if (!settle_swap(card, error)) return false;
+            fs::remove(request, ec);
+            if (ec) return fail(error, "the previous card was put back, but the restore request couldn't be removed", ec);
+            const CardStage cleanup{stage};
+            return fail(error, "the staged memory card was missing; the previous card was put back");
+        }
+        return finish(stage);
+    }
+    uintmax_t bytes = 0;
+    if (ec || !fs::is_directory(incoming) || !tree_bytes(staged, bytes))
+        return fail(error, "the staged copy is not a valid memory card", ec);
+
+    const auto old = fs::symlink_status(aside, ec);
+    const bool aside_exists = old.type() != fs::file_type::not_found;
+    if (aside_exists && (ec || !fs::is_directory(old))) return fail(error, "invalid previous memory card directory", ec);
+    const auto current = fs::symlink_status(card, ec);
+    const bool live_exists = current.type() != fs::file_type::not_found;
+    if (live_exists && (ec || !fs::is_directory(current))) return fail(error, "invalid live memory card directory", ec);
+
+    if (preparation.had_card) {
+        if ((aside_exists && live_exists) || !same_card(stage / "before", aside_exists ? aside : card))
+            return fail(error, "the live memory card changed before the restore committed; cancel the restore to keep it");
+    } else if (aside_exists || live_exists) {
+        return fail(error, "a memory card appeared before the restore committed; cancel the restore to keep it");
+    }
+
+    fs::path snapshot;
+    if (live_exists && !snapshot_card(data, snapshot, error)) return false;
+    const auto discard_snapshot = [&] {
+        if (!snapshot.empty()) {
+            std::error_code ignored;
+            fs::remove_all(snapshot, ignored);
+        }
+    };
+    if (live_exists) {
         rename_retrying(card, aside, ec);
         if (ec) {
-            discard_staged();
+            discard_snapshot();
             return fail(error, "cannot move the present card aside", ec);
         }
     }
     rename_retrying(staged, card, ec);
     if (ec) {
         const auto reason = ec;
-        if (had_card) rename_retrying(aside, card, ec);
-        discard_staged();
+        if (preparation.had_card) {
+            rename_retrying(aside, card, ec);
+            if (ec) return fail(error, "cannot restore or put back the previous card; it is still stored beside the live path", ec);
+        }
+        discard_snapshot();
         return fail(error, "cannot restore " + qilin::utf8_path(card), reason);
     }
-    fs::remove_all(aside, ec);
-    fs::remove(request, ec);
-    if (ec) return fail(error, "the card was restored, but the request couldn't be removed", ec);
-    qilin::rt::log("saves: the memory card restored from %s", relative.c_str());
-    if (!retain_backups(data, backup.parent_path(), error)) {
-        error = "the card was restored, but " + error;
-        return false;
-    }
-    error.clear();
-    return true;
+    return finish(stage);
 }
 
 // ---- The restart

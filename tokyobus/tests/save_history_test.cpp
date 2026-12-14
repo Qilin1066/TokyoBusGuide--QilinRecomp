@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
     check(card_lock != INVALID_HANDLE_VALUE, "the live card can be locked against rename");
     if (card_lock != INVALID_HANDLE_VALUE) {
         check(!tokyobus::apply_save_restore(root, error) && saved(card) == "save 7", "a locked card prevents replacement");
-        check(saved(list[4].dir) == "save 2" && fs::exists(root / "restore-save.txt"), "a failed restore keeps the requested old copy");
+        check(saved(list[4].dir) == "save 2" && tokyobus::save_restore_pending(root), "a failed restore keeps the requested old copy");
         check(tokyobus::save_backups(root).size() == 5, "a failed restore leaves no extra copy");
         CloseHandle(card_lock);
     }

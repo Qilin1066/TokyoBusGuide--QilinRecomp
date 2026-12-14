@@ -448,8 +448,14 @@ int run(int argc, char** argv) {
     run_above_background();  // (before the game's threads start: they take the process's priority)
     // A restore asked for from the menu (save_history.hpp): before the memory card is read.
     std::string restore_problem;
-    if (!apply_save_restore(folder, restore_problem))
+    if (!apply_save_restore(folder, restore_problem)) {
+        const auto card = card_folder_of(folder);
+        std::error_code ec;
+        const auto aside = std::filesystem::symlink_status(card.parent_path() / "card0.old", ec);
+        if (aside.type() != std::filesystem::file_type::not_found && !std::filesystem::is_directory(std::filesystem::symlink_status(card, ec)))
+            qilin::rt::fatal("saves: %s. The game stopped before opening a new memory card.", restore_problem.c_str());
         qilin::rt::log("saves: restore warning: %s", restore_problem.c_str());
+    }
     std::vector<std::string> problems;
     Settings settings = load_settings(folder, &problems);
     for (const std::string& pr : problems) qilin::rt::log("settings: %s", pr.c_str());
