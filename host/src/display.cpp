@@ -957,8 +957,20 @@ bool Display::poll() {
     d.moved = false;
     d.mouse_dx = d.mouse_dy = 0;
     const SDL_WindowID window_id = SDL_GetWindowID(d.window);
+    const auto clear_focus_input = [&] {
+        d.buttons = 0, d.moved = false, d.mouse_right = false;
+        d.mouse_dx = d.mouse_dy = 0;
+        for (Impl::Pad& pad : d.pads) {
+            pad.state = {};
+            pad.state.connected = !pad.excluded;
+            pad.buttons = pad.analog_held = 0;
+            d.rumble_pad(pad, 0.0f, 0.0f);
+        }
+    };
     while (SDL_PollEvent(&e)) {
         if (!accepts_event(e, window_id)) continue;
+        // Clear input even when focus returns before this poll drains the queue.
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) clear_focus_input();
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return false;
         // A new size, or a display with another mode or scale (moved, or changed under it): a new swapchain.
         if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
@@ -975,6 +987,7 @@ bool Display::poll() {
         if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_DID_ENTER_BACKGROUND) {
             if (!d.background) {
                 d.background = true;
+                clear_focus_input();
                 d.wait_idle("vkDeviceWaitIdle (the app going to the background)");
                 say("the app is in the background: the game is paused");
             }
@@ -1019,14 +1032,7 @@ bool Display::poll() {
     }
     // Another window has the keyboard: the game sees nothing held, and no pad rumbles.
     if (!focused()) {
-        d.buttons = 0, d.moved = false, d.mouse_right = false;
-        d.mouse_dx = d.mouse_dy = 0;
-        for (Impl::Pad& pad : d.pads) {
-            pad.state = {};
-            pad.state.connected = !pad.excluded;
-            pad.buttons = pad.analog_held = 0;
-            d.rumble_pad(pad, 0.0f, 0.0f);
-        }
+        clear_focus_input();
         return true;
     }
     uint32_t b = 0;
