@@ -425,6 +425,7 @@ struct Display::Impl {
 
     void finish_window_reads(std::vector<WindowReader>& readers, uint64_t epoch,
                              std::vector<uint8_t> pixels, uint32_t width, uint32_t height) {
+        if (pixels.empty()) width = height = 0;
         for (size_t i = 0; i < readers.size() && epoch == window_read_epoch; ++i) {
             if (window_closed) readers[i]({}, 0, 0);
             else if (i + 1 == readers.size()) readers[i](std::move(pixels), width, height);
@@ -465,8 +466,7 @@ struct Display::Impl {
     std::string mode_note;  // what fullscreen chose, and why (even_mode)
     std::chrono::steady_clock::time_point last_new{};  // when the last new picture was presented
     bool counting = false;                            // last_new is set
-    void count_new() {  // a new picture was presented
-        const auto now = std::chrono::steady_clock::now();
+    void count_new(std::chrono::steady_clock::time_point now) {  // a new picture was presented
         if (counting) times.add(std::chrono::duration<double, std::milli>(now - last_new).count());
         last_new = now, counting = true;
     }
@@ -479,7 +479,7 @@ struct Display::Impl {
         check(vkDeviceWaitIdle(gpu.device), why);
     }
 
-    bool show(Src main, const Src* second, const uint8_t* rgba, const uint8_t* rgba2);
+    bool show(Src main, const Src* second, const uint8_t* rgba, const uint8_t* rgba2, bool new_picture = false);
     void fullscreen_on(bool on, SDL_DisplayID display);
     // An uploaded picture's pixels into its staging buffer, the image made at its size (the copy is recorded later).
     void stage(Buffer& buffer, Image& im, uint32_t width, uint32_t height, const uint8_t* rgba) {
@@ -822,8 +822,8 @@ struct Display::Impl {
     // Record: the sources ready to sample, the effects, then the drawing into
     // dst (the picture, the second in its corner, the overlay), left in
     // final_layout; the caller's images back as it gave them.
-    void record(const Submission& slot, VkImage dst, VkImageView dst_view, VkExtent2D dst_size, VkImageLayout final_layout,
-                const Src& main, const Src* second, bool upload, bool upload2, bool reads_main) {
+    VkRect2D record(const Submission& slot, VkImage dst, VkImageView dst_view, VkExtent2D dst_size, VkImageLayout final_layout,
+                const Src& main, const Src* second, bool upload, bool upload2, bool reads_main, Rect& inset_bounds) {
         const VkCommandBuffer cmd = slot.cmd;
         prepare(cmd, main, upload, reads_main, staging, frame);
         if (second) prepare(cmd, *second, upload2, true, staging2, frame2);
@@ -842,8 +842,7 @@ struct Display::Impl {
         ri.pColorAttachments = &color;
         vkCmdBeginRendering(cmd, &ri);
         const VkRect2D r = place(dst_size, main.aspect, main.lines);
-        pic_x = float(r.offset.x), pic_y = float(r.offset.y), pic_w = float(r.extent.width), pic_h = float(r.extent.height);
-        const VkViewport vp{pic_x, pic_y, pic_w, pic_h, 0, 1};
+        const VkViewport vp{float(r.offset.x), float(r.offset.y), float(r.extent.width), float(r.extent.height), 0, 1};
         const VkRect2D whole{{0, 0}, dst_size};
         vkCmdSetViewport(cmd, 0, 1, &vp);
         vkCmdSetScissor(cmd, 0, 1, &whole);
@@ -851,16 +850,16 @@ struct Display::Impl {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &slot.set, 0, nullptr);
         const uint32_t lines = main.lines;
         const double raster_width = std::round(static_cast<double>(lines) * main.aspect);
-        const Push p{{lines ? static_cast<float>(std::clamp(raster_width, 1.0, double{UINT32_MAX})) : pic_w, lines ? float(lines) : pic_h}, picture.scanlines,
+        const Push p{{lines ? static_cast<float>(std::clamp(raster_width, 1.0, double{UINT32_MAX})) : vp.width, lines ? float(lines) : vp.height}, picture.scanlines,
                      picture.mask};
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
         vkCmdDraw(cmd, 3, 1, 0, 0);
-        inset = {};
+        inset_bounds = {};
         if (second) {  // plain, always: the CRT look is the television's
             const Rect corner = corner_inset(float(dst_size.width), float(dst_size.height), inset_fraction, second->aspect);
             const VkViewport ivp{std::round(corner.x), std::round(corner.y), std::round(corner.w), std::round(corner.h), 0, 1};
             if (ivp.width > 0 && ivp.height > 0) {
-                inset = {ivp.x, ivp.y, ivp.width, ivp.height};
+                inset_bounds = {ivp.x, ivp.y, ivp.width, ivp.height};
                 vkCmdSetViewport(cmd, 0, 1, &ivp);
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[0]);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &slot.set2, 0, nullptr);
@@ -880,6 +879,7 @@ struct Display::Impl {
             transition(cmd, main.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         if (second && second->image != VK_NULL_HANDLE)
             transition(cmd, second->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        return r;
     }
 };
 
@@ -1276,6 +1276,7 @@ bool Display::resize_headless(uint32_t width, uint32_t height) {
                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     d.options.width = width, d.options.height = height;
     d.headless_pixels_ready = false;
+    d.counting = false;
     return true;
 }
 double Display::refresh_rate() const { return window_refresh(impl_->window); }
@@ -1375,7 +1376,7 @@ static void readback_to_host(VkCommandBuffer cmd) {
     vkCmdPipelineBarrier2(cmd, &dep);
 }
 
-bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const uint8_t* rgba2) {
+bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const uint8_t* rgba2, bool new_picture) {
     Impl& d = *this;
     if (d.window_closed) return false;
     if (second && inset_fraction <= 0) second = nullptr, rgba2 = nullptr;  // not wanted
@@ -1515,6 +1516,8 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
 
     VkResult presented = VK_SUCCESS;
     uint64_t id = 0;
+    VkRect2D picture_rect{};
+    Rect inset_bounds{};
     {
         // (From here to the present, the queue is in use: the overlay's own submissions too, a font's upload.)
         const auto q = d.lock_queue();
@@ -1523,8 +1526,8 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         check(vkBeginCommandBuffer(slot.cmd, &bi), "vkBeginCommandBuffer");
-        d.record(slot, dst, dst_view, dst_size, d.window ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, main,
-                 second, rgba != nullptr, rgba2 != nullptr, fx.reads_source);
+        picture_rect = d.record(slot, dst, dst_view, dst_size, d.window ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, main,
+                 second, rgba != nullptr, rgba2 != nullptr, fx.reads_source, inset_bounds);
         if (read_buf.buffer && (read_epoch != d.window_read_epoch || d.window_closed)) read_buf.destroy(d.gpu);
         if (read_buf.buffer) {
             transition(slot.cmd, dst, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -1570,6 +1573,7 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
             presented = vkQueuePresentKHR(d.gpu.queue, &pi);
         }
     }
+    const auto accepted_at = std::chrono::steady_clock::now();
     d.next_submission ^= 1u;
     d.present_stats.uploads += uint32_t(rgba != nullptr) + uint32_t(rgba2 != nullptr);
     d.present_stats.smaa_passes += fx.smaa_pass ? 3u : 0u;
@@ -1615,6 +1619,10 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
         d.hidden_next = {};
         ++d.present_stats.presents;
     }
+    d.pic_x = float(picture_rect.offset.x), d.pic_y = float(picture_rect.offset.y);
+    d.pic_w = float(picture_rect.extent.width), d.pic_h = float(picture_rect.extent.height);
+    d.inset = inset_bounds;
+    if (new_picture) d.count_new(accepted_at);
     d.finish_window_reads(readers, read_epoch, std::move(pixels), dst_size.width, dst_size.height);
     return true;
 }
@@ -1626,7 +1634,8 @@ void Display::present(uint32_t width, uint32_t height, const uint8_t* rgba, floa
         d.counting = false;
         return;
     }
-    if (d.show({VK_NULL_HANDLE, VK_NULL_HANDLE, width, height, aspect, lines, 0}, nullptr, rgba, nullptr)) d.count_new();
+    if (!d.show({VK_NULL_HANDLE, VK_NULL_HANDLE, width, height, aspect, lines, 0}, nullptr, rgba, nullptr, true))
+        d.counting = false;
 }
 
 bool Display::present_image(VkImage image, VkImageView view, uint32_t width, uint32_t height, float aspect, uint32_t lines,
@@ -1638,9 +1647,9 @@ bool Display::present_image(VkImage image, VkImageView view, uint32_t width, uin
         return false;
     }
     if (!new_picture) d.counting = false;  // a paused menu isn't a frame time
-    if (!d.show({image, view, width, height, aspect, lines, source_revision}, nullptr, nullptr, nullptr)) return false;
-    if (new_picture) d.count_new();
-    return true;
+    const bool shown = d.show({image, view, width, height, aspect, lines, source_revision}, nullptr, nullptr, nullptr, new_picture);
+    if (!shown) d.counting = false;
+    return shown;
 }
 
 void Display::present_pair(const Frame& main, const Frame& second) {
@@ -1653,9 +1662,9 @@ void Display::present_pair(const Frame& main, const Frame& second) {
     }
     const Impl::Src b{VK_NULL_HANDLE, VK_NULL_HANDLE, second.width, second.height, second.aspect, second.lines, 0};
     const bool with_second = fits(second);
-    if (d.show({VK_NULL_HANDLE, VK_NULL_HANDLE, main.width, main.height, main.aspect, main.lines, 0}, with_second ? &b : nullptr,
-               main.rgba, with_second ? second.rgba : nullptr))
-        d.count_new();
+    if (!d.show({VK_NULL_HANDLE, VK_NULL_HANDLE, main.width, main.height, main.aspect, main.lines, 0}, with_second ? &b : nullptr,
+               main.rgba, with_second ? second.rgba : nullptr, true))
+        d.counting = false;
 }
 
 void Display::present_images(const Drawn& main, const Drawn& second) {
@@ -1669,9 +1678,9 @@ void Display::present_images(const Drawn& main, const Drawn& second) {
         return;
     }
     const Impl::Src b{second.image, second.view, second.width, second.height, second.aspect, second.lines, 0};
-    if (d.show({main.image, main.view, main.width, main.height, main.aspect, main.lines, 0}, fits(second) ? &b : nullptr, nullptr,
-               nullptr))
-        d.count_new();
+    if (!d.show({main.image, main.view, main.width, main.height, main.aspect, main.lines, 0}, fits(second) ? &b : nullptr, nullptr,
+               nullptr, true))
+        d.counting = false;
 }
 
 void Display::set_inset(float fraction) { impl_->inset_fraction = std::isfinite(fraction) ? fraction : 0.0f; }
