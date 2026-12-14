@@ -250,6 +250,7 @@ struct Display::Impl {
         uint32_t analog_held = 0; // separate from the physical D-pad's buttons
         uint16_t rumble_low = 0, rumble_high = 0;  // the strengths last asked of it
         uint64_t rumble_refreshed = 0;             // when (SDL's ticks, ns)
+        bool awaiting_release = false;
         uint64_t join_order = 0;  // first observed press, including while all ports are occupied
         bool gyro = false;      // it has a gyroscope, and it is on
         bool gyro_tried = false;
@@ -1104,7 +1105,8 @@ bool Display::poll() {
         held |= pad.analog_held;
         pad.buttons = held;
         b |= held;
-        if (held && !pad.join_order) pad.join_order = ++d.next_join_order;
+        if (!held) pad.awaiting_release = false;
+        if (held && !pad.join_order && !pad.awaiting_release) pad.join_order = ++d.next_join_order;
         // Each stick through its dead zone (round: analog.hpp), y up; of the controllers', the one pushed furthest.
         const auto stick = [&](float sx, float sy, float& out_x, float& out_y) {
             stick_deadzone(sx, sy, d.deadzone);
@@ -1186,7 +1188,10 @@ void Display::reset_player_order() {
     rumble(false);
     d.joined.clear();
     d.next_join_order = 0;
-    for (Impl::Pad& p : d.pads) p.join_order = 0;
+    for (Impl::Pad& p : d.pads) {
+        p.join_order = 0;
+        p.awaiting_release = p.buttons != 0;
+    }
 }
 void Display::set_pad_excluded(std::function<bool(uint32_t)> excluded) { impl_->pad_excluded = std::move(excluded); }
 void Display::right_stick(float& x, float& y) const {
