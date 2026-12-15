@@ -406,8 +406,8 @@ struct Display::Impl {
         if (!has_focus() || p.excluded || !std::isfinite(low) || !std::isfinite(high)) low = high = 0.0f;
         const auto level = [](float v) { return static_cast<uint16_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 65535.0f)); };
         const uint16_t lo = level(low), hi = level(high);
-        p.rumble.update(SDL_GetTicks(), lo, hi, [&](Uint16 low, Uint16 high) {
-            return SDL_RumbleGamepad(p.pad, low, high, low || high ? 300 : 0);
+        p.rumble.update(SDL_GetTicks(), lo, hi, [&](Uint16 low_motor, Uint16 high_motor) {
+            return SDL_RumbleGamepad(p.pad, low_motor, high_motor, low_motor || high_motor ? 300 : 0);
         });
     }
     float stick_x = 0, stick_y = 0, left_x = 0, left_y = 0;  // the sticks, dead zone removed, y up
