@@ -14,7 +14,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 
 # The single source of the version number (CHANGELOG.md).
-project(TokyoBusGuideQilinRecomp VERSION 0.1.2 LANGUAGES C CXX)
+project(TokyoBusGuideQilinRecomp VERSION 0.1.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

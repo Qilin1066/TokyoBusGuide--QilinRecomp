@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-15
+
+- Include the runtime and player-kit fixes integrated on main since the last release candidate.
+
 ### Fixed
 
 - tbg2 (1.02, on a complete disc): its sound formats read from the disc's 33 banks and its modules. The HD Head chunk's fields were 4 bytes off (the boot stopped at "HD bank: no Smpl chunk at 0x50"); SQ sequences follow MODMIDI (one-byte note-offs, no delta after a data byte with bit 7 set, the Midi chunk's offset, the NRPN loops); LIBSTM's per-stream status records, read answers and scatter reads follow the module (the game spun waiting for its reads). A bank whose HD and BD sizes disagree stops the game.
