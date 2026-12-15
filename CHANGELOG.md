@@ -4,7 +4,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
-## [0.1.3] - 2026-12-15
+## [0.1.4] - 2026-12-15
 
 - Include the runtime and player-kit fixes integrated on main since the last release candidate.
 
