@@ -119,6 +119,7 @@ private:
     std::string title_;
     Hooks hooks_;
     bool ok_ = false, opening_ = false, open_ = false, quit_ = false, close_asked_ = false;
+    bool focus_next_ = false;  // focus the settings window at the next draw (each visit's first)
     bool sdl_backend_ = false, vulkan_backend_ = false;
     bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false;
     float dpi_ = 1.0f;
