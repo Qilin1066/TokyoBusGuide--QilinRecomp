@@ -4,6 +4,29 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-16
+
+### Fixed
+
+- The settings menu now takes controller and keyboard input every time it is opened, not only the first time.
+- The game's clock follows the console's time zone setting, and memory card saves are dated by the console's clock,
+  where both used the computer's local time.
+- The `lgdev` device's messages no longer read and write past the game's buffers.
+- On Windows, a user folder or disc path with characters outside the system code page no longer crashes the start-up
+  log or turns a disc or sound error message into a crash.
+- The players' download READMEs and `Play Tokyo Bus Guide.bat` no longer say the games don't run, and a garbled
+  character in the README is fixed.
+
+### Changed
+
+- The build's version and platform are now the first line of every log and crash report.
+- Sound: the SPU2's noise has one generator per core, stepped by that core's own noise clock, and SQ tempo changes read
+  their three bytes in order.
+- Files on the disc are found about 4 times faster.
+- A wrong disc or wrong version names the game, its version and which program to run.
+- Problems are reported instead of passing silently: unknown keys in `tokyobus.ini` are shown on screen, memory card
+  failures are logged with the file and the reason, and a `tokyobus.log` that can't be written is reported.
+
 ## [0.1.6] - 2026-12-15
 
 - Include the runtime and player-kit fixes integrated on main since the last release candidate.
