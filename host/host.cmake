@@ -239,8 +239,8 @@ function(qilin_host_tests game)
     target_link_libraries(qilin_capture_test PRIVATE qilin_warnings)
     add_test(NAME qilin_capture_test COMMAND qilin_capture_test)
 
-    # No window, no GPU: the frame times, the picture's layout, the sticks' dead zone.
-    foreach(name frame_times layout analog)
+    # No window, no GPU: the frame times, the picture's layout, the sticks' dead zone, the rumble's retries.
+    foreach(name frame_times layout analog rumble)
         add_executable(qilin_${name}_test ${dir}/tests/${name}_test.cpp)
         target_include_directories(qilin_${name}_test PRIVATE ${dir}/include)
         target_link_libraries(qilin_${name}_test PRIVATE qilin_warnings)

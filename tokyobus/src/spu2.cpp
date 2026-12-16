@@ -162,8 +162,6 @@ void Spu2::reset() {
         c.avol_l = c.avol_r = 0x7fff;
         for (Voice& v : c.voices) v.adsr1 = 0x000f, v.adsr2 = 0x1fc0;
     }
-    noise_level_ = 1;
-    noise_timer_ = 0;
 }
 
 void Spu2::set_param(uint16_t id, uint16_t value) {
@@ -439,22 +437,23 @@ void Spu2::Voice::fetch_block(Spu2& spu, unsigned core) {
     index = 0;
 }
 
-int32_t Spu2::noise_tick() {
-    // The noise generator (public PS1/PS2 description): an LFSR clocked by the noise clock of core 0's attributes.
-    const unsigned clock = cores_[0].attr[kNoiseClock] & 0x3f;
+int32_t Spu2::noise_tick(Core& c) {
+    // The noise generator (public PS1/PS2 description): an LFSR clocked once a sample by the noise clock in its core's
+    // attributes. Each core is a PS1 SPU of its own, with its own generator and clock (sceSdSetCoreAttr per core).
+    const unsigned clock = c.attr[kNoiseClock] & 0x3f;
     const int32_t step = static_cast<int32_t>(clock & 3) + 4, shift = static_cast<int32_t>(clock >> 2);
-    noise_timer_ -= step;
-    const int32_t parity = ((noise_level_ >> 15) ^ (noise_level_ >> 12) ^ (noise_level_ >> 11) ^ (noise_level_ >> 10) ^ 1) & 1;
-    if (noise_timer_ < 0) noise_level_ = ((noise_level_ << 1) | parity) & 0xffff;
-    if (noise_timer_ < 0) noise_timer_ += 0x20000 >> shift;
-    if (noise_timer_ < 0) noise_timer_ += 0x20000 >> shift;
-    return static_cast<int16_t>(static_cast<uint16_t>(noise_level_));
+    c.noise_timer -= step;
+    const int32_t parity = ((c.noise_level >> 15) ^ (c.noise_level >> 12) ^ (c.noise_level >> 11) ^ (c.noise_level >> 10) ^ 1) & 1;
+    if (c.noise_timer < 0) c.noise_level = ((c.noise_level << 1) | parity) & 0xffff;
+    if (c.noise_timer < 0) c.noise_timer += 0x20000 >> shift;
+    if (c.noise_timer < 0) c.noise_timer += 0x20000 >> shift;
+    return static_cast<int16_t>(static_cast<uint16_t>(c.noise_level));
 }
 
 void Spu2::core_tick(unsigned index, int32_t ext_l, int32_t ext_r, int32_t& out_l, int32_t& out_r) {
     Core& c = cores_[index];
     const auto& g = gauss_table();
-    const int32_t noise = noise_tick();
+    const int32_t noise = noise_tick(c);
 
     // Key on/off are latched and take effect at the next sample.
     if (c.kon_pending | c.koff_pending) {

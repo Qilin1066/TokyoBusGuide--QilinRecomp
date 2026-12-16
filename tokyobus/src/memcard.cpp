@@ -29,6 +29,13 @@ static std::string utf8_of(const fs::path& p) {
     return std::string(u.begin(), u.end());
 }
 
+// The host's file system refused a change the card allows: the game only hears "denied" (it says its save failed), so
+// the log says which file and why (a read-only data folder, a full disk, another program holding the file).
+static void host_refused(const char* what, const fs::path& path, const std::error_code& ec = {}) {
+    rt::log("IOP: memory card: can't %s %s on this computer%s%s: the game is told the card refused it", what,
+            utf8_of(path).c_str(), ec ? ": " : "", ec ? ec.message().c_str() : "");
+}
+
 MemoryCards::MemoryCards(Iop& iop) : iop_(iop) {}
 
 bool MemoryCards::changing() {
@@ -201,7 +208,9 @@ int32_t MemoryCards::open(unsigned port, unsigned slot, const std::string& name,
         if (!spare) return kMcDenied;
         if (free_clusters(port) < 2u - *spare) return kMcFull;
         if (!changing()) return kMcDenied;
-        return fs::create_directory(host, ec) ? kMcOk : kMcDenied;
+        if (fs::create_directory(host, ec)) return kMcOk;
+        host_refused("make the folder", host, ec);
+        return kMcDenied;
     }
     if (handles_.size() >= kHandleLimit) return kMcUpLimitHandle;
     const bool directory = fs::is_directory(host, ec);
@@ -226,7 +235,10 @@ int32_t MemoryCards::open(unsigned port, unsigned slot, const std::string& name,
             }
             if (!changing()) return kMcDenied;
             std::ofstream stream(host, std::ios::binary | std::ios::trunc);
-            if (!stream) return kMcDenied;
+            if (!stream) {
+                host_refused("create", host);
+                return kMcDenied;
+            }
         }
     }
     int32_t fd = 0;
@@ -241,12 +253,9 @@ std::vector<uint8_t> MemoryCards::table_entry(const Entry& e) const {
     const auto sys = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
         e.time - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
     const std::time_t tt = std::chrono::system_clock::to_time_t(sys);
+    // As the console's clock reads (Config::time_zone, as sceCdReadClock): the card's dates are the console's.
     std::tm tm{};
-#if defined(_WIN32)
-    localtime_s(&tm, &tt);
-#else
-    localtime_r(&tt, &tm);
-#endif
+    if (!console_time(tt, iop_.config().time_zone, tm)) tm = {};
     // sceMcStDateTime: {reserved, second, minute, hour, day, month, year (16 bits)}, created then modified.
     const uint8_t when[8] = {0, static_cast<uint8_t>(tm.tm_sec), static_cast<uint8_t>(tm.tm_min),
                              static_cast<uint8_t>(tm.tm_hour), static_cast<uint8_t>(tm.tm_mday),
@@ -464,7 +473,11 @@ void MemoryCards::mcserv(RpcCall& c) {
         out.seekp(h->pos);
         out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
         out.close();
-        if (!out) { fail_io(kMcDenied); return; }
+        if (!out) {
+            host_refused("write", host);
+            fail_io(kMcDenied);
+            return;
+        }
         h->pos += static_cast<uint32_t>(data.size());
         result(static_cast<int32_t>(data.size()));
         return;
@@ -509,7 +522,11 @@ void MemoryCards::mcserv(RpcCall& c) {
             if (fs::exists(to, ec)) { result(kMcNoEntry); return; }
             if (!changing()) { result(kMcDenied); return; }
             fs::rename(from, to, ec);
-            if (ec) { result(kMcDenied); return; }
+            if (ec) {
+                host_refused("rename", from, ec);
+                result(kMcDenied);
+                return;
+            }
             for (auto& [fd, h] : handles_) {
                 if (h.port != port) continue;
                 const auto rel = h.host.lexically_relative(from);
@@ -534,7 +551,12 @@ void MemoryCards::mcserv(RpcCall& c) {
         for (const auto& [fd, h] : handles_)
             if (h.host == host) { result(kMcDenied); return; }
         if (!changing()) { result(kMcDenied); return; }
-        result(fs::remove(host, ec) ? kMcOk : kMcDenied);
+        if (fs::remove(host, ec)) {
+            result(kMcOk);
+            return;
+        }
+        host_refused("delete", host, ec);
+        result(kMcDenied);
         return;
     }
     case 0x10: case 0x11: {  // sceMcFormat, sceMcUnformat: desc {-, port, slot}: the card is emptied
@@ -542,7 +564,11 @@ void MemoryCards::mcserv(RpcCall& c) {
         if (!inserted(port, c.arg(8))) { result(kMcNoCard); return; }
         const fs::path root = host_of(port, "/");
         if (root.empty() || !changing()) { result(kMcDenied); return; }
-        if (!format_card(root)) { result(kMcDenied); return; }
+        if (!format_card(root)) {
+            host_refused("format (empty)", root);
+            result(kMcDenied);
+            return;
+        }
         rt::log("IOP: memory card %u %s", port + 1, c.fn == 0x10 ? "formatted" : "unformatted (emptied)");
         std::erase_if(handles_, [port](const auto& entry) { return entry.second.port == port; });
         cwd_[port] = "/";

@@ -191,8 +191,10 @@ bool VuUnits::holds(unsigned unit, const ProgramEntry& p) const {
 
 void VuUnits::code_written(unsigned unit, uint32_t address, uint32_t bytes) {
     unit &= 1;
-    const uint32_t size = code_bytes(unit);
-    for (uint32_t k = address / 8; k < (address + bytes + 7) / 8 && k < size / 8; ++k) written_[unit][k] = 1;
+    // An MPG past the end of micro memory wraps to its start (vif.cpp writes it so): the instructions marked wrap too.
+    const uint32_t n = code_bytes(unit) / 8;
+    const uint32_t first = address / 8, count = std::min((address % 8 + bytes + 7) / 8, n);
+    for (uint32_t k = 0; k < count; ++k) written_[unit][(first + k) % n] = 1;
     ++generation_[unit];
 }
 

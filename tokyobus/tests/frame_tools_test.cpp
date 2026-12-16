@@ -26,6 +26,13 @@ int main() {
           !signed_number("-1suffix", signed_value) && signed_value == -77 &&
           signed_number("-1", signed_value) && signed_value == -1,
           "failed decimal parses keep the caller's value");
+    double parsed_time = -1;
+    check(seconds("30", parsed_time) && parsed_time == 30 && seconds("2.5", parsed_time) && parsed_time == 2.5 && seconds(".5", parsed_time) && parsed_time == 0.5,
+          "seconds: whole and decimal times");
+    check(!seconds("", parsed_time) && !seconds(".", parsed_time) && !seconds("1.2.3", parsed_time) && !seconds("-1", parsed_time) &&
+              !seconds(" 5", parsed_time) && !seconds("5s", parsed_time) && !seconds("1e3", parsed_time) && !seconds("inf", parsed_time) &&
+              !seconds("0x10", parsed_time) && parsed_time == 0.5,
+          "seconds: anything but digits and one point is refused, the value kept");
     for (uint64_t flip = 0; flip < 10000; ++flip) {
         check(picture_ticks(flip, 0) == flip, "each flip maps to its own integer tick");
     }

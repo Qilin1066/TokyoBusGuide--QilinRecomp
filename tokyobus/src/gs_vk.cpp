@@ -17,6 +17,7 @@
 #include "gs_shaders.inc"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/pipeline_cache.hpp"
+#include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 
 namespace tokyobus {
@@ -484,7 +485,7 @@ struct GsVk::Impl {
         }
         pipeline_cache = std::make_unique<qilin::host::PipelineCache>(gpu, pipeline_file);
         if (!pipeline_file.empty())
-            qilin::rt::log("GS (Vulkan): pipeline cache %s: %zu bytes given back to the driver", pipeline_file.string().c_str(),
+            qilin::rt::log("GS (Vulkan): pipeline cache %s: %zu bytes given back to the driver", qilin::utf8_path(pipeline_file).c_str(),
                            pipeline_cache->loaded());
         prim_dsl = set_layout(3);
         comp_dsl = set_layout(2);

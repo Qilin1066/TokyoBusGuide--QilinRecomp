@@ -20,6 +20,7 @@
 // Runtime code: no std::format.
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -108,10 +109,12 @@ struct GameInfo {
     const char* elf;  // as SYSTEM.CNF names it, without the device and ";1"
     size_t elf_size;
     iop::Game game;
+    const char* title;
+    const char* release;  // the disc's serial and the version the translation is of (README.md's table)
 };
 constexpr GameInfo kGames[] = {
-    {"tbg1", "SLPM_650.32", 1364528, iop::Game::kTbg1},
-    {"tbg2", "SLPM_659.82", 1074224, iop::Game::kTbg2},
+    {"tbg1", "SLPM_650.32", 1364528, iop::Game::kTbg1, "Tokyo Bus Guide", "SLPM-65032, VER 1.04"},
+    {"tbg2", "SLPM_659.82", 1074224, iop::Game::kTbg2, "Tokyo Bus Guide 2", "SLPM-65982, VER 1.02"},
 };
 
 const GameInfo& this_game() {
@@ -123,6 +126,17 @@ const GameInfo& this_game() {
 [[maybe_unused]] bool env_on(const char* name) {
     const char* e = std::getenv(name);
     return e && *e && *e != '0';
+}
+
+// A development switch's time in seconds (0, off, when unset or empty). One that isn't a time stops the run with the
+// switch named, rather than being read as 0 (TOKYOBUS_SECONDS=10s would otherwise run for good).
+double env_seconds(const char* name) {
+    const char* e = std::getenv(name);
+    if (!e || !*e) return 0.0;
+    double value = 0.0;
+    if (!frame_tools::seconds(e, value))
+        qilin::rt::fatal("%s=\"%s\": not a time in seconds (digits, with a decimal point if needed: 30, 2.5)", name, e);
+    return value;
 }
 
 // The GS isn't made for two threads at once: the guest's (GIF transfers, its registers) and the clock thread's
@@ -422,6 +436,13 @@ int run(int argc, char** argv) {
     argc = command_line.count();
     argv = command_line.values();
     const GameInfo& game = this_game();
+    // The log's first line: which build this is.
+    qilin::rt::set_build(game.title, TOKYOBUS_VERSION);
+#if defined(TOKYOBUS_WINDOW)
+    // The host layer's fatal errors (Vulkan, SDL, the sound device) go through rt::fatal: into the log too, with the
+    // build's line.
+    qilin::host::set_fatal_handler([](const char* message) { qilin::rt::fatal("%s", message); });
+#endif
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <disc image (.iso)>\n", argv[0]);
         return 2;
@@ -433,7 +454,7 @@ int run(int argc, char** argv) {
     // One copy to a folder, before anything in it is written (the log first): two would overwrite each other's settings,
     // memory card and log. (A few seconds' wait: a restart's new copy waits here for the old one to end.)
     if (!qilin::host::lock_user_folder(5000)) {
-        const std::string text = std::string(game.game == iop::Game::kTbg1 ? "Tokyo Bus Guide" : "Tokyo Bus Guide 2") +
+        const std::string text = std::string(game.title) +
                                  " is already running with this data folder:\n" + qilin::utf8_path(folder) +
                                  "\n\nClose the other copy first (two would overwrite each other's settings, memory card and log).";
         std::fprintf(stderr, "tokyobus_%s: %s\n", game.key, text.c_str());
@@ -444,7 +465,12 @@ int run(int argc, char** argv) {
     const std::filesystem::path folder = std::filesystem::current_path();  // (a build without the host layer)
 #endif
     std::FILE* log = qilin::open_file(folder / "tokyobus.log", "w");
+    const int log_error = errno;  // (before anything else can change it)
     qilin::rt::set_log_file(log);
+    // (Without the file, a problem report has nothing to attach: said where the messages still go.)
+    if (!log)
+        qilin::rt::log("the log %s can't be written (%s): messages go to the console only",
+                       qilin::utf8_path(folder / "tokyobus.log").c_str(), std::strerror(log_error));
     run_above_background();  // (before the game's threads start: they take the process's priority)
     // A restore asked for from the menu (save_history.hpp): before the memory card is read.
     std::string restore_problem;
@@ -471,12 +497,19 @@ int run(int argc, char** argv) {
     } catch (const std::runtime_error& e) {
         qilin::rt::fatal("%s: %s", disc.c_str(), e.what());
     }
-    if (elf_name != game.elf)
-        qilin::rt::fatal("%s boots %s: this is tokyobus_%s, made for %s", disc.c_str(), elf_name.c_str(), game.key, game.elf);
+    if (elf_name != game.elf) {
+        // The other game's disc: say which program plays it (the launcher and the .bat pick it from the disc).
+        for (const GameInfo& other : kGames)
+            if (elf_name == other.elf)
+                qilin::rt::fatal("%s is %s's disc (%s): this is tokyobus_%s, for %s. Start tokyobus_%s with it instead.",
+                                 disc.c_str(), other.title, other.release, game.key, game.title, other.key);
+        qilin::rt::fatal("%s boots %s: it isn't %s (%s, boot file %s), which this program, tokyobus_%s, is made for",
+                         disc.c_str(), elf_name.c_str(), game.title, game.release, game.elf, game.key);
+    }
     const std::vector<uint8_t> elf = read_disc_file(disc, elf_name, found);
     if (!found || elf.size() != game.elf_size)
-        qilin::rt::fatal("%s's %s is not the build this executable was made from (%zu bytes, expected %zu)", disc.c_str(), elf_name.c_str(),
-                         elf.size(), game.elf_size);
+        qilin::rt::fatal("%s's %s is not the version this program was made from (%zu bytes, expected %zu): it needs %s %s",
+                         disc.c_str(), elf_name.c_str(), elf.size(), game.elf_size, game.title, game.release);
 
     Machine& m = machine();
     m.boot = m.load_elf(elf);
@@ -600,6 +633,7 @@ int run(int argc, char** argv) {
     ic.game = game.game;
     ic.disc = qilin::native_path(disc);
     ic.memory_cards = folder / "memcards";
+    ic.time_zone = settings.time_zone;  // the console's clock ([console] time_zone)
     iop::Host ih;
     ih.ee_ram = m.ram();
     ih.sif0_irq = [](void*) { intc::dma_done(dmac::kSif0); };
@@ -668,8 +702,7 @@ int run(int argc, char** argv) {
     kernel::boot(m.boot, {m.boot.name});
 
     // The window, and the end.
-    const char* seconds_env = std::getenv("TOKYOBUS_SECONDS");
-    const double seconds = seconds_env ? std::atof(seconds_env) : 0.0;
+    const double seconds = env_seconds("TOKYOBUS_SECONDS");
     const auto start = std::chrono::steady_clock::now();
     std::atomic<bool> stop{false};
     std::thread watcher([&] {
@@ -682,7 +715,7 @@ int run(int argc, char** argv) {
 #if defined(TOKYOBUS_WINDOW)
     if (!env_on("TOKYOBUS_HEADLESS")) {
         qilin::host::Display::Options opt;
-        opt.title = game.game == iop::Game::kTbg1 ? "Tokyo Bus Guide" : "Tokyo Bus Guide 2";
+        opt.title = game.title;
         opt.fullscreen = settings.fullscreen;
         opt.monitor = settings.monitor;
         opt.picture = picture_of(settings);
@@ -762,6 +795,18 @@ int run(int argc, char** argv) {
         hooks.wheel = &wheel;
         hooks.tbg2 = tbg2;
         Menu menu(display, settings, folder, queue, opt.title, hooks);
+        // The bindings as the window's key codes. A key name the window system doesn't know ("key:Enter" for "Return")
+        // binds nothing: said in the log, and on the screen with the start's other problems, so a control that does
+        // nothing isn't a mystery.
+        const auto key_code = [&display](const std::string& k) { return display.key_code(k.c_str()); };
+        std::vector<std::string> unknown;
+        ControlTable controls = control_table(settings, key_code, unknown);
+        for (const std::string& k : unknown) qilin::rt::log("settings: no key named %s: its binding does nothing", k.c_str());
+        if (!unknown.empty()) {
+            std::string line = "tokyobus.ini: no key named";
+            for (size_t i = 0; i < unknown.size(); ++i) line += (i ? ", " : " ") + unknown[i];
+            problems.push_back(line + " (bind it again on F1's Play page)");
+        }
         if (!restore_problem.empty()) menu.set_restore_note(restore_problem);
         if (!restore_problem.empty() || !problems.empty()) {
             std::string notice = restore_problem;
@@ -786,25 +831,21 @@ int run(int argc, char** argv) {
                 if (end == std::string::npos) end = all.size();
                 const std::string item = all.substr(at, end - at);
                 const size_t colon = item.find(':');
-                if (colon == std::string::npos) qilin::rt::fatal("TOKYOBUS_MENU: \"%s\" is not <time>:<action>", item.c_str());
-                menu_steps.push_back({std::atof(item.substr(0, colon).c_str()), item.substr(colon + 1)});
+                double at_seconds = 0.0;
+                if (colon == std::string::npos || !frame_tools::seconds(std::string_view(item).substr(0, colon), at_seconds))
+                    qilin::rt::fatal("TOKYOBUS_MENU: \"%s\" is not <time in seconds>:<action>", item.c_str());
+                menu_steps.push_back({at_seconds, item.substr(colon + 1)});
                 at = end + 1;
             }
         }
         size_t menu_next = 0;
         uint64_t last_window_shot_key = 999999;
         // TOKYOBUS_FPS=<seconds> (a development aid): the frame times over each period in the log.
-        const double fps_every = [] {
-            const char* e = std::getenv("TOKYOBUS_FPS");
-            return e ? std::atof(e) : 0.0;
-        }();
+        const double fps_every = env_seconds("TOKYOBUS_FPS");
         double fps_next = fps_every;
         uint64_t frames_logged = 0, vif1_logged = 0, vblanks_logged = 0;
         auto last = std::chrono::steady_clock::now();
         bool wait_wheel_release = false;
-        std::vector<std::string> unknown;
-        ControlTable controls = control_table(settings, [&](const std::string& k) { return display.key_code(k.c_str()); }, unknown);
-        for (const std::string& k : unknown) qilin::rt::log("settings: no key named %s", k.c_str());
         while (!stop.load()) {
             const double t = clock_seconds(start);
             const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -867,8 +908,11 @@ int run(int argc, char** argv) {
             }
             if (menu.ok()) {
                 menu.tick();
-                if (menu.take_controls_changed())
-                    controls = control_table(settings, [&](const std::string& k) { return display.key_code(k.c_str()); }, unknown);
+                if (menu.take_controls_changed()) {
+                    unknown.clear();  // (only this table's: the list isn't kept growing over a session's changes)
+                    controls = control_table(settings, key_code, unknown);
+                    for (const std::string& k : unknown) qilin::rt::log("settings: no key named %s: its binding does nothing", k.c_str());
+                }
             }
             sound_out->set_focused(display.focused());
             sound_out->set_settings(sound::output_settings(settings));  // (the menu's volume, stereo: at once)

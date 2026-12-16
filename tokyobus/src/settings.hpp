@@ -132,7 +132,8 @@ const char* game_frame_rate_text(unsigned game_frame_rate);
 // tokyobus.ini in `folder`: read it, or write the defaults there if it's missing (a folder that can't be written: the
 // defaults, said in the log). Lines that don't read are left at their defaults: the file as it was is copied to
 // tokyobus.ini.bad, the rest written back, and what was wrong added to `problems` (for the screen) and the log. A file
-// that is there but can't be read at all stops the program, so that it isn't overwritten.
+// that is there but can't be read at all (another program has it, a failing disk): the defaults, with saving turned
+// off for the run (Settings::save_allowed) so that it isn't overwritten, and said in `problems` and the log.
 Settings load_settings(const std::filesystem::path& folder, std::vector<std::string>* problems = nullptr);
 // Write it back (through a temporary file, flushed to the disk before it takes the old one's place, so a failure leaves
 // the old one); false if it can't be written.

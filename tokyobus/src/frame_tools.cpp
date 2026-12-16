@@ -64,6 +64,22 @@ bool whole_number(std::string_view text, Integer& value) {
 bool number(std::string_view text, uint64_t& value) { return whole_number(text, value); }
 bool signed_number(std::string_view text, int64_t& value) { return whole_number(text, value); }
 
+bool seconds(std::string_view text, double& value) {
+    // (Checked by hand first: strtod also takes white space, signs, exponents, hexadecimal, "inf" and "nan".)
+    bool digit = false, point = false;
+    for (const char c : text) {
+        if (c >= '0' && c <= '9') digit = true;
+        else if (c == '.' && !point) point = true;
+        else return false;
+    }
+    if (!digit || text.size() > 32) return false;
+    const std::string copy(text);
+    const double parsed = std::strtod(copy.c_str(), nullptr);
+    if (!std::isfinite(parsed)) return false;
+    value = parsed;
+    return true;
+}
+
 uint64_t picture_ticks(uint64_t flips, double idle_seconds) {
     if (!(idle_seconds > 0)) return flips;
     const double idle_ticks = idle_seconds * 60.0;

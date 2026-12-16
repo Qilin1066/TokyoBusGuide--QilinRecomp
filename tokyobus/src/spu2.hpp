@@ -189,18 +189,18 @@ private:
         bool reverb_phase = false;
         std::vector<int16_t> input;         // sound data input ring (stereo frames)
         size_t input_read = 0, input_count = 0;
+        int32_t noise_level = 1, noise_timer = 0;  // the core's own noise generator (its ATTR's noise clock)
     };
     void core_tick(unsigned index, int32_t ext_l, int32_t ext_r, int32_t& out_l, int32_t& out_r);
     void reverb_tick(Core& core, int32_t in_l, int32_t in_r);
     int16_t reverb_read(const Core& core, uint32_t word_offset) const;
     void reverb_write(Core& core, uint32_t word_offset, int32_t value);
-    int32_t noise_tick();
+    static int32_t noise_tick(Core& core);
 
     std::vector<uint8_t> ram_;
     std::array<Core, kCores> cores_;
     EffectPresets presets_{};
     bool have_presets_ = false;
-    int32_t noise_level_ = 1, noise_timer_ = 0;
 };
 
 // Finds libsd's effect preset tables in a LIBSD.IRX image (any version laid out as libsd 2.x is: ten u32 work-area

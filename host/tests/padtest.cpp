@@ -453,9 +453,23 @@ int main() {
         const auto before_visibility_gap = d.frame_times().size();
         check(show_pixel() && d.frame_times().size() == before_visibility_gap,
               "a visibility gap with no draw is not counted as a slow frame");
-        const auto after_visibility_gap = d.frame_times().size();
-        check(show_pixel() && d.frame_times().size() == after_visibility_gap + 1,
-              "consecutive visible frames still contribute to timing");
+        // A present that is dropped (its wait for the GPU, the previous
+        // present or a swapchain image timed out, or the surface went out of
+        // date) restarts timing, so on a loaded machine the frame after a
+        // shown one can be a retry that rightly adds nothing. Check a pair
+        // of presents that were both shown, with no poll (no window event)
+        // between them, and retry the pair when the second was dropped.
+        const auto consecutive_frames_count = [&] {
+            for (int i = 0; i < 12; ++i) {
+                if (!show_pixel()) return false;
+                const auto before = d.frame_times().size();
+                d.present(1, 1, pixel, 16.0f / 9.0f, 0);
+                if (d.take_present_stats().presents) return d.frame_times().size() == before + 1;
+                SDL_Delay(5);
+            }
+            return false;
+        };
+        check(consecutive_frames_count(), "consecutive visible frames still contribute to timing");
 
         // A renderer-owned image uses the two submission slots in the
         // window path. Also switch to an effect and back with work queued.

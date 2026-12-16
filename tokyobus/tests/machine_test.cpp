@@ -518,20 +518,10 @@ void test_dma() {
 void test_dma_edges() {
     Machine& m = machine();
     dmac::reset();
-    g_gif_out.clear();
-    m.ports().gif = [](int, std::span<const U128> q) { g_gif_out.assign(q.begin(), q.end()); };
-
-    put32(0x400000, 0xA1B2C3D4u);
-    put32(0x4FFFF0, 0x55667788u);
-    dma_write(0x1000A010, 0x400000);
-    dma_write(0x1000A020, 0);
-    dma_write(0x1000A000, 0x100);  // normal DMA with zero QWC wraps the 16-bit count
-    CHECK(g_gif_out.size() == 0x10000 && g_gif_out.front().w[0] == 0xA1B2C3D4u &&
-          g_gif_out.back().w[0] == 0x55667788u && dmac::read(0x1000A010) == 0x500000);
-    m.ports().gif = nullptr;
+    // (A normal or interleave start with QWC 0, and interleave with TQWC 0, stop the game: not documented.)
 
     data(0x320000, 2, 0xB00);
-    dma_write(0x1000E030, 2);  // SQWC 2, TQWC 0: one uninterrupted block
+    dma_write(0x1000E030, (2u << 16) | 2u);  // TQWC 2, SQWC 2: the whole transfer in one block
     dma_write(0x1000D410, 0x320000);
     dma_write(0x1000D420, 2);
     dma_write(0x1000D480, 0xFFFF3F01u);

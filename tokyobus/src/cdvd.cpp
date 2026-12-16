@@ -2,7 +2,6 @@
 #include "cdvd.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <charconv>
 #include <ctime>
 #include <cstring>
@@ -10,15 +9,15 @@
 
 #include "iop.hpp"
 #include "iso9660.hpp"
+#include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 
 namespace tokyobus::iop {
 
 namespace rt = qilin::rt;
 namespace {
-constexpr uint32_t kNoDisc = 0x12, kUnsupportedMedia = 0x14, kIllegalPosition = 0x20, kIllegalLength = 0x21,
-                   kParameterError = 0x22, kReadError = 0x30, kEndOfMedia = 0x32;
-constexpr uint32_t kDiscReady = 2, kDiscNotReady = 6;
+constexpr uint32_t kIllegalPosition = 0x20, kIllegalLength = 0x21, kParameterError = 0x22;
+constexpr uint32_t kDiscReady = 2;
 constexpr uint32_t kStopped = 0, kSpinning = 2, kPaused = 0x0A;
 
 std::optional<uint32_t> parse_version(std::string_view text) {
@@ -33,20 +32,19 @@ bool ee_destination(uint32_t address, uint32_t count) {
     return (address & 0x1FFFFFFF) != 0 && Iop::ee_range(address, count);
 }
 
-uint32_t read_error(const Disc& disc, uint32_t sector, uint32_t count) {
-    if (!count) return 0;
-    if (sector >= disc.sectors()) return kIllegalPosition;
-    if (count > disc.sectors() - sector) return kEndOfMedia;
-    return 0;
-}
+// A seek to a sector the disc hasn't. (A read past the end stops the game: Cdvd::read_sectors.)
+uint32_t seek_error(const Disc& disc, uint32_t sector) { return sector >= disc.sectors() ? kIllegalPosition : 0; }
 }  // namespace
 
 // ---- Disc ----
 
+// ASCII case folding (ISO 9660's names are ASCII; the C locale's toupper leaves every other byte as it is too), without
+// a library call per character: a lookup compares the name with every entry of each directory on its path.
+static char ascii_upper(char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; }
 static bool same_name(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i)
-        if (std::toupper(static_cast<unsigned char>(a[i])) != std::toupper(static_cast<unsigned char>(b[i]))) return false;
+        if (ascii_upper(a[i]) != ascii_upper(b[i])) return false;
     return true;
 }
 
@@ -118,29 +116,29 @@ bool Disc::try_read(uint32_t lsn, uint32_t count, uint8_t* out) {
     return static_cast<bool>(file_);
 }
 
-std::vector<DiscFile> Disc::list(const DiscFile& directory) {
-    if (!directory.directory || !directory.size) return {};
+const std::vector<DiscFile>& Disc::list(const DiscFile& directory) {
+    static const std::vector<DiscFile> kNone;
+    if (!directory.directory || !directory.size) return kNone;
     const auto key = std::make_pair(directory.lsn, directory.size);
     if (const auto it = dirs_.find(key); it != dirs_.end()) return it->second;
     const uint32_t count = iso9660::sector_count(directory.size);
-    if (uint64_t(directory.lsn) + count > sectors_) return {};
+    if (uint64_t(directory.lsn) + count > sectors_) return kNone;
     std::vector<DiscFile> out;
     iso9660::Sector data;
     for (uint32_t index = 0; index < count; ++index) {
-        if (!try_read(directory.lsn + index, 1, data.data())) return {};
+        if (!try_read(directory.lsn + index, 1, data.data())) return kNone;
         const auto entries = std::span(data).first(std::min(kSectorSize, directory.size - index * kSectorSize));
         for (size_t off = 0; off < entries.size() && entries[off] != 0; off += entries[off]) {
             const auto extent = iso9660::record_extent(entries, off);
-            if (!extent) return {};
+            if (!extent) return kNone;
             const uint8_t* r = data.data() + off;
             if (!(r[32] == 1 && (r[33] == 0 || r[33] == 1))) {
-                if (extent->size && uint64_t(extent->sector) + iso9660::sector_count(extent->size) > sectors_) return {};
+                if (extent->size && uint64_t(extent->sector) + iso9660::sector_count(extent->size) > sectors_) return kNone;
                 out.push_back(record_of(r, *extent));
             }
         }
     }
-    dirs_[key] = out;
-    return out;
+    return dirs_.emplace(key, std::move(out)).first->second;
 }
 
 std::optional<DiscFile> Disc::find(std::string_view path) {
@@ -148,7 +146,7 @@ std::optional<DiscFile> Disc::find(std::string_view path) {
                                     path.data());
     if (const size_t colon = path.find(':'); colon != std::string_view::npos) path.remove_prefix(colon + 1);
     const bool trailing_separator = !path.empty() && (path.back() == '/' || path.back() == '\\');
-    DiscFile cur = root_;
+    const DiscFile* cur = &root_;  // root_ or an entry of dirs_ (std::map's elements stay where they are)
     while (!path.empty()) {
         while (!path.empty() && (path.front() == '\\' || path.front() == '/')) path.remove_prefix(1);
         if (path.empty()) break;
@@ -163,33 +161,43 @@ std::optional<DiscFile> Disc::find(std::string_view path) {
             part = part.substr(0, semi);
         }
         if (!part.empty() && part.back() == '.') part.remove_suffix(1);
-        if (!cur.directory) return std::nullopt;
-        bool found = false;
-        for (const DiscFile& f : list(cur)) {
+        if (!cur->directory) return std::nullopt;
+        const DiscFile* next = nullptr;
+        for (const DiscFile& f : list(*cur)) {
             if (same_name(f.name, part) && (!version || *version == f.version)) {
-                cur = f;
-                found = true;
+                next = &f;
                 break;
             }
         }
-        if (!found) return std::nullopt;
+        if (!next) return std::nullopt;
+        cur = next;
     }
-    if (trailing_separator && !cur.directory) return std::nullopt;
-    return cur;
+    if (trailing_separator && !cur->directory) return std::nullopt;
+    return *cur;
 }
 
 // ---- Cdvd ----
 
 Cdvd::Cdvd(Iop& iop) : iop_(iop) {}
 
-Disc* Cdvd::media() {
-    if (disc_.is_open()) return &disc_;
-    if (iop_.config().disc.empty() || !disc_.open(iop_.config().disc)) {
-        drive_status_ = kStopped;
-        return nullptr;
-    }
+Disc& Cdvd::disc() {
+    if (disc_.is_open()) return disc_;
+    // The game's disc was checked at start (main.cpp reads its SYSTEM.CNF and boot ELF): one that isn't there now is
+    // not a drive state the game should wait on, it's an image gone or broken under a running game.
+    if (iop_.config().disc.empty()) rt::fatal("IOP: the game reads the disc, and no disc image was given");
+    if (!disc_.open(iop_.config().disc))
+        rt::fatal("IOP: %s can't be opened as an ISO 9660 disc image", qilin::utf8_path(iop_.config().disc).c_str());
     drive_status_ = kPaused;
-    return &disc_;
+    return disc_;
+}
+
+// A read the game's own disc can't answer: past the end of the image (cut short) or the host's file failing.
+void Cdvd::read_sectors(uint32_t lsn, uint32_t count, uint8_t* out) {
+    Disc& image = disc();
+    if (uint64_t{lsn} + count > image.sectors())
+        rt::fatal("IOP: a disc read of %u sectors at %u, past the image's %u sectors (is %s complete?)", count, lsn,
+                  image.sectors(), qilin::utf8_path(iop_.config().disc).c_str());
+    if (!image.try_read(lsn, count, out)) rt::fatal("IOP: the disc image can't be read at sector %u", lsn);
 }
 
 static bool is_dvd(const Disc& disc) { return disc.sectors() > 360000; }
@@ -209,28 +217,21 @@ void Cdvd::scmd(RpcCall& c) {
         if (c.recv.size() < 4) return;
         c.ret(0, 0);
         if (c.recv.size() < 12) return;
+        // The console's clock (Config::time_zone, the settings' [console] time_zone), not the host's time zone.
         const std::time_t t = std::time(nullptr);
         if (t == std::time_t{-1}) return;
         std::tm tm{};
-#if defined(_WIN32)
-        if (localtime_s(&tm, &t) != 0) return;
-#else
-        if (!localtime_r(&t, &tm)) return;
-#endif
+        if (!console_time(t, iop_.config().time_zone, tm)) return;
         const uint8_t clock[8] = {0, bcd(tm.tm_sec), bcd(tm.tm_min), bcd(tm.tm_hour), 0, bcd(tm.tm_mday),
                                   bcd(tm.tm_mon + 1), bcd(tm.tm_year % 100)};
         std::memcpy(c.recv.data() + 4, clock, 8);
         c.ret(0, 1);
         return;
     }
-    case 0x03: {  // sceCdGetDiskType
-        const Disc* image = media();
-        c.ret(0, image ? (is_dvd(*image) ? 0x14 : 0x12) : 0);
-        return;
-    }
+    case 0x03: c.ret(0, is_dvd(disc()) ? 0x14 : 0x12); return;  // sceCdGetDiskType: SCECdPS2DVD / SCECdPS2CD
     case 0x04: c.ret(0, error_); return;               // sceCdGetError
     case 0x05: c.ret(0, 1); if (c.recv.size() >= 8) c.ret(4, 0); return;  // sceCdTrayReq: done, tray not moved
-    case 0x0C: c.ret(0, media() ? drive_status_ : kStopped); return;  // sceCdStatus
+    case 0x0C: disc(); c.ret(0, drive_status_); return;  // sceCdStatus
     case 0x16: c.ret(0, 1); return;                    // sceCdBreak
     case 0x22: c.ret(0, 1); return;                    // sceCdMmode
     case 0x23: c.ret(0, 1); return;                    // sceCdChangeThreadPriority
@@ -241,14 +242,11 @@ void Cdvd::scmd(RpcCall& c) {
 void Cdvd::ncmd(RpcCall& c) {
     switch (c.fn) {
     case 0x01: {  // sceCdRead: {lsn, sectors, EE buffer, sceCdRMode(4), EE align buffer, EE progress word}
-        Disc* image = media();
-        if (!image) { error_ = kNoDisc; return; }
         if (c.send.size() < 0x14) { error_ = kParameterError; return; }
         const uint32_t lsn = c.arg(0), count = c.arg(4), buf = c.arg(8), align = c.arg(0x10);
         const uint32_t progress = c.send.size() >= 0x18 ? c.arg(0x14) : 0;
-        if (c.send[0xE] != 0) { error_ = kUnsupportedMedia; return; }
-        error_ = read_error(*image, lsn, count);
-        if (error_) return;
+        if (c.send[0xE] != 0)
+            rt::fatal("IOP: sceCdRead with data pattern %u (raw sectors): not implemented", c.send[0xE]);
         if (count > UINT32_MAX / kSectorSize) { error_ = kIllegalLength; return; }
         const uint32_t bytes = count * kSectorSize;
         const uint32_t align_size = align ? 8 : 0, progress_size = progress ? 4 : 0;
@@ -260,36 +258,35 @@ void Cdvd::ncmd(RpcCall& c) {
         }
         if (bytes) {
             std::vector<uint8_t> data(bytes);
-            if (!image->try_read(lsn, count, data.data())) { error_ = kReadError; return; }
+            read_sectors(lsn, count, data.data());
             c.ee_write(buf, data);
         }
         // No head/tail fix-up is needed because the complete buffer is written at delivery.
         const uint8_t zero[8] = {};
         if (align) c.ee_write(align, zero);
         if (progress) c.ee_write32(progress, bytes);
+        error_ = 0;
         if (bytes) drive_status_ = kPaused;
         c.delay = read_cycles(bytes);
         return;
     }
     case 0x05: {  // sceCdSeek
-        Disc* image = media();
-        error_ = !image ? kNoDisc : c.send.size() < 4 ? kParameterError : read_error(*image, c.arg(0), 1);
+        Disc& image = disc();
+        error_ = c.send.size() < 4 ? kParameterError : seek_error(image, c.arg(0));
         if (!error_) drive_status_ = kPaused;
         return;
     }
     case 0x06: case 0x07: case 0x08:  // sceCdStandby, sceCdStop, sceCdPause
-        if (!media() && c.fn != 0x07) { error_ = kNoDisc; return; }
+        disc();
         error_ = 0;
         drive_status_ = c.fn == 0x06 ? kSpinning : c.fn == 0x07 ? kStopped : kPaused;
         return;
-    case 0x0E: c.ret(0, media() ? kDiscReady : kDiscNotReady); return;
+    case 0x0E: disc(); c.ret(0, kDiscReady); return;  // sceCdDiskReady (non-blocking)
     case 0x0F: {
         // sceCdReadChain: up to 64 links, ended by LSN -1, then the read mode and the EE progress word.
         // Bit 0 of a destination selects IOP RAM.
-        Disc* image = media();
-        if (!image) { error_ = kNoDisc; return; }
         const uint8_t pattern = c.send.size() > 0x30E ? c.send[0x30E] : 0;
-        if (pattern != 0) { error_ = kUnsupportedMedia; return; }
+        if (pattern != 0) rt::fatal("IOP: sceCdReadChain with data pattern %u (raw sectors): not implemented", pattern);
         const uint32_t progress = c.send.size() >= 0x314 ? c.arg(0x310) : 0;
         if (progress && !ee_destination(progress, 4)) { error_ = kParameterError; return; }
         error_ = 0;
@@ -300,8 +297,6 @@ void Cdvd::ncmd(RpcCall& c) {
             if (lsn == 0xFFFFFFFF) break;
             if (c.send.size() < (i + 1) * 12) { error_ = kParameterError; break; }
             const uint32_t count = c.arg(i * 12 + 4), buf = c.arg(i * 12 + 8);
-            error_ = read_error(*image, lsn, count);
-            if (error_) break;
             if (count > (UINT32_MAX - bytes) / kSectorSize) { error_ = kIllegalLength; break; }
             const uint32_t size = count * kSectorSize;
             if (!size) continue;
@@ -312,7 +307,7 @@ void Cdvd::ncmd(RpcCall& c) {
                 break;
             }
             std::vector<uint8_t> data(size);
-            if (!image->try_read(lsn, count, data.data())) { error_ = kReadError; break; }
+            read_sectors(lsn, count, data.data());
             if (to_iop) c.iop_writes.emplace_back(buf & ~1u, std::move(data));
             else c.ee_write(buf, data);
             bytes += size;
@@ -338,8 +333,7 @@ void Cdvd::search_file(RpcCall& c) {
     const std::string name = c.str(file_size, 256);
     const uint32_t dest = c.arg(file_size + 0x100);
     if (!ee_destination(dest, file_size)) return;
-    Disc* image = media();
-    const auto f = image ? image->find(name) : std::nullopt;
+    const auto f = disc().find(name);
     if (!f || f->directory) {
         rt::log("IOP: sceCdSearchFile(\"%s\"): not on the disc", name.c_str());
         return;
@@ -383,13 +377,15 @@ void Cdvd::install() {
                      }, "cdvdfsv"});
     iop_.add_server({0x8000059A, 0x10, [this](RpcCall& c) {  // sceCdDiskReady(0): blocking
                          if (c.fn != 0) rt::fatal("IOP: cdvd disk-ready function 0x%x", c.fn);
-                         c.ret(0, media() ? kDiscReady : kDiscNotReady);
+                         disc();
+                         c.ret(0, kDiscReady);
                      }, "cdvdfsv"});
     // tbg2's libcdvd 3.0 sceCdDiskReady(mode) (0x1167d0, at boot from 0x129b00): function 0 {mode} -> [0] the state
     // (2 SCECdComplete, 6 SCECdNotReady); it falls back to 0x8000059A when this server isn't there.
     iop_.add_server({0x8000059C, 0x10, [this](RpcCall& c) {
                          if (c.fn != 0) rt::fatal("IOP: cdvd server 0x8000059C function 0x%x is not known", c.fn);
-                         c.ret(0, media() ? kDiscReady : kDiscNotReady);
+                         disc();
+                         c.ret(0, kDiscReady);
                      }, "cdvdfsv"});
 }
 

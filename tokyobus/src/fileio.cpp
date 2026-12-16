@@ -16,7 +16,7 @@ namespace tokyobus::iop {
 namespace rt = qilin::rt;
 
 // The IOP's error numbers as fileio returns them (negated).
-inline constexpr int32_t kEnoent = -2, kEio = -5, kEbadf = -9, kEacces = -13, kEfault = -14, kEnodev = -19,
+inline constexpr int32_t kEnoent = -2, kEbadf = -9, kEacces = -13, kEfault = -14, kEnodev = -19,
                          kEinval = -22, kEmfile = -24;
 inline constexpr uint32_t kReadOnly = 1, kWriteOnly = 2, kAccessMask = 3;
 inline constexpr uint32_t kMutatingFlags = 0x0100 | 0x0200 | 0x0400 | 0x0800;  // append, create, truncate, exclusive
@@ -87,11 +87,9 @@ int32_t FileIo::open(const std::string& path, uint32_t mode) {
         if (!(mode & kAccessMask)) return kEinval;
         return add(Open{Open::kTty, {}, 0, (mode & kWriteOnly) != 0});
     }
-    if (dev != "cdrom" || nonzero_unit || iop_.config().disc.empty()) return kEnodev;
+    if (dev != "cdrom" || nonzero_unit) return kEnodev;
     if ((mode & kAccessMask) != kReadOnly || (mode & kMutatingFlags)) return kEacces;
-    Disc* image = iop_.cdvd().media();
-    if (!image) return kEio;
-    const auto f = image->find(path);
+    const auto f = iop_.cdvd().disc().find(path);
     if (!f || f->directory) {
         rt::log("IOP: sceOpen(\"%s\"): not on the disc", path.c_str());
         return kEnoent;
@@ -99,21 +97,21 @@ int32_t FileIo::open(const std::string& path, uint32_t mode) {
     return add(Open{Open::kDisc, *f, 0});
 }
 
-int32_t FileIo::read(Open& f, uint32_t buf, uint32_t size, RpcCall& c, uint32_t align) {
+int32_t FileIo::read(Open& f, uint32_t buf, uint32_t size, RpcCall& c, uint32_t align, uint32_t result) {
     if (f.kind == Open::kTty) return kEbadf;
     if (size > INT32_MAX) return kEinval;
     const uint32_t n = f.pos >= f.file.size ? 0 : std::min(size, f.file.size - f.pos);
     if (n && (!ee_buffer(buf, n) || (align && Iop::ee_overlap(buf, n, align, 8)))) return kEfault;
-    if (completion_area_ && (Iop::ee_overlap(buf, n, completion_area_, kCompletionSize) ||
-                             Iop::ee_overlap(buf, n, c.arg(4), 4))) return kEfault;
+    // (The 3000 protocol: the data mustn't land on its completion block or its result word.)
+    if (result && (Iop::ee_overlap(buf, n, completion_area_, kCompletionSize) || Iop::ee_overlap(buf, n, result, 4)))
+        return kEfault;
     if (n != 0 && f.kind == Open::kRom) {
         c.ee_write(buf, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(kRomVersion) + f.pos, n));
         f.pos += n;
     } else if (n != 0) {
         const uint32_t first = f.pos / kSectorSize, last = (f.pos + n - 1) / kSectorSize;
         std::vector<uint8_t> sectors(uint64_t{last - first + 1} * kSectorSize);
-        Disc* image = iop_.cdvd().media();
-        if (!image || !image->try_read(f.file.lsn + first, last - first + 1, sectors.data())) return kEio;
+        iop_.cdvd().read_sectors(f.file.lsn + first, last - first + 1, sectors.data());
         c.ee_write(buf, std::span<const uint8_t>(sectors.data() + f.pos % kSectorSize, n));
         c.delay = iop_.cdvd().read_cycles(sectors.size());
         f.pos += n;
@@ -244,7 +242,7 @@ void FileIo::new_protocol(RpcCall& c) {
         const auto it = files_.find(static_cast<int32_t>(c.arg(0xC)));
         if (it == files_.end()) { complete(c, kEbadf); return; }
         const uint32_t size = c.arg(0x14);
-        const int32_t n = read(it->second, c.arg(0x10), size, c);
+        const int32_t n = read(it->second, c.arg(0x10), size, c, 0, c.arg(4));
         complete(c, n);
         return;
     }

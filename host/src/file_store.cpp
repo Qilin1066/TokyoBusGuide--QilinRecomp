@@ -14,6 +14,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <fcntl.h>
 #include <io.h>
 #include <process.h>
 #else
@@ -209,11 +210,56 @@ int seek_file(std::FILE* file, FileOffset offset, int origin) { return fseeko(fi
 FileOffset tell_file(std::FILE* file) { return ftello(file); }
 #endif
 
-std::FILE* open_existing_range(const std::filesystem::path& destination) {
+// The existing file, to write in place. `missing`: it isn't there (only then
+// may write_range create it). On Windows a file another thread or process has
+// just published (replace_file's rename), or that an indexer or a virus scan
+// is reading, can be held for a moment without write sharing: that is waited
+// out, as publish_windows does, and not taken for an unreadable file.
+std::FILE* open_existing_range(const std::filesystem::path& destination, bool& missing) {
+    missing = false;
 #ifdef _WIN32
-    return _wfopen(destination.c_str(), L"r+b");
+    for (int tries = 0;; ++tries) {
+        const HANDLE handle = CreateFileW(destination.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle != INVALID_HANDLE_VALUE) {
+            const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_RDWR | _O_BINARY);
+            if (fd == -1) {
+                CloseHandle(handle);
+                return nullptr;
+            }
+            std::FILE* file = _fdopen(fd, "r+b");
+            if (!file) _close(fd);
+            return file;
+        }
+        const DWORD error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+            missing = true;
+            return nullptr;
+        }
+        if (tries == 50 || (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION && error != ERROR_ACCESS_DENIED &&
+                            error != ERROR_DELETE_PENDING))
+            return nullptr;
+        if (error == ERROR_ACCESS_DENIED) {
+            // Also a folder or a read-only file, which waiting doesn't change. A file
+            // deleted while something still holds it open (delete pending) fails with
+            // ERROR_ACCESS_DENIED both here and in GetFileAttributesW until its last
+            // handle closes; then it is gone, and the next try finds it missing.
+            const DWORD attributes = GetFileAttributesW(destination.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES) {
+                const DWORD why = GetLastError();
+                if (why != ERROR_FILE_NOT_FOUND && why != ERROR_PATH_NOT_FOUND && why != ERROR_ACCESS_DENIED &&
+                    why != ERROR_DELETE_PENDING)
+                    return nullptr;
+            } else if ((attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)) != 0) {
+                return nullptr;
+            }
+        }
+        Sleep(10);
+    }
 #else
-    return std::fopen(destination.c_str(), "r+b");
+    std::FILE* file = std::fopen(destination.c_str(), "r+b");
+    if (!file) missing = errno == ENOENT;
+    return file;
 #endif
 }
 } // namespace
@@ -275,14 +321,16 @@ bool write_range(const std::filesystem::path& destination, const uint8_t* image,
     if (!valid_path(destination) || (!image && size) || offset > size || count > size - offset ||
         size > static_cast<uint64_t>(std::numeric_limits<FileOffset>::max())) return false;
     if (size == 0) return true;
-    std::FILE* file = open_existing_range(destination);
+    bool missing = false;
+    std::FILE* file = open_existing_range(destination, missing);
     if (!file) {
-        if (errno != ENOENT) return false;  // never truncate an unreadable existing file
+        if (!missing) return false;  // never truncate an unreadable existing file
         const auto result = replace_file(destination, [&](std::FILE* staged) {
             return std::fwrite(image, 1, size, staged) == size;
         }, Publish::create);
         if (result == WriteResult::written) return true;
-        if (result != WriteResult::already_exists || !(file = open_existing_range(destination))) return false;
+        // Another writer created it meanwhile: this packet goes into its image.
+        if (result != WriteResult::already_exists || !(file = open_existing_range(destination, missing))) return false;
     }
     bool ok = seek_file(file, 0, SEEK_END) == 0 && tell_file(file) == static_cast<FileOffset>(size);
     if (ok && count) ok = seek_file(file, static_cast<FileOffset>(offset), SEEK_SET) == 0 && std::fwrite(image + offset, 1, count, file) == count;

@@ -159,6 +159,29 @@ static void test_input() {
     CHECK(out[2 * 110] == 0);
 }
 
+// Noise: each core's own generator, stepped once a sample by its own core's noise clock. Clock 0x30 (shift 12, step 4)
+// moves the LFSR every 32 / 4 = 8 samples; core 1's faster clock and its own ticks must not move core 0's.
+static void test_noise() {
+    Spu2 spu;
+    spu.set_param(0x0980 | 1, 0x3fff);
+    spu.set_param(0x0a80 | 1, 0x3fff);
+    spu.set_param(0x0980, 0x3fff);
+    spu.set_param(0x0a80, 0x3fff);
+    spu.set_param(0, 0x3fff);
+    spu.set_param(0x100, 0x3fff);
+    spu.set_core_attr(Spu2::kNoiseClock << 1, 0x30);
+    spu.set_core_attr(Spu2::kNoiseClock << 1 | 1, 0x3f);
+    spu.set_switch(Spu2::kNon << 8, 1);
+    spu.set_switch(Spu2::kKon << 8, 1);
+    std::vector<int16_t> out(2 * 1700);
+    spu.render(out.data(), 1700);
+    CHECK(spu.voice_on(0, 0));
+    int changes = 0;
+    for (size_t i = 101; i < 1700; ++i) changes += out[2 * i] != out[2 * (i - 1)];
+    if (changes < 190 || changes > 201) std::printf("noise changes %d\n", changes);
+    CHECK(changes >= 190 && changes <= 201);  // 1599 samples / 8; twice that if the generator ran twice a sample
+}
+
 // ---- SSD against a fake disc ----
 struct FakeDisc : SoundDisc {
     std::map<std::string, std::vector<uint8_t>> files;
@@ -625,6 +648,7 @@ int main() {
     std::printf("%s\n", "envelope"), std::fflush(stdout), test_envelope();
     std::printf("%s\n", "voice"), std::fflush(stdout), test_voice();
     std::printf("%s\n", "input"), std::fflush(stdout), test_input();
+    std::printf("%s\n", "noise"), std::fflush(stdout), test_noise();
     std::printf("%s\n", "ssd"), std::fflush(stdout), test_ssd();
     std::printf("%s\n", "reverb"), std::fflush(stdout), test_reverb();
     std::printf("%s\n", "hd/sq"), std::fflush(stdout), test_hd_sq();

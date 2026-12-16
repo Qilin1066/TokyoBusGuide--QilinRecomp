@@ -17,6 +17,7 @@
 #pragma once
 
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -49,7 +50,13 @@ struct Config {
     std::filesystem::path memory_cards;  // the save folder: one subfolder per card (card0 in port 1)
     bool instant_cd = false;             // reads complete at once instead of at the drive's speed
     uint64_t reboot_cycles = kEeHz / 1000;  // how long an IOP reboot takes (EE cycles)
+    // The console's clock, in minutes from UTC (settings' [console] time_zone; 540: Japan, as these games' consoles
+    // keep it): sceCdReadClock's time and the memory cards' file dates.
+    int time_zone = 540;
 };
+
+// `t` (seconds since 1970, UTC) as the console's clock shows it, `zone_minutes` from UTC. False if the host can't say.
+bool console_time(std::time_t t, int zone_minutes, std::tm& out);
 
 // What the machine gives the IOP side.
 struct Host {
@@ -162,8 +169,6 @@ public:
     // word 3. Queued in order with the RPC answers, one packet per channel 5 interrupt.
     void send_command(uint32_t cid, std::span<const uint8_t> payload, uint32_t opt = 0,
                       std::vector<std::pair<uint32_t, std::vector<uint8_t>>> writes = {}, uint64_t delay_cycles = 0);
-    // Run `action` `delay_cycles` from now (between guest blocks: Iop::poll), e.g. a status update the hardware
-    // would make when a transfer finishes. Dropped at a reboot.
     // Told of every SIF DMA (sceSifSetDma) that lands in [iop_begin, iop_end): the data is already in IOP memory
     // (iop_ptr) when `on_dma(iop_address, size)` runs. One watch per range owner; dropped at a reboot.
     using DmaWatch = std::function<void(uint32_t iop_address, uint32_t size)>;

@@ -152,8 +152,9 @@ void complete(unsigned ch) {
 
 // Interleave (SPR channels, mode 2): TQWC quadwords moved, SQWC skipped on the memory side, until QWC is done.
 void interleave(unsigned ch, Regs& r) {
-    const uint32_t sqwc = g_sqwc & 0xFFu, encoded_tqwc = (g_sqwc >> 16) & 0xFFu;
-    const uint32_t tqwc = encoded_tqwc ? encoded_tqwc : r.qwc;
+    const uint32_t sqwc = g_sqwc & 0xFFu, tqwc = (g_sqwc >> 16) & 0xFFu;
+    // (TQWC 0 isn't documented: not "the whole transfer", not "nothing". Stop rather than guess.)
+    if (!tqwc) qilin::rt::fatal("DMA %s: interleave with D_SQWC.TQWC 0 (D_SQWC %08x)", channel_name(ch), g_sqwc);
     while (r.qwc > 0) {
         Regs part = r;
         const uint32_t n = tqwc < r.qwc ? tqwc : r.qwc;
@@ -165,7 +166,7 @@ void interleave(unsigned ch, Regs& r) {
     }
 }
 
-// The transfer of `ch`, from where it stands, until its end or a stall.
+// SPR_FROM in destination chain mode, from where it stands, until its end.
 void spr_destination_chain(Regs& r, State& st) {
     const bool from_spr_stall_source = ((g_ctrl >> 4) & 3u) == 2u;
     for (unsigned tags = 0; tags < (1u << 22); ++tags) {
@@ -474,8 +475,12 @@ void write(uint32_t a, uint32_t v) {
                     st.started = true;
                     const uint32_t id = (v >> 28) & 7u;
                     st.end = r.qwc > 0 && (id == 7 || (id == 0 && ch != kSprFrom));
-                    if (((r.chcr >> 2) & 3u) == 0 && !r.qwc && ch != kSif0 && ch != kSif1 && ch != kSif2)
-                        r.qwc = 0x10000u;  // Normal mode decrements the 16-bit count after the first quadword.
+                    // What a normal or interleave transfer does with QWC 0 is not documented (moving nothing, or
+                    // 0x10000 quadwords if the count wraps): stop rather than guess. (SIF channels: part G's.)
+                    if (const uint32_t mode = (r.chcr >> 2) & 3u;
+                        (mode == 0 || mode == 2) && !r.qwc && ch != kSif0 && ch != kSif1 && ch != kSif2)
+                        qilin::rt::fatal("DMA %s: a %s transfer started with QWC 0 (CHCR %08x, MADR %08x)",
+                                         channel_name(ch), mode ? "interleave" : "normal", v, r.madr);
                     if (ch == kVif1 && (r.chcr & 1u)) start_vif1();  // (to memory, the GS's readback: here)
                     else run(ch);
                 }
@@ -537,8 +542,11 @@ void path3_unmasked() {
     const std::lock_guard lk(g_mutex);
     if (path3_masked()) return;
     if (!g_gif_masked.empty()) {
+        // What the transfer under way gave before the mask came goes first: it is older than the held FIFO data.
         std::vector<U128> buffered;
-        buffered.swap(g_gif_masked);
+        buffered.swap(g_gif);
+        buffered.insert(buffered.end(), g_gif_masked.begin(), g_gif_masked.end());
+        g_gif_masked.clear();
         Ports& p = machine().ports();
         if (!p.gif) qilin::rt::fatal("GIF DMA: the GS (part F) is not linked");
         p.gif(3, buffered);

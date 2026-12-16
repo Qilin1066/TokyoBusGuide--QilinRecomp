@@ -34,7 +34,9 @@ public:
 
     void add(double ms) {
         if (!std::isfinite(ms) || ms <= 0 || ms > std::numeric_limits<float>::max()) return;
-        const auto sample = static_cast<float>(ms);
+        // Already bounded above; the min keeps MSVC from folding a constant
+        // out-of-range conversion on the rejected path (C4756 under /WX).
+        const auto sample = static_cast<float>(std::min(ms, static_cast<double>(std::numeric_limits<float>::max())));
         if (sample == 0) return;  // a positive double can still underflow the stored float
         if (count_ == kWindow) discard_oldest();
         ring_[next_] = sample;

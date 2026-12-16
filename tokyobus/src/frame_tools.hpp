@@ -24,6 +24,9 @@ namespace tokyobus::frame_tools {
 // A whole decimal number, nothing before or after it (a sign only for signed_number).
 bool number(std::string_view text, uint64_t& value);
 bool signed_number(std::string_view text, int64_t& value);
+// A time in seconds as the switches take it (TOKYOBUS_SECONDS, TOKYOBUS_FPS, TOKYOBUS_MENU's times): digits with at most
+// one decimal point ("30", "2.5", ".5"), nothing before or after. False, `value` untouched, for anything else.
+bool seconds(std::string_view text, double& value);
 // Count complete idle ticks without rounding the integer flip count through seconds.
 uint64_t picture_ticks(uint64_t flips, double idle_seconds);
 

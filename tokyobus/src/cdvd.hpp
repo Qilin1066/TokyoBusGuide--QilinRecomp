@@ -43,7 +43,9 @@ public:
     bool try_read(uint32_t lsn, uint32_t count, uint8_t* out);
     // "\SOUND\BGM\A.INF;1", "cdrom0:\MODULES\X.IRX", "/a/b": case-insensitive, ";1" optional.
     std::optional<DiscFile> find(std::string_view path);
-    std::vector<DiscFile> list(const DiscFile& directory);
+    // A directory's entries (without "." and ".."), read once and kept: the reference stays valid until open(). Empty
+    // for a file or a directory record that doesn't read (not kept: such a record is the caller's mistake).
+    const std::vector<DiscFile>& list(const DiscFile& directory);
 
 private:
     std::ifstream file_;
@@ -56,7 +58,9 @@ class Cdvd {
 public:
     explicit Cdvd(Iop& iop);
     void install();  // cdvdfsv's servers (they are in the IOP's ROM: at boot and after every reboot)
-    Disc* media();   // opens on demand and retries if the image is unavailable
+    Disc& disc();    // opened on first use (fatal without a disc image, or with one that isn't ISO 9660)
+    // `count` sectors from `lsn` of the game's disc: fatal past the image's end or if the image can't be read.
+    void read_sectors(uint32_t lsn, uint32_t count, uint8_t* out);
     // EE cycles a read of `bytes` takes at the drive's speed (0 with instant_cd).
     uint64_t read_cycles(uint64_t bytes);
 

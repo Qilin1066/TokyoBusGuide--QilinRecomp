@@ -133,6 +133,28 @@ int main() {
     check(io::atomic_write(card, "short") && !io::write_range(card, image.data(), image.size(), 0, 128) &&
           io::read_file(card, bytes) && bytes == "short", "a malformed existing card is not overwritten");
     check(!io::write_range(blocked, image.data(), image.size(), 0, 128) && fs::is_directory(blocked), "an unopenable existing card is not truncated");
+#ifdef _WIN32
+    {
+        // A card deleted while something still holds it open (delete pending)
+        // can't be opened or even queried until that handle closes: waited out.
+        const auto pending = dir / "pending-card.bin";
+        check(io::atomic_write(pending, "old"), "delete-pending fixture contents");
+        const HANDLE holder = CreateFileW(pending.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                          nullptr, OPEN_EXISTING, 0, nullptr);
+        FILE_DISPOSITION_INFO dispose{TRUE};
+        check(holder != INVALID_HANDLE_VALUE && SetFileInformationByHandle(holder, FileDispositionInfo, &dispose, sizeof dispose),
+              "delete-pending fixture");
+        if (holder != INVALID_HANDLE_VALUE) {
+            std::thread release([&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                CloseHandle(holder);
+            });
+            const bool written = io::write_range(pending, image.data(), image.size(), 0, 128);
+            release.join();
+            check(written && io::read_file(pending, bytes) && bytes.size() == image.size(), "a card being deleted is waited out and made anew");
+        }
+    }
+#endif
     {
         auto first = image;
         auto second = image;

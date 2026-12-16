@@ -27,6 +27,7 @@ running with this data folder" on stderr and in a message box (none with `TOKYOB
 | `[controls]` | `rumble` (true), `rumble_strength` (100), `stick_deadzone` (15), and one line per DualShock 2 control: a list of `pad:<button>`, `key:<name>`, `mouse` |
 | `[sound]` | `volume` (100), `stereo` (true), `mute_unfocused`, `device` |
 | `[console]` | `time_zone` (540 minutes: Japan, the console's) |
+| `[wheel]` | the steering wheel (its axes and buttons, pedals, force feedback, `tbg2_mode` lgdev or pad): every key in `docs/wheels.md`, "Settings" |
 
 Reserved keys (not bindable): Escape, F1 (menu), F3 (frame times), F9, F11 (full screen).
 

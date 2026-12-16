@@ -18,6 +18,8 @@ add_library(tokyobus_main STATIC ${CMAKE_SOURCE_DIR}/tokyobus/src/main.cpp ${CMA
                                   ${CMAKE_SOURCE_DIR}/recomp/src/iso.cpp)
 target_include_directories(tokyobus_main PRIVATE ${CMAKE_SOURCE_DIR}/recomp/src)
 target_link_libraries(tokyobus_main PUBLIC tokyobus_machine tokyobus_gs tokyobus_iop tokyobus_settings PRIVATE qilin_file_store qilin_warnings)
+# (The version for the log's first line, main.cpp's set_build: in the kit's library too, built with the release.)
+target_compile_definitions(tokyobus_main PRIVATE TOKYOBUS_VERSION="${PROJECT_VERSION}")
 if(TARGET tokyobus_sound_iop)
     target_link_libraries(tokyobus_main PUBLIC tokyobus_sound_iop)
 endif()

@@ -56,6 +56,18 @@ void RpcCall::ee_write32(uint32_t ee_address, uint32_t value) {
     ee_write(ee_address, b);
 }
 
+// ---- The console's clock ----
+
+bool console_time(std::time_t t, int zone_minutes, std::tm& out) {
+    const std::time_t local = t + static_cast<std::time_t>(zone_minutes) * 60;
+    out = {};
+#if defined(_WIN32)
+    return gmtime_s(&out, &local) == 0;
+#else
+    return gmtime_r(&local, &out) != nullptr;
+#endif
+}
+
 // ---- Names ----
 
 std::string module_name_of(std::string_view path) {

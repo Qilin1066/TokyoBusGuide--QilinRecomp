@@ -27,7 +27,7 @@ stays 4:3 for it, and its memory card saves and wheels are not checked yet. What
 - the runtime's parts being written: the EE's semantics, the machine (kernel, DMA, VIF, timers), the GS renderer, the
   IOP services (disc, pad, memory card) and the SPU2.
 
-In F1, tick **Original** in Picture to preview the console?s picture. Untick it to restore your display settings.
+In F1, tick **Original** in Picture to preview the console's picture. Untick it to restore your display settings.
 
 `docs/architecture.md` is the design and the work split; `docs/roadmap-and-design-targets.md` the roadmap;
 `CHANGELOG.md` what has changed.
@@ -70,6 +70,14 @@ ratio including widescreen, HUD placement, anti-aliasing, FSR), frame rate, cont
 rumble, dead zone), sound and the console's time zone. Settings are kept in `tokyobus.ini` in the per-user folder
 `qilin/tokyobus1` or `qilin/tokyobus2` (`%LOCALAPPDATA%` on Windows, `~/.local/share` on Linux,
 `~/Library/Application Support` on macOS). `docs/settings.md` lists every key.
+
+The same folder holds the rest of what the game keeps:
+
+- `tokyobus.log`: the last run's messages, written from the start. When something goes wrong, it says what; attach it
+  to a problem report.
+- `memcards/card0`: the memory card, as a folder of the card's own files (back it up by copying the folder).
+- `save-backups/card0`: the card as it was before each of the last five runs changed it. F1's Play page, "Save
+  recovery", restores one ("Restore and restart").
 
 ## Licence
 

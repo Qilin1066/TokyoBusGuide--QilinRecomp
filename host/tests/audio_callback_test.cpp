@@ -8,6 +8,27 @@
 #include <vector>
 int main() {
     using qilin::host::AudioOut;
+    // The stats from now on, added up: over at least `least_ms`, then until the device has called back,
+    // at most 5 s more. (A fixed wait failed under load: the device's thread can get no time for 100 ms
+    // and more, so the callbacks read 0. Nothing is pushed here: the pushes are counted, and pushing
+    // with no callback for a second would take the device for lost.)
+    const auto stats_after = [](AudioOut& out, unsigned least_ms) {
+        AudioOut::Stats total{};
+        double queued_ms = 0;
+        const uint64_t start = SDL_GetTicksNS(), least = uint64_t(least_ms) * 1'000'000, most = least + 5'000'000'000;
+        for (uint64_t waited = 0; waited < least || (total.callbacks == 0 && waited < most); waited = SDL_GetTicksNS() - start) {
+            SDL_Delay(10);
+            const auto s = out.take_stats();
+            queued_ms += s.average_ms * s.pushes;
+            total.max_ms = s.max_ms > total.max_ms ? s.max_ms : total.max_ms;
+            total.ratio = s.ratio;
+            total.dropped_ms += s.dropped_ms;
+            total.pushes += s.pushes, total.empty += s.empty, total.dropped += s.dropped, total.callbacks += s.callbacks;
+            total.open_failures += s.open_failures, total.recoveries += s.recoveries, total.outage_ms += s.outage_ms;
+        }
+        total.average_ms = total.pushes ? queued_ms / total.pushes : 0;
+        return total;
+    };
     // A missing backend must not terminate the game. Real SDL initialisation
     // fails, samples are dropped, then the same object recovers on a retry.
     SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "qilin-invalid-audio-driver", SDL_HINT_OVERRIDE);
@@ -19,8 +40,7 @@ int main() {
         SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
         SDL_Delay(1100);
         out.push(silence.data(), 4096, 32000);
-        SDL_Delay(100);
-        const auto stats = out.take_stats();
+        const auto stats = stats_after(out, 100);
         if (stats.open_failures == 0 || stats.recoveries != 1 || stats.outage_ms < 49 || stats.callbacks == 0) {
             std::printf("FAIL outage failures=%u recoveries=%u lost_ms=%.1f callbacks=%u\n",
                         stats.open_failures, stats.recoveries, stats.outage_ms, stats.callbacks);
@@ -47,8 +67,7 @@ int main() {
         for (unsigned i = 0; i < 200; ++i) { out.set_volume(i % 101, i % 3 == 0); SDL_Delay(1); }
         producer.join(); second.join();
         out.push(samples.data(), 8192, 32000);
-        SDL_Delay(60);
-        const auto stats = out.take_stats();
+        const auto stats = stats_after(out, 60);
         if (stats.callbacks == 0 || stats.dropped == 0 || stats.pushes != 401 || stats.ratio < .995 || stats.ratio > 1.005) {
             std::printf("FAIL callbacks=%u drops=%u pushes=%u ratio=%f\n", stats.callbacks, stats.dropped, stats.pushes, stats.ratio);
             return 1;
@@ -77,8 +96,9 @@ int main() {
                 note = out.keep_playing();
                 SDL_Delay(5);
             }
-            replaced.store(note.find("playing again") != std::string::npos);
-            out.take_stats();
+            const bool playing_again = note.find("playing again") != std::string::npos;
+            out.take_stats();  // (before it is said: the replacement's stats from here)
+            replaced.store(playing_again);
             while (!stop.load()) {
                 out.push(samples.data(), 160, 32000);
                 SDL_Delay(5);
@@ -86,7 +106,7 @@ int main() {
         });
         SDL_Delay(100);
         for (int i = 0; i < 700 && !early.load() && !replaced.load(); ++i) SDL_Delay(10);
-        SDL_Delay(300);
+        const auto stats = replaced.load() ? stats_after(out, 300) : AudioOut::Stats{};
         stop.store(true);
         producer.join();
         if (early.load()) {
@@ -97,7 +117,6 @@ int main() {
             std::printf("FAIL a silent device wasn't replaced (%s)%c", note.c_str(), 10);
             return 1;
         }
-        const auto stats = out.take_stats();
         if (stats.callbacks == 0 || stats.pushes == 0) {
             std::printf("FAIL the new device doesn't play: callbacks=%u pushes=%u%c", stats.callbacks, stats.pushes, 10);
             return 1;

@@ -2,12 +2,15 @@
 // (packets through sceSifSetDma to the IOP's command buffer, answers into its receive buffer one per channel 5
 // interrupt), a synthetic ISO 9660 image for cdvd and fileio, and a memory card folder.
 // Usage: iop_test <work folder> (made and emptied by the test).
+#include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <cmath>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -349,14 +352,7 @@ void test_protocol(const fs::path& iso, const fs::path& work) {
     CHECK(!ee.pump() && ee.r32(progress) == 0xAAAAAAAA);
     CHECK(!ee.wait(kCmdRpcEnd, kCmdRpcCall).empty());
     CHECK(ee.r32(progress) == 3 * kSectorSize);
-    ee.w32(progress, 0xBBBBBBBB);
-    rd[0xE] = 1;  // the mounted ISO has no raw-sector payload
-    ee.call(ncmd, 1, rd, 0);
-    CHECK(rd32(ee.call(scmd, 4, {}, 4).data()) == 0x14 && ee.r32(progress) == 0xBBBBBBBB);
-    rd[0xE] = 0;
-    wr32(rd.data(), 29);  // one sector remains in this fixture, but three were requested
-    ee.call(ncmd, 1, rd, 0);
-    CHECK(rd32(ee.call(scmd, 4, {}, 4).data()) == 0x32 && ee.r32(progress) == 0xBBBBBBBB);
+    // (Raw-sector reads and reads past the image's end stop the game: the fatal cases below.)
     ee.call(ncmd, 5, words({30}, 4), 0);
     CHECK(rd32(ee.call(scmd, 4, {}, 4).data()) == 0x20);
     ee.call(ncmd, 5, words({29}, 4), 0);
@@ -995,16 +991,6 @@ void test_cdvd_extras(const fs::path& iso) {
     CHECK(ee.pump() && iop_destination[4] == static_cast<uint8_t>((kSectorSize + 4) * 7));
     ee.iop->rpc_call(0x80000595, 0xF, words({22, 1, 0x00030001, UINT32_MAX}, 16), {});
     CHECK(iop_destination[4] == static_cast<uint8_t>(4 * 7));
-
-    FakeEe empty(Config{});
-    empty.boot();
-    const auto read = [&](uint32_t server, uint32_t fn, const std::vector<uint8_t>& send = {}) {
-        return rd32(empty.call(empty.bind(server), fn, send, 4).data());
-    };
-    CHECK(read(0x80000593, 3) == 0 && read(0x80000593, 0xC) == 0);
-    CHECK(read(0x8000059A, 0) == 6 && read(0x8000059C, 0) == 6 && read(0x80000595, 0xE) == 6);
-    empty.call(empty.bind(0x80000595), 1, words({0, 1, 0x001A0000, 0, 0, 0}, 0x18), 0);
-    CHECK(read(0x80000593, 4) == 0x12 && empty.ram[0x001A0000] == 0);
 }
 
 void test_loadfile_arguments() {
@@ -1059,11 +1045,13 @@ void test_loadfile_arguments() {
     CHECK(received == std::string_view("new", 4));
 }
 
-void test_unavailable_media(const fs::path& iso) {
+// The image is opened at the first disc access, not at boot.
+void test_late_media(const fs::path& iso) {
     Config cfg;
     cfg.disc = iso.parent_path() / "late-disc.iso";
     FakeEe ee(cfg);
     ee.boot();
+    fs::copy_file(iso, cfg.disc, fs::copy_options::overwrite_existing);
     const auto fio = ee.bind(0x80000001);
     const auto ncmd = ee.bind(0x80000595);
     const auto scmd = ee.bind(0x80000593);
@@ -1079,49 +1067,118 @@ void test_unavailable_media(const fs::path& iso) {
     const auto word = [&](const auto& client, uint32_t fn, const std::vector<uint8_t>& send = {}) {
         return rd32(ee.call(client, fn, send, 4).data());
     };
-    CHECK(word(ready, 0) == 6 && word(ready2, 0) == 6 && word(ncmd, 0xE) == 6);
-
-    fs::copy_file(iso.parent_path() / "invalid-disc.iso", cfg.disc);
-    CHECK(word(ready, 0) == 6 && word(scmd, 3) == 0 && word(scmd, 0xC) == 0);
-    CHECK(word(fio, 0, open) == static_cast<uint32_t>(-5));
-    CHECK(word(search, 0, query) == 0 && ee.r32(target) == 0);
-    ee.call(ncmd, 1, words({22, 1, target, 0, 0, 0}, 0x18), 0);
-    CHECK(word(scmd, 4) == 0x12 && ee.r32(target) == 0);
-    ee.call(ncmd, 5, words({22}, 4), 0);
-    CHECK(word(scmd, 4) == 0x12);
-    ee.call(ncmd, 0xF, words({22, 1, target, UINT32_MAX}, 16), 0);
-    CHECK(word(scmd, 4) == 0x12 && ee.r32(target) == 0);
-
-    fs::copy_file(iso, cfg.disc, fs::copy_options::overwrite_existing);
+    CHECK(word(ready, 0) == 2 && word(ready2, 0) == 2 && word(ncmd, 0xE) == 2 && word(scmd, 0xC) == 0x0A);
     ee.call(ncmd, 7, {}, 0);
-    CHECK(word(scmd, 0xC) == 0 && word(ready, 0) == 2 && word(ready2, 0) == 2);
-    CHECK(word(scmd, 3) == 0x12 && word(ncmd, 0xE) == 2 && word(fio, 0, open) == 3);
+    CHECK(word(scmd, 0xC) == 0 && word(scmd, 3) == 0x12 && word(fio, 0, open) == 3);
     CHECK(word(search, 0, query) == 1 && ee.r32(target) == 22);
 }
 
-void test_media_failure(const fs::path& iso) {
-    const auto damaged = iso.parent_path() / "read-error.iso";
-    fs::copy_file(iso, damaged, fs::copy_options::overwrite_existing);
+// The console's clock is the settings' time zone (Config::time_zone), not the host's: sceCdReadClock and the memory
+// card's dates.
+void test_console_clock(const fs::path& iso, const fs::path& work) {
+    std::tm tm{};
+    constexpr std::time_t kYear1971 = 365 * 86400;  // 1971-01-01 00:00:00 UTC
+    CHECK(console_time(kYear1971, 540, tm) && tm.tm_year == 71 && tm.tm_mon == 0 && tm.tm_mday == 1 && tm.tm_hour == 9);
+    CHECK(console_time(kYear1971, -300, tm) && tm.tm_year == 70 && tm.tm_mon == 11 && tm.tm_mday == 31 && tm.tm_hour == 19);
+    CHECK(console_time(kYear1971 + 59, 330, tm) && tm.tm_hour == 5 && tm.tm_min == 30 && tm.tm_sec == 59);
+
+    const auto bcd = [](uint8_t b) { return (b >> 4) * 10 + (b & 15); };
+    const auto clock_hour = [&](int zone) {
+        Config cfg;
+        cfg.disc = iso;
+        cfg.time_zone = zone;
+        FakeEe ee(cfg);
+        ee.boot();
+        const auto clock = ee.call(ee.bind(0x80000593), 1, {}, 12);
+        return clock.size() >= 12 && rd32(clock.data()) == 1 ? bcd(clock[7]) : -1;
+    };
+    bool fourteen_apart = false;
+    for (int attempt = 0; attempt < 3 && !fourteen_apart; ++attempt) {  // (an hour may turn between the two reads)
+        const int japan = clock_hour(540), new_york = clock_hour(-300);
+        fourteen_apart = japan >= 0 && new_york >= 0 && (japan - new_york + 24) % 24 == 14;
+    }
+    CHECK(fourteen_apart);
+
+    // A save's date as the console's clock shows it: 1971-01-01 00:00:30 UTC is 09:00:30 in Japan.
     Config cfg;
-    cfg.disc = damaged;
+    cfg.memory_cards = work / "clock-card";
+    cfg.time_zone = 540;
+    fs::create_directories(cfg.memory_cards / "card0");
+    const fs::path save = cfg.memory_cards / "card0" / "SAVE";
+    std::ofstream(save, std::ios::binary) << "x";
+    const auto when = std::chrono::system_clock::from_time_t(kYear1971 + 30) + std::chrono::milliseconds(500);
+    std::error_code ec;
+    fs::last_write_time(save, fs::file_time_type::clock::now() +
+                                  std::chrono::duration_cast<fs::file_time_type::duration>(when - std::chrono::system_clock::now()),
+                        ec);
+    CHECK(!ec);
+    FakeEe ee(cfg);
+    ee.iop->load_module("cdrom0:\\MODULES\\MCSERV.IRX", "");
+    std::vector<uint8_t> recv(0xC);
+    auto dir = words({0, 0, 0, 1, 0x00240000}, 0x414);
+    put_str(dir, 0x14, "/SAVE");
+    ee.iop->rpc_call(0x80000400, 0xD, dir, recv);
+    const uint8_t* t = ee.ram.data() + 0x00240000;
+    CHECK(rd32(recv.data()) == 1 && t[3] == 9 && t[2] == 0 && t[1] == 30 && t[4] == 1 && t[5] == 1 &&
+          rd16(t + 6) == 1971);
+}
+
+// A disc the game can't read stops it, with a message (run as `iop_test <work> --fatal <case>`; ctest matches the
+// message). Returns only if the case didn't stop.
+int fatal_case(const fs::path& work, std::string_view name) {
+    const fs::path iso = make_iso(work);
+    Config cfg;
+    cfg.disc = iso;
     cfg.instant_cd = true;
+    if (name == "no-image") cfg.disc.clear();
+    else if (name == "missing-image") cfg.disc = work / "missing.iso";
+    else if (name == "invalid-image") {
+        cfg.disc = work / "invalid.iso";
+        std::ofstream(cfg.disc, std::ios::binary) << std::string(20 * kSectorSize, '\0');
+    }
     FakeEe ee(cfg);
     ee.boot();
-    const auto fio = ee.bind(0x80000001);
     const auto ncmd = ee.bind(0x80000595);
-    const auto scmd = ee.bind(0x80000593);
-    auto open = words({1, 0}, 0x408);
-    put_str(open, 8, "cdrom0:DATA.BIN;1");
-    const auto fd = rd32(ee.call(fio, 0, open, 4).data());
-    CHECK(fd == 3);
-    fs::resize_file(damaged, 22 * kSectorSize);
-    constexpr uint32_t target = 0x00160000;
-    ee.w32(target, 0xBBBBBBBB);
-    const auto read = words({fd, target, 16, 0}, 16);
-    CHECK(static_cast<int32_t>(rd32(ee.call(fio, 2, read, 4).data())) == -5 && ee.r32(target) == 0xBBBBBBBB);
-    CHECK(rd32(ee.call(fio, 4, words({fd, 0, 1}, 12), 4).data()) == 0);
-    ee.call(ncmd, 1, words({22, 1, target, 0, 0, 0}, 0x18), 0);
-    CHECK(rd32(ee.call(scmd, 4, {}, 4).data()) == 0x30 && ee.r32(target) == 0xBBBBBBBB);
+    if (name == "no-image" || name == "missing-image" || name == "invalid-image") {
+        ee.call(ee.bind(0x8000059A), 0, {}, 4);
+    } else if (name == "raw-read") {
+        auto rd = words({22, 1, 0x00140000, 0, 0, 0}, 0x18);
+        rd[0xE] = 1;
+        ee.call(ncmd, 1, rd, 0);
+    } else if (name == "raw-chain") {
+        auto chain = words({22, 1, 0x00140000, UINT32_MAX}, 0x314);
+        chain[0x30E] = 1;
+        ee.call(ncmd, 0xF, chain, 0);
+    } else if (name == "read-past-end") {
+        ee.call(ncmd, 1, words({29, 3, 0x00140000, 0, 0, 0}, 0x18), 0);  // one sector remains, three asked for
+    } else if (name == "chain-past-end") {
+        ee.call(ncmd, 0xF, words({30, 1, 0x00140000, UINT32_MAX}, 0x314), 0);
+    } else if (name == "lgdev-short-receive") {
+        // lgDevRead's position goes at +0x70 of the receive buffer: one shorter than that stops the game.
+        ee.iop->load_module("cdrom0:\\MODULES\\LGDEV.IRX;1", "");
+        std::vector<uint8_t> recv(0x20);
+        ee.iop->rpc_call(LgDev::kServer, 6, words({0, 0, LgDev::kHandle}, 0x240), recv);
+    } else if (name == "lgdev-short-effect") {
+        ee.iop->load_module("cdrom0:\\MODULES\\LGDEV.IRX;1", "");
+        std::vector<uint8_t> recv(0x240);
+        tokyobus::WheelState w;
+        w.connected = true;
+        ee.iop->lgdev().set_input(w);
+        ee.iop->rpc_call(LgDev::kServer, 2, words({0, 0}, 0x240), recv);  // open
+        ee.iop->rpc_call(LgDev::kServer, 7, words({0, 0, LgDev::kHandle}, 0x74), recv);  // the effect cut short
+    } else if (name == "fileio-cut-short") {
+        const auto fio = ee.bind(0x80000001);
+        auto open = words({1, 0}, 0x408);
+        put_str(open, 8, "cdrom0:DATA.BIN;1");
+        const uint32_t fd = rd32(ee.call(fio, 0, open, 4).data());
+        fs::resize_file(iso, 22 * kSectorSize);  // DATA.BIN starts at sector 22: the image now ends before it
+        ee.call(fio, 2, words({fd, 0x00140000, 16, 0}, 16), 4);
+    } else {
+        std::fprintf(stderr, "iop_test: no fatal case \"%.*s\"\n", static_cast<int>(name.size()), name.data());
+        return 2;
+    }
+    std::fprintf(stderr, "iop_test: fatal case \"%.*s\" did not stop\n", static_cast<int>(name.size()), name.data());
+    return 1;
 }
 
 // For the sound modules: SIF DMA watches, EE writes from another thread, later and with a command.
@@ -1209,6 +1266,7 @@ int main(int argc, char** argv) {
     std::error_code ec;
     fs::remove_all(work, ec);
     fs::create_directories(work);
+    if (argc > 3 && std::string_view(argv[2]) == "--fatal") return fatal_case(work, argv[3]);
     const fs::path iso = make_iso(work);
     CHECK(module_name_of("cdrom0:\\MODULES\\PADMAN.IRX;1") == "PADMAN");
     CHECK(module_name_of("rom0:SIO2MAN") == "SIO2MAN");
@@ -1218,9 +1276,9 @@ int main(int argc, char** argv) {
     test_lgdev();
     test_fileio_3000(iso);
     test_cdvd_extras(iso);
-    test_unavailable_media(iso);
+    test_console_clock(iso, work);
+    test_late_media(iso);
     test_loadfile_arguments();
-    test_media_failure(iso);
     test_sound_hooks();
     test_wheel_pad();
     if (failures) {

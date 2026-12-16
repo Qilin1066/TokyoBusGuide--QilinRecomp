@@ -3,8 +3,9 @@
 
 @FULL_TITLE@ (@STUDIO@), recompiled to run natively: the game's own
 program translated into C++ and compiled for your PC, drawn with Vulkan.
-One download plays both games. The project is being brought up: the games
-don't run yet (the project's README on GitHub has how far it is).
+One download plays both games. The project is being brought up: Tokyo Bus
+Guide plays; Tokyo Bus Guide 2 reaches its courses but runs slowly (the
+project's README on GitHub has how far each is).
 
 No game data is included, and no PS2 BIOS. You need your own disc of
 either game: @RELEASE@. Another version of a disc is taken unchecked: if one

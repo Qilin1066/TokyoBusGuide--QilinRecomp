@@ -72,14 +72,19 @@ cnt, next, ref, refs, call, ret, end; ASR0/1; TTE sending the tag's upper 64 bit
 transfer), interleave for the scratchpad channels (D_SQWC), SPR_TO chain. GIF transfers are gathered and handed to the
 GS as one PATH3 transfer; a GIF transfer started while VIF1 MSKPATH3 masks PATH3 waits for the unmask. VIF1 to memory
 (DIR 0) reads the GS's host-local transfer. SIF channels go to part G. Not implemented (stop the game): MFIFO, the IPU
-channels, SPR_FROM destination chain, VIF1-to-memory in chain mode.
+channels, VIF1-to-memory in chain mode. Not documented (stop the game rather than guess): a normal or interleave
+transfer started with QWC 0 (nothing moved, or 0x10000 quadwords if the 16-bit count wraps: no public description
+says which), interleave with D_SQWC.TQWC 0.
 
 **VIF** (`vif.cpp`): commands buffered with their data (any split across DMA tags), then executed: NOP, STCYCL, OFFSET,
 BASE, ITOP, STMOD, MSKPATH3, MARK, FLUSHE/FLUSH/FLUSHA (nothing is ever in flight), MSCAL/MSCALF/MSCNT (TOP/ITOP and
 VIF1's double buffer, then part E runs the program to its end), STMASK, STROW, STCOL, MPG (micro memory written, part E
 told), DIRECT/DIRECTHL (PATH2), UNPACK in every format (S/V2/V3/V4 of 32/16/8 bits, V4-5) with sign/zero extension,
 masking, the offset and difference modes, skip and fill writing, FLG (+TOPS), addresses wrapping in VU memory. The
-interrupt bit raises the VIF's INTC cause and stalls the VIF (and its DMA channel) until FBRST.STC. Stated readings
+interrupt bit raises the VIF's INTC cause and stalls the VIF (and its DMA channel) until FBRST.STC, except after MARK
+(ps2tek: "the VIF stalls on the following command except for the MARK command"); STC clears VSS, VFS, VIS, INT, ER0
+and ER1, not MRK (a write of VIFn_MARK does). FBRST.RST resets the VIF and its FIFO, MSKPATH3 included (the mask is
+the VIF's: PATH3 data held for it then goes on to the GS); ROW and COL are kept. Stated readings
 (undefined on the console): V2's z,w are x,y; V3's w is 0; a filled vector's fields with no data get the row register.
 
 **IPU**: not used by either game (no IPU register or IPU DMA channel reference in either ELF, no MPEG/PSS file on
@@ -206,7 +211,9 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
 - `TOKYOBUS_CLOCK=frames`: TOKYOBUS_PRESS, TOKYOBUS_MENU and the shots timed by the game's flips (DISPFB changes, 60 to
   a second; host time added while no flip comes for over a second) instead of the host's clock, so a slow software run
   and a fast GPU run reach the same screens at the same "times".
-- `TOKYOBUS_SECONDS=<n>`: the run ends after n seconds of host time (either clock).
+- `TOKYOBUS_SECONDS=<n>`: the run ends after n seconds of host time (either clock). It, `TOKYOBUS_FPS` and
+  `TOKYOBUS_MENU`'s times are seconds as digits with at most one decimal point (`frame_tools::seconds`): anything else
+  (`10s`, `-1`, `1e3`) stops the run saying so, rather than reading as 0 (no end, no reports).
 - `TOKYOBUS_MENU=<t>:<action>[,...]` (window): the F1 menu driven by script (`Menu::script`): `open`, `close`,
   `capture` (F9), `page=Picture|Performance|Play|Wheel`, `set=<section>.<key>=<value>` (a settings line changed and
   applied as the menu's own controls do), `window_shot` (the window as shown, menu included, at the next present, to
