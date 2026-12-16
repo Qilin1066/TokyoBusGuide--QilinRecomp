@@ -610,6 +610,17 @@ static void test_stm() {
 }
 
 // ---- The mixer thread on a null device ----
+// Waits up to two seconds for the mixer thread to show a change (a busy CI machine can take far longer than a
+// block or two); true once it does.
+template <class Done>
+static bool settles(Done done) {
+    for (int i = 0; i < 400; ++i) {
+        if (done()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return done();
+}
+
 static void test_output() {
     using namespace std::chrono_literals;
     auto state = std::make_shared<NullSinkState>();
@@ -627,19 +638,18 @@ static void test_output() {
     CHECK(state->last_left == 1000 && state->last_right == 0 && made >= b * 256);
     out.set_settings({50, false, true});
     out.set_focused(false);
-    std::this_thread::sleep_for(50ms);
-    CHECK(state->last_left == 500 && state->last_right == 500 && state->volume == 50 && state->muted);
+    CHECK(settles([&] {
+        return state->last_left == 500 && state->last_right == 500 && state->volume == 50 && state->muted;
+    }));
     out.set_focused(true);
-    std::this_thread::sleep_for(30ms);
-    CHECK(!state->muted);
+    CHECK(settles([&] { return !state->muted; }));
     tokyobus::request_pause(true);
-    std::this_thread::sleep_for(50ms);
+    CHECK(settles([] { return tokyobus::held_at(tokyobus::HoldPoint::sound); }));
     const uint64_t held = out.blocks();
     std::this_thread::sleep_for(50ms);
     CHECK(out.blocks() == held && tokyobus::held_at(tokyobus::HoldPoint::sound) && state->fades > 0);
     tokyobus::request_pause(false);
-    std::this_thread::sleep_for(50ms);
-    CHECK(out.blocks() > held);
+    CHECK(settles([&] { return out.blocks() > held; }));
 }
 
 int main() {
