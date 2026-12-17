@@ -80,6 +80,19 @@ All notable changes to this project are recorded here. The format follows [Keep 
   (NTSC or PAL) and the kind of file chosen (".iso image" or a folder) beside its disc number and version.
 - The Windows download's README gives each game's settings folder whole on one line (`%LOCALAPPDATA%\qilin\tokyobus1`
   or `tokyobus2`), instead of a path broken across two.
+- Android: every release now has two APKs, `-tokyobus1-android.apk` and `-tokyobus2-android.apk`, each building its
+  game on the phone or tablet from your own disc's `.iso`, with no PC needed. They're signed with the same key every
+  release, so updates install over them; an earlier preview APK must be uninstalled first. CI builds the APKs and runs
+  the on-device toolchain in an Android emulator before each release.
+
+### Fixed
+
+- Android: the game is linked without OpenGL ES (it draws with Vulkan), which the phone's build was missing, and the
+  picture is no longer shown sideways and stretched in landscape (Android's compositor now turns it). The app's
+  instructions ask for the Japanese disc's `.iso`, not a European CHD, and a garbled character in its status text is
+  fixed.
+- Android: the on-device build now also translates the VU microprograms (`qilin vu`, as the desktop launcher does) and
+  says which game the translation is of, both of which the phone's link of the game lacked.
 
 ## [0.1.7] - 2026-12-16
 

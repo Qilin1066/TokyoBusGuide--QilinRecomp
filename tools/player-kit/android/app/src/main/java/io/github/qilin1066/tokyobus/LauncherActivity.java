@@ -49,8 +49,9 @@ public final class LauncherActivity extends Activity {
         status = new TextView(this); status.setTextSize(18);
         status.setTypeface(null, android.graphics.Typeface.BOLD); view.addView(status);
         TextView instruction = new TextView(this);
-        instruction.setText("Choose your own Japanese disc image (.iso) and build the game on this device: "
-            + "Tokyo Bus Guide SLPM-65032 version 1.04, or Tokyo Bus Guide 2 SLPM-65982 version 1.02. "
+        instruction.setText("Choose your own Japanese disc of " + getString(R.string.app_name)
+            + ", copied to an ISO file, and build the game on this device: Tokyo Bus Guide SLPM-65032 "
+            + "version 1.04, or Tokyo Bus Guide 2 SLPM-65982 version 1.02. "
             + "Connect a game controller to play.");
         instruction.setPadding(0, 8, 0, 12); view.addView(instruction);
         choose = new Button(this); choose.setAllCaps(false); view.addView(choose);
@@ -72,6 +73,27 @@ public final class LauncherActivity extends Activity {
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.addView(view); setContentView(scroll);
         update();
+        // CI's check of the toolchain in an emulator (a debug APK only): see DeviceBuild.selfTest.
+        // Once per launch: not again when the activity is recreated (a rotation, say).
+        if (BuildConfig.DEBUG && state == null && getIntent().getBooleanExtra("qilin.selftest", false)) selfTest();
+    }
+    private void selfTest() {
+        copying = true; update();
+        new Thread(() -> {
+            String result;
+            try {
+                DeviceBuild.selfTest(this, value -> runOnUiThread(() -> status.setText(value)));
+                result = "SELFTEST OK\n";
+            } catch (Exception e) {
+                result = "SELFTEST FAILED: " + e + "\n";
+            }
+            try {
+                java.nio.file.Files.write(DeviceBuild.log(this).toPath(), result.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            } catch (java.io.IOException ignored) {}
+            String shown = result.trim();
+            runOnUiThread(() -> { copying = false; update(); status.setText(shown); });
+        }, "self-test").start();
     }
     private File logFile() {
         File game = new File(getFilesDir(), "qilin/" + getString(R.string.qilin_game)
@@ -116,7 +138,7 @@ public final class LauncherActivity extends Activity {
         if (copying) return;
         Uri uri = data.getData();
         copying = true; update();
-        status.setText(request == IMPORT ? "Copying disc imageâ€¦" : "Exporting logâ€¦");
+        status.setText(request == IMPORT ? "Copying disc image…" : "Exporting log…");
         new Thread(() -> {
             try {
                 if (request == IMPORT) {
