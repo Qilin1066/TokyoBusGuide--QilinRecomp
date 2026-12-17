@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage an Android APK that builds the player’s Tokyo Bus Guide disc on-device."""
+"""Stage the Android APK that builds the player’s Tokyo Bus Guide or Tokyo Bus Guide 2 disc on-device."""
 import argparse
 import hashlib
 from pathlib import Path

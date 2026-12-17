@@ -6,10 +6,11 @@
 #
 #   build-android-apk.sh <version> <output folder>
 #
-# Writes <PACKAGE>-<version>-<game>-android.apk for each game, tokyobus1 and
-# tokyobus2 (ARM64, release, signed when QILIN_KEYSTORE is set: each its own
-# app, as each disc keeps its own build), and
-# <PACKAGE>-<version>-android-selftest.apk (tokyobus1's, x86_64, debug: CI's
+# Writes <PACKAGE>-<version>-android.apk, one app for both games, tokyobus1 and
+# tokyobus2, as the desktop download is (ARM64, release, signed when
+# QILIN_KEYSTORE is set; the disc the player chooses tells which game it is,
+# and each game keeps its own build and saves), and
+# <PACKAGE>-<version>-android-selftest.apk (the same app, x86_64, debug: CI's
 # emulator check, LauncherActivity's qilin.selftest extra, which runs without
 # ARM translation; under it zig's static compiler doesn't start) to the output
 # folder.
@@ -56,11 +57,11 @@ build_kit() {
     project_licenses "$stage/licences-$abi"
 }
 
-# One game's Android project for one ABI, built with gradle's tasks: build_apk <abi> <zig> <game> <title> <tasks...>
+# The Android project for one ABI, built with gradle's tasks: build_apk <abi> <zig> <tasks...>
 build_apk() {
-    abi=$1; zig=$2; name=$3; title=$4; shift 4
+    abi=$1; zig=$2; shift 2
     build=$builds/$abi
-    project=$stage/project-$abi-$name
+    project=$stage/project-$abi
     python3 "$here/package-android.py" "$build" --sdl "$build/_deps/sdl3-src" --licenses "$stage/licences-$abi" \
         --ndk "$ANDROID_NDK" --device-zig "$zig" --abi "$abi" --output "$project"
     if [ "$abi" = x86_64 ]; then  # the self-test APK: its tracer, for a program the system call filter stops
@@ -70,24 +71,21 @@ build_apk() {
     cp "$build/_deps/sdl3-src/android-project/gradlew" "$project/"
     chmod +x "$project/gradlew"
     (cd "$project" && ./gradlew --no-daemon --max-workers 2 -PqilinVersion="$version" -PqilinVersionCode="$code" \
-        -PqilinNdk="$ANDROID_NDK" -PqilinAbi="$abi" -PqilinGame="$name" -PqilinTitle="$title" "$@")
+        -PqilinNdk="$ANDROID_NDK" -PqilinAbi="$abi" -PqilinTitle="$TITLE" "$@")
 }
 
 build_kit arm64-v8a
-for name in $GAMES; do
-    game_details "$name"
-    build_apk arm64-v8a "$DEVICE_ZIG" "$name" "$G_TITLE" assembleRelease
-    apks=$stage/project-arm64-v8a-$name/app/build/outputs/apk
-    release=$apks/release/app-release.apk
-    [ -f "$release" ] || release=$apks/release/app-release-unsigned.apk
-    apk=$out/$PACKAGE-$version-$name-android.apk
-    cp "$release" "$apk"
-    "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
-    if [ -n "${QILIN_KEYSTORE:-}" ]; then
-        "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk"
-    fi
-done
+build_apk arm64-v8a "$DEVICE_ZIG" assembleRelease
+apks=$stage/project-arm64-v8a/app/build/outputs/apk
+release=$apks/release/app-release.apk
+[ -f "$release" ] || release=$apks/release/app-release-unsigned.apk
+apk=$out/$PACKAGE-$version-android.apk
+cp "$release" "$apk"
+"$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+if [ -n "${QILIN_KEYSTORE:-}" ]; then
+    "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk"
+fi
 build_kit x86_64
-build_apk x86_64 "$DEVICE_ZIG_X86_64" tokyobus1 "Tokyo Bus Guide" assembleDebug
-cp "$stage/project-x86_64-tokyobus1/app/build/outputs/apk/debug/app-debug.apk" "$out/$PACKAGE-$version-android-selftest.apk"
+build_apk x86_64 "$DEVICE_ZIG_X86_64" assembleDebug
+cp "$stage/project-x86_64/app/build/outputs/apk/debug/app-debug.apk" "$out/$PACKAGE-$version-android-selftest.apk"
 ls -l "$out"

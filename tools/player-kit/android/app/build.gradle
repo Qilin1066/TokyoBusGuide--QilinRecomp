@@ -1,6 +1,5 @@
 plugins { id 'com.android.application' }
 def deviceBuilder = providers.gradleProperty('qilinDeviceBuilder').getOrElse('device-builder')
-def game = providers.gradleProperty('qilinGame').getOrElse('tokyobus1')
 def title = providers.gradleProperty('qilinTitle').getOrElse('Tokyo Bus Guide')
 android {
     namespace 'io.github.qilin1066.tokyobus'
@@ -9,9 +8,11 @@ android {
     ndkVersion '29.0.14206865'
     if (providers.gradleProperty('qilinNdk').isPresent()) ndkPath providers.gradleProperty('qilinNdk').get()
     defaultConfig {
-        applicationId 'io.github.qilin1066.' + game + '.device'
+        // One app for both games (DeviceRecipe.GAMES), the disc telling which. It keeps the id of the
+        // Tokyo Bus Guide app from before, so it installs over that one (its saves and disc kept:
+        // DeviceBuild.adoptSingleGameInstall); the old Tokyo Bus Guide 2 app is another app and stays.
+        applicationId 'io.github.qilin1066.tokyobus1.device'
         resValue 'string', 'app_name', title
-        resValue 'string', 'qilin_game', game
         minSdk 33
         targetSdk 35
         // From the release's version, x.y.z as x*1000000 + y*1000 + z: each release
@@ -21,7 +22,7 @@ android {
         // arm64-v8a for phones; x86_64 only for CI's self-test APK, which the emulator runs natively
         ndk { abiFilters providers.gradleProperty('qilinAbi').getOrElse('arm64-v8a') }
     }
-    // The release key, the same for every release (and every game), from the
+    // The release key, the same for every release, from the
     // environment CI sets from its secrets; without it the release APK is unsigned.
     def keystore = System.getenv('QILIN_KEYSTORE')
     if (keystore) {

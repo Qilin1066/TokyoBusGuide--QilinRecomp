@@ -4,6 +4,18 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Changed
+
+- Android: one APK for both games, `TokyoBusGuide--QilinRecomp-X.Y.Z-android.apk`, instead of one per game, as the
+  desktop download is (one build per release instead of two). Choose an `.iso` and the app tells which game it is
+  (`qilin identify`, each game's build in turn, as the desktop launcher does, its message shown for any other disc);
+  with both discs it holds both games, each with its own build, game key (`tbg1`, `tbg2`) and saves
+  (`files/qilin/tokyobus1`, `files/qilin/tokyobus2`). It keeps the Tokyo Bus Guide app's id
+  (`io.github.qilin1066.tokyobus1.device`), so it installs over that app and keeps its saves and its disc. The earlier
+  Tokyo Bus Guide 2 app (`io.github.qilin1066.tokyobus2.device`) is a separate app and is not replaced: Android keeps
+  its saves private to it, so keep it installed for as long as you want them (uninstalling it deletes them); Tokyo Bus
+  Guide 2 in the new app starts fresh. README "Android" says so.
+
 ## [0.2.1] - 2026-12-17
 
 ### Fixed
