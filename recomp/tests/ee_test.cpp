@@ -2,6 +2,9 @@
 // No game files needed. Run by ctest.
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <print>
 #include <set>
 #include <stdexcept>
@@ -261,6 +264,31 @@ void test_nonlocal_shapes() {
     if (failures) std::println(stderr, "{}", cfg.summary());
 }
 
+// game_key.cpp (the player kit's link needs kTokyobusGameKey): its text, written once and left alone after.
+void test_game_key() {
+    const std::string text = ee::game_key_source("tbg2");
+    CHECK(text.find("extern const char kTokyobusGameKey[];") != std::string::npos);
+    CHECK(text.find("const char kTokyobusGameKey[] = \"tbg2\";") != std::string::npos);
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "qilin_ee_test_game_key";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir);
+    ee::write_game_key(dir, "tbg2");
+    const auto p = dir / "game_key.cpp";
+    CHECK(std::filesystem::exists(p));
+    std::ifstream in(p, std::ios::binary);
+    CHECK(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()) == text);
+    in.close();
+    const auto when = std::filesystem::last_write_time(p);
+    ee::write_game_key(dir, "tbg2");
+    CHECK(std::filesystem::last_write_time(p) == when);
+    ee::write_game_key(dir, "tbg1");
+    std::ifstream again(p, std::ios::binary);
+    CHECK(std::string(std::istreambuf_iterator<char>(again), std::istreambuf_iterator<char>()) == ee::game_key_source("tbg1"));
+    again.close();
+    std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -268,6 +296,7 @@ int main() {
     test_cfg_and_lift();
     test_port_entries();
     test_nonlocal_shapes();
+    test_game_key();
     if (failures) {
         std::println(stderr, "{} check(s) failed", failures);
         return 1;

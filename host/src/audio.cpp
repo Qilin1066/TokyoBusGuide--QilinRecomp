@@ -36,8 +36,26 @@ size_t frames_of(double ms, unsigned rate) { return static_cast<size_t>(ms * dou
 constexpr size_t kMaxNotes = 64;  // kept for take_notes: the oldest go past this
 }  // namespace
 
+namespace {
+// SDL_EVENT_AUDIO_DEVICE_REMOVED for the device a stream plays on. SDL keeps a removed device's
+// streams going (a "zombie" that takes the sound and drops it) and says so only with this event,
+// which may come on any thread: here it only sets a flag, read by ready() under device_mutex_.
+bool SDLCALL removal_watch(void* self, SDL_Event* event) {
+    if (event->type == SDL_EVENT_AUDIO_DEVICE_REMOVED && !event->adevice.recording) {
+        auto* out = static_cast<AudioOut*>(self);
+        out->device_removed(event->adevice.which);
+    }
+    return true;
+}
+}  // namespace
+
+void AudioOut::device_removed(uint32_t which) {
+    if (which != 0 && which == stream_device_.load(std::memory_order_acquire)) removed_.store(true, std::memory_order_release);
+}
+
 AudioOut::AudioOut(std::string device, unsigned initial_rate) : device_(std::move(device)), paced_rate_(initial_rate), requested_rate_(initial_rate), rate_(initial_rate) {
     if (rate_ == 0 || rate_ > 192000) die("invalid initial sample rate %u", rate_);
+    (void)SDL_AddEventWatch(removal_watch, this);
     const std::lock_guard lock(device_mutex_);
     (void)try_open();
 }
@@ -71,6 +89,7 @@ void AudioOut::close() {
     // The callback never takes device_mutex_, so joining it here cannot
     // invert the public-method lock order (device mutex -> SDL stream).
     callback_stream_.store(nullptr, std::memory_order_release);
+    stream_device_.store(0, std::memory_order_release);
     if (stream_) SDL_DestroyAudioStream(stream_);
     stream_ = nullptr;
     using_.clear();
@@ -146,6 +165,8 @@ void AudioOut::adopt_stream(SDL_AudioStream* replacement) {
     callback_stream_.store(nullptr, std::memory_order_release);
     if (stream_) SDL_DestroyAudioStream(stream_);
     stream_ = replacement;
+    stream_device_.store(SDL_GetAudioStreamDevice(stream_), std::memory_order_release);
+    removed_.store(false, std::memory_order_release);
     rate_ = requested_rate_;
     mode_ = QueueMode::idle;
     started_ = false;
@@ -238,15 +259,25 @@ bool AudioOut::try_open() {
     return true;
 }
 
-AudioOut::~AudioOut() { const std::lock_guard lock(device_mutex_); close(); }
+AudioOut::~AudioOut() {
+    SDL_RemoveEventWatch(removal_watch, this);
+    const std::lock_guard lock(device_mutex_);
+    close();
+}
 
-// A device that has stopped asking for sound (its callback silent for a
-// second while the program ran) was unplugged or lost (a Bluetooth headset
-// gone, a USB card pulled, the driver restarted): SDL moves a stream on the
-// default device by itself, but one on a device chosen by name just goes
-// quiet, and no SDL call fails. Here it moves to the system's default (Mario
-// Kart: Double Dash's); nothing stops the game.
+// A device that was unplugged or lost (a Bluetooth headset gone, a USB card
+// pulled, the driver restarted): SDL moves a stream on the default device by
+// itself, but one on a device chosen by name stays on the lost device, which
+// SDL keeps taking sound (and dropping it) and reports only with an event
+// (removal_watch); a device whose callback has stopped for a second is lost
+// too. Here it moves to the system's default (Mario Kart: Double Dash's), and
+// back to the chosen one when it returns; nothing stops the game.
 void AudioOut::check_alive() {
+    if (removed_.exchange(false, std::memory_order_acq_rel)) {
+        lost("was disconnected", false);
+        if (!try_open()) note("sound: no replacement could be opened; silent until one can be");
+        return;
+    }
     const uint64_t now = SDL_GetTicksNS();
     if (now - checked_ns_ < 500'000'000) return;
     const uint64_t since = now - checked_ns_;

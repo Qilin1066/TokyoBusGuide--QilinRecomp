@@ -1,0 +1,4 @@
+// Generated: the game this translation is of (tokyobus/src/main.cpp). Do not edit.
+// From recomp/src/game_key.cpp.in, which `qilin lift`, the CMake build and the player kit's link checks all use.
+extern const char kTokyobusGameKey[];
+const char kTokyobusGameKey[] = "@QILIN_GAME_KEY@";

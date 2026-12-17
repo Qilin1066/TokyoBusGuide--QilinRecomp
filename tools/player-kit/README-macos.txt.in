@@ -5,12 +5,13 @@
 program translated into C++ and compiled for your Mac, drawn with Vulkan
 (through MoltenVK, which comes with the app). One download plays both
 games. The project is being brought up: Tokyo Bus Guide plays; Tokyo Bus
-Guide 2 reaches its courses but runs slowly (the project's README on GitHub
-has how far each is).
+Guide 2 reaches its courses and drives them at full speed, but its saves
+aren't checked yet (the project's README on GitHub has how far each is).
 
 No game data is included, and no PS2 BIOS. You need your own disc of
-either game: @RELEASE@. Another version of a disc is taken unchecked: if one
-stops, please report it.
+either game: @RELEASE@. Another version of either disc is refused (the
+launcher says which version it found, and where to report it): the game
+can't play it yet, so only these two are supported.
 
 
 Your disc

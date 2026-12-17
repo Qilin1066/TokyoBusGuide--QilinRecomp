@@ -219,7 +219,10 @@ LockAttempt attempt_lock(const std::filesystem::path& path) {
 #if defined(_WIN32)
     if (g_lock != INVALID_HANDLE_VALUE) return LockAttempt::busy;
     // No sharing: another process can't open the file while this handle lives.
-    const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // Deleted when the handle closes (on unlock, or by Windows when the process ends, however it ends), so
+    // no .lock is left in the folder after the game for a player to take as a sign it didn't close properly.
+    const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr, OPEN_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (h != INVALID_HANDLE_VALUE) {
         g_lock = h;
         return LockAttempt::acquired;

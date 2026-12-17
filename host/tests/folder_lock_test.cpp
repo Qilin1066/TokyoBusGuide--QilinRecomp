@@ -39,6 +39,9 @@ int main() {
     check(!qilin::host::lock_user_folder(0), "a second taker is refused while it's held");
     check(!qilin::host::lock_user_folder(200), "and still refused after waiting");
     qilin::host::unlock_user_folder();
+#if defined(_WIN32)
+    check(!std::filesystem::exists(dir / (QILIN_APP ".lock")), "let go, <game>.lock is gone (none left behind after a run)");
+#endif
     check(qilin::host::lock_user_folder(0), "once let go, it can be taken again");
     qilin::host::unlock_user_folder();
     std::atomic<bool> start{false};

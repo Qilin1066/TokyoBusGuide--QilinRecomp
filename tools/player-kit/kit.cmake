@@ -23,7 +23,9 @@ if(TARGET qilin_launcher_stub)
     target_link_libraries(tokyobus_arm64_upgrade_test PRIVATE qilin_launcher_core qilin_warnings)
     qilin_tool(tokyobus_arm64_upgrade_test)
     add_test(NAME tokyobus_arm64_upgrade_test COMMAND tokyobus_arm64_upgrade_test "$<TARGET_FILE:qilin_launcher_stub>")
-    set_tests_properties(tokyobus_arm64_upgrade_test PROPERTIES TIMEOUT 120)
+    # About a second on an idle computer; 80 s measured in 18 Wheeler while other builds loaded every core (it starts a
+    # few dozen processes), so the limit is 18 Wheeler's generous 600 s rather than 120.
+    set_tests_properties(tokyobus_arm64_upgrade_test PROPERTIES TIMEOUT 600)
 endif()
 
 # What the lifted code is compiled with, in build-flags.txt: as the game's own build compiles it (cmake/toolchain.cmake:
@@ -128,11 +130,17 @@ else()
         "ldflags = ${kit_ldflags}\n"
         "libs = ${kit_whole_flags} $kit/lib/libtokyobus_libs.a${kit_icon} ${kit_system_text}\n")
     # Linked with stand-ins for the lifted code: the kit is complete.
+    # game_key.cpp as `qilin lift` writes it, from the same template (recomp/src/game_key.cpp.in): the stand-in
+    # doesn't define kTokyobusGameKey, so a link without it fails, as the player's would.
+    set(QILIN_GAME_KEY tbg1)
+    configure_file(${CMAKE_SOURCE_DIR}/recomp/src/game_key.cpp.in ${CMAKE_BINARY_DIR}/link_check/game_key.cpp @ONLY NEWLINE_STYLE LF)
     if(ANDROID)
-        add_library(tokyobus_kit_link_check SHARED ${CMAKE_SOURCE_DIR}/tools/player-kit/link_check.cpp)
+        add_library(tokyobus_kit_link_check SHARED ${CMAKE_SOURCE_DIR}/tools/player-kit/link_check.cpp
+                    ${CMAKE_BINARY_DIR}/link_check/game_key.cpp)
         target_link_options(tokyobus_kit_link_check PRIVATE -Wl,--no-undefined -Wl,-z,max-page-size=16384)
     else()
-        add_executable(tokyobus_kit_link_check ${CMAKE_SOURCE_DIR}/tools/player-kit/link_check.cpp)
+        add_executable(tokyobus_kit_link_check ${CMAKE_SOURCE_DIR}/tools/player-kit/link_check.cpp
+                       ${CMAKE_BINARY_DIR}/link_check/game_key.cpp)
     endif()
     target_include_directories(tokyobus_kit_link_check PRIVATE ${CMAKE_SOURCE_DIR}/runtime/include)
     target_link_libraries(tokyobus_kit_link_check PRIVATE -Wl,--whole-archive "${kit_runtime}" -Wl,--no-whole-archive

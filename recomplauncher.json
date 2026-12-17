@@ -7,7 +7,7 @@
     {
       "id": "tokyobus1",
       "label": "Tokyo Bus Guide (SLPM_650.32, revision 1.04)",
-      "help": "Select the ISO of the Japanese PS2 release. Keep the image for play and updates.",
+      "help": "Select the ISO of the Japanese PS2 release. Keep the image for play and updates. Another version of the disc can't be played yet: please report it (the README's \"Your disc\").",
       "role": "disc",
       "formats": [
         {
@@ -24,7 +24,7 @@
     {
       "id": "tokyobus2",
       "label": "Tokyo Bus Guide 2 (SLPM_659.82, revision 1.02)",
-      "help": "Select the ISO of the Japanese PS2 release. Keep the image for play and updates.",
+      "help": "Select the ISO of the Japanese PS2 release. Keep the image for play and updates. Another version of the disc can't be played yet: please report it (the README's \"Your disc\").",
       "role": "disc",
       "formats": [
         {

@@ -24,6 +24,9 @@ Files: `tokyobus/src/gif.{hpp,cpp}`, `gs.{hpp,cpp}`, `gs_draw.cpp`, `gs_mem.{hpp
 
 PACKED handles every descriptor: PRIM, RGBAQ (Q from the last packed ST), ST, UV, XYZF2/XYZ2 (ADC turns them into
 XYZF3/XYZ3), TEX0_x, CLAMP_x, FOG, XYZF3/XYZ3, A+D and NOP. 0xB writes nothing. PRE applies in PACKED only.
+A packed ST's Q is RGBAQ's Q at once, not only at the next RGBA: tbg2's attract captions send RGBA, then ST (Q 1.0)
+and XYZ2 per vertex, and with Q held back their sprites took the last 3D packet's Q and sampled noise
+(`gs_draw_test`, "packed ST's Q").
 REGLIST packs two registers per qword. The padding half is ignored, and A+D and NOP write nothing. IMAGE data goes
 to the transfer. A packet can be split across calls.
 

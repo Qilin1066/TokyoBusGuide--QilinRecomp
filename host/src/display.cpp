@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -199,6 +200,9 @@ struct Display::Impl {
     SDL_MouseButtonFlags consumed_mouse = 0;
     SDL_MouseButtonFlags menu_mouse_buttons = 0;
     uint32_t menu_pad_buttons = 0;
+    // D-pad bits held only by a stick (stick_as_dpad), not by any pad's d-pad: left out of what
+    // binding a control takes, as play takes the d-pad's own buttons only.
+    uint32_t stick_only_dpad = 0;
 
     // A picture to show: drawn by the caller (image), or uploaded (null: frame, or frame2 for the second).
     struct Src {
@@ -250,11 +254,24 @@ struct Display::Impl {
     // otherwise cost a rebuild, with a wait for the GPU, every frame).
     unsigned suboptimal_rebuilds = 0;
     unsigned surfaces_lost = 0;  // in a row, without a present between
+    std::chrono::steady_clock::time_point first_surface_loss{};  // the first of those
     std::chrono::steady_clock::time_point hidden_next{};  // minimised: the next present's time
     bool fullscreen_changed = false;  // (take_fullscreen_changed)
     // iPadOS: the app isn't in front (in the background, or another app's
     // or the system's view over it). Nothing is drawn or submitted then.
     bool background = false;
+    // Set by an event watch the moment the system says the app is leaving the front (SDL asks
+    // for these to be handled there, inside the system's own call): read by show(), so no GPU
+    // work is submitted between then and the next poll, where `background` is set. Clear once
+    // the poll has seen the app in front again.
+    std::atomic<bool> leaving{false};
+#if defined(QILIN_IOS)
+    static bool SDLCALL leaving_watch(void* user, SDL_Event* e) {
+        if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND || e->type == SDL_EVENT_DID_ENTER_BACKGROUND)
+            static_cast<Impl*>(user)->leaving.store(true, std::memory_order_release);
+        return true;
+    }
+#endif
     // With vsync, low latency and VK_KHR_present_wait: each present has an id,
     // and the next frame waits until the one before is on screen, so at most
     // one waits in the queue. 0: none yet on this swapchain.
@@ -620,7 +637,14 @@ struct Display::Impl {
     // on it at the next present. (From Mario Kart: Double Dash!!'s host.)
     // Not with the queue's lock held: it takes it itself.
     void recreate_surface() {
-        if (++surfaces_lost > 5) die("the window's Vulkan surface is lost again and again: the display driver may have stopped");
+        // Given up on only after some seconds of it: a display that is plugged in or changes mode
+        // can take a second or two, and the retries came a frame apart (five in 80 ms ended the
+        // game). Each retry after the first waits a little, so they don't spin.
+        const auto now = std::chrono::steady_clock::now();
+        if (++surfaces_lost == 1) first_surface_loss = now;
+        else if (surfaces_lost > 5 && now - first_surface_loss > std::chrono::seconds(5))
+            die("the window's Vulkan surface is lost again and again: the display driver may have stopped");
+        else std::this_thread::sleep_for(std::chrono::milliseconds(100));
         wait_idle("vkDeviceWaitIdle before surface recreation");
         destroy_swapchain();
         vkDestroySurfaceKHR(gpu.instance, surface, nullptr);
@@ -749,7 +773,16 @@ struct Display::Impl {
         built_for_copy = want_copyable;
         swap_copyable = want_copyable && (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
         sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (swap_copyable ? VkImageUsageFlags{VK_IMAGE_USAGE_TRANSFER_SRC_BIT} : 0u);
-        sci.preTransform = caps.currentTransform;
+        // Android's compositor turns the picture to the screen (an identity
+        // pre-transform): the game doesn't draw it rotated, and with the
+        // surface's own currentTransform (a phone's 90 degrees in landscape)
+        // it was shown sideways and stretched. The desktops' is identity.
+        sci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+                                                                                               : caps.currentTransform;
+        // A pre-transform other than the surface's own makes Android answer every acquire and
+        // present with VK_SUBOPTIMAL_KHR: it is what is wanted, so that answer asks for no
+        // rebuild (each one waits for the GPU: three hitches after every rotation or resume).
+        if (sci.preTransform != caps.currentTransform) suboptimal_rebuilds = 3;
         // Opaque where the surface has it (every desktop one), else the first it offers.
         const uint32_t alpha = caps.supportedCompositeAlpha;
         if (!alpha) die("the window's surface supports no composite alpha mode");
@@ -964,10 +997,16 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
         check(vkCreateFence(d.gpu.device, &fi, nullptr, &slot.done), "vkCreateFence");
     }
     if (d.window && options.fullscreen) set_fullscreen(true);  // created borderless: now the mode that shows frames evenly
+#if defined(QILIN_IOS)
+    (void)SDL_AddEventWatch(Impl::leaving_watch, &d);
+#endif
 }
 
 Display::~Display() {
     Impl& d = *impl_;
+#if defined(QILIN_IOS)
+    SDL_RemoveEventWatch(Impl::leaving_watch, &d);
+#endif
     if (d.gpu.device) {
         {
             const auto q = d.lock_queue();
@@ -1035,6 +1074,7 @@ bool Display::poll() {
         d.gameplay_release_pending = true;
         mouse_pressed = 0;
         d.buttons = 0, d.moved = false, d.mouse_right = false;
+        d.stick_only_dpad = 0;
         d.mouse_dx = d.mouse_dy = 0;
         for (Impl::Pad& pad : d.pads) {
             pad.state = {};
@@ -1101,6 +1141,7 @@ bool Display::poll() {
             }
         } else if (e.type == SDL_EVENT_DID_ENTER_FOREGROUND && d.background) {
             d.background = false;
+            d.leaving.store(false, std::memory_order_release);
             d.need_rebuild = true;
             say("the app is in front again: the game goes on");
         }
@@ -1240,7 +1281,7 @@ bool Display::poll() {
         clear_focus_input();
         return true;
     }
-    uint32_t b = 0;
+    uint32_t b = 0, stick_dpad = 0, real_dpad = 0;
     for (Impl::Pad& pad : d.pads) {
         SDL_Gamepad* const p = pad.pad;
         if (pad.excluded) {
@@ -1277,6 +1318,8 @@ bool Display::poll() {
         r.lt = std::max(0.0f, unit(lt)), r.rt = std::max(0.0f, unit(rt));
         r.buttons = held;
         pad.analog_held = analog_pad_buttons(x, y, lt, rt, d.options.stick_as_dpad, pad.analog_held);
+        constexpr uint32_t kDpad = kPadUp | kPadDown | kPadLeft | kPadRight;
+        stick_dpad |= pad.analog_held & kDpad, real_dpad |= r.buttons & kDpad;
         held |= pad.analog_held;
         pad.buttons = held;
         b |= held;
@@ -1315,6 +1358,7 @@ bool Display::poll() {
     else
         d.menu_mouse_buttons = 0;
     d.buttons = b;
+    d.stick_only_dpad = stick_dpad & ~real_dpad;
     if (d.gameplay_release_pending) {
         int count = 0;
         const bool* keys = d.window ? SDL_GetKeyboardState(&count) : nullptr;
@@ -1335,6 +1379,7 @@ uint32_t Display::buttons_for_menu() const {
     if (impl_->menu_mouse_buttons & SDL_BUTTON_LMASK) buttons |= kPadClick;
     return buttons;
 }
+uint32_t Display::buttons_for_binding() const { return buttons_for_menu() & ~impl_->stick_only_dpad; }
 int Display::key_code(const char* name) const {
     const SDL_Scancode sc = SDL_GetScancodeFromName(name);
     return sc == SDL_SCANCODE_UNKNOWN ? -1 : static_cast<int>(sc);
@@ -1501,7 +1546,8 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
                    d.post.fsr_upscales(main.w, main.h, placed.extent.width, placed.extent.height);
     };
     if (d.window) {
-        if (d.background || (SDL_GetWindowFlags(d.window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
+        if (d.background || d.leaving.load(std::memory_order_acquire) ||
+            (SDL_GetWindowFlags(d.window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
             d.counting = false;  // the gap across a hidden window isn't a frame interval
             if (!d.background) d.wait_hidden();
             return false;

@@ -339,8 +339,16 @@ stop in runs of up to 8400 pictures. Measured (TOKYOBUS_FPS, window, GPU rendere
   is silent there was not checked.
 - The F1 menu opens over tbg2 and pauses it (no VIF1 chain while open); the window shot shows "Tokyo Bus Guide 2 -
   settings (the game is paused)".
-- The attract demo (from about picture 5600 when the title is left alone) shows a caption strip in the middle of
-  the screen as unreadable noise: a texture drawn wrongly. Not investigated.
+- The attract demo (from about picture 5600 when the title is left alone) showed its caption strip (the title's
+  "press the Start button", a 512x32 CT32 texture at TBP 0x3985 that decodes correctly) as noise, and one flat colour
+  between its shots. Found headless (2026-12-17, software renderer: the same noise, so not the GPU renderer): the
+  caption's PACKED packet is PRIM, RGBA, then ST (Q 1.0) and XYZ2 per corner, and the GS held a packed ST's Q until
+  the next RGBA, so the sprite took the previous 3D packet's Q (about 0.0044, a 1/w) and sampled texels hundreds
+  apart. A packed ST's Q is now the vertex's Q at once (docs/gs.md, "GIF"); the fades' full-screen sprites, drawn the
+  same way, were the flat colours.
+- Headless (TOKYOBUS_HEADLESS) tbg2 waited for good before its first picture: its sound driver's timers run in the
+  mixer (SoundSystem::render), which only the window started. Headless runs drive the mixer into a silent device.
 - Widescreen: not supported for tbg2 (docs/gs.md).
 - Not checked: the memory card's save and load (a new game writes nothing up to the street), wheels (LGDEV) with
-  the game, the software renderer.
+  the game. The software renderer (headless) draws the logos, the title and the attract demo; it makes far fewer
+  frames a second than the window, so the attract starts much later in pictures.

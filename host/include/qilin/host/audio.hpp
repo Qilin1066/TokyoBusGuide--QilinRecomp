@@ -193,6 +193,9 @@ public:
     std::string keep_playing();
     // Tests: the device stops asking for sound, as an unplugged one does.
     void stop_device_for_test();
+    // SDL removed device `which` (its event watch, any thread): if the stream plays on it, it is
+    // moved to the system's default at the next ready().
+    void device_removed(uint32_t which);
     // The device stopped (true) or playing again: for an app sent to the
     // background (iPadOS). A device opened again meanwhile stays as asked.
     void set_paused(bool paused);
@@ -259,6 +262,11 @@ private:
     bool device_missing_ = false;  // it wasn't there (reported once)
     bool fallback_ = false;  // keep trying the default after a named device is lost
     std::atomic<uint64_t> feeds_{0};  // the device's callbacks so far
+    // The device the stream plays on (SDL's id, 0 with none), and whether SDL has said it was
+    // removed (an event watch, audio.cpp): a device chosen by name and unplugged goes on taking
+    // sound and throwing it away, so its callback alone never shows the loss.
+    std::atomic<uint32_t> stream_device_{0};
+    std::atomic<bool> removed_{false};
     uint64_t feeds_seen_ = 0, checked_ns_ = 0;  // check_alive's own
     unsigned silent_ = 0;
     const unsigned paced_rate_;          // the producer-paced format requested at construction

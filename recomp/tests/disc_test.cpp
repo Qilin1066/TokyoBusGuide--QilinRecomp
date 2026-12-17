@@ -453,11 +453,19 @@ void test_identify() {
     GameInfo changed[] = {games[0]};
     changed[0].sha256 = "ff";
     r = identify(iso, "", changed);
-    CHECK(r.exit == 3 && r.title == "Test Game (Japan)" && r.message.find("not the version this port supports") != std::string::npos);
+    // The game can't start it (its program size and addresses are the build's), so the message says so, with the
+    // program's hash and where to report it; the hashes go to standard error too.
+    CHECK(r.exit == 3 && r.title == "Test Game (Japan)" && r.game == &changed[0] &&
+          r.message == "This is Test Game (Japan), SLPM-12345 version 1.00 (NTSC, an .iso image), but not the version this port is made "
+                       "for: its program SLPM_123.45 is different (SHA-256 " + hash + "). The game can't play another version yet. Please "
+                       "report it at https://github.com/Qilin1066/TokyoBusGuide--QilinRecomp/issues, with this message, so that it can be "
+                       "added. This download is for Test Game (Japan), SLPM-12345 version 1.00.");
+    CHECK(r.detail.starts_with("another version: SYSTEM.CNF SHA-256 ") && r.detail.ends_with(", SLPM_123.45 SHA-256 " + hash));
     // Another PS2 game: its serial and version, no title.
     r = identify(iso, "Other Game (Europe)", std::span(games).subspan(1));
     CHECK(r.exit == 3 && r.title.empty() && r.id == "SLPM-12345" && !r.game &&
-          r.message == "This is another PlayStation 2 game, SLPM-12345 version 1.00. This download is for Other Game (Europe), SLES-99999 version 1.01.");
+          r.message == "This is another PlayStation 2 game, SLPM-12345 version 1.00 (NTSC, an .iso image). This download is for Other Game "
+                       "(Europe), SLES-99999 version 1.01.");
     // Unreadable: two bytes with a Unicode name, nothing there, not a PS2 disc.
     const fs::path tiny = root / fs::path(u8"\u4fdd\u5b58.bin");
     write(tiny, Bytes{9, 0});
@@ -490,6 +498,9 @@ void test_identify() {
         CHECK(r.message.find("incomplete") != std::string::npos && r.message.find("file MODULES/DATA.FPD lies past its end") != std::string::npos &&
               r.message.find("Copy your disc again") != std::string::npos && r.message.ends_with("."));
     }
+    // Another version that is also incomplete: the incomplete copy is what's said (and `missing` filled).
+    r = identify(root / "trimmed.iso", "", changed);
+    CHECK(r.exit == 2 && r.missing == std::vector<std::string>{"/MODULES/DATA.FPD"} && r.message.find("incomplete") != std::string::npos);
     const std::string_view expect4 = R"("game": "test", "truncated": true, "missing": ["/MODULES/DATA.FPD"]})";
     CHECK(identity_json(r).ends_with(expect4));
 

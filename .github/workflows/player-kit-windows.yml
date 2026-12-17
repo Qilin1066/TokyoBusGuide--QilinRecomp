@@ -83,8 +83,10 @@ jobs:
           diff "$RUNNER_TEMP/listed.txt" "$RUNNER_TEMP/present.txt"
           tr -d '\r' < "$top/kit/game.txt"
       # The game's build as the launcher does it (tools/player-kit/launcher/build.cpp), with the cross-compiling twin of
-      # the bundled llvm-mingw: the kit's flags compile the lifted code's stand-in (tools/player-kit/link_check.cpp),
-      # which links with the kit's libraries into the game's program.
+      # the bundled llvm-mingw: the kit's flags compile the lifted code's stand-in (tools/player-kit/link_check.cpp)
+      # and the game key `qilin lift` writes (game_key.cpp, from recomp/src/game_key.cpp.in; the stand-in defines no
+      # key, so a link without it fails, as the player's did in v0.1.7), which link with the kit's libraries into the
+      # game's program.
       - name: Compile and link with the kit's flags
         run: |
           set -eu
@@ -95,8 +97,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/game" && cd "$RUNNER_TEMP/game"
           # shellcheck disable=SC2046
           "$cxx" $(flag cxxflags) -march=x86-64-v2 -c "$GITHUB_WORKSPACE/tools/player-kit/link_check.cpp" -o stand_in.o
+          sed 's/@QILIN_GAME_KEY@/tbg1/' "$GITHUB_WORKSPACE/recomp/src/game_key.cpp.in" > game_key.cpp
           # shellcheck disable=SC2046
-          "$cxx" $(flag ldflags) -o tokyobus_tbg1.exe stand_in.o $(flag libs)
+          "$cxx" $(flag cxxflags) -march=x86-64-v2 -c game_key.cpp -o game_key.o
+          # shellcheck disable=SC2046
+          "$cxx" $(flag ldflags) -o tokyobus_tbg1.exe stand_in.o game_key.o $(flag libs)
           ls -l tokyobus_tbg1.exe
       - uses: actions/upload-artifact@v4
         with:

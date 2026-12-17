@@ -15,6 +15,7 @@
 #include "bytes.hpp"
 #include "identify.hpp"
 #include "qilin/path.hpp"
+#include "unchecked.hpp"
 #include "vu.hpp"
 
 namespace qilin {
@@ -351,12 +352,44 @@ void write_text(const std::filesystem::path& p, const std::string& text) {
 
 }  // namespace
 
+namespace {
+
+int vu_command(const cli::Args& a);
+
+}  // namespace
+
+// An unchecked build's translation that stops says so with the disc's hashes (unchecked.hpp).
 int cmd_vu(const cli::Args& a) {
+    if (!a.has("unchecked")) return vu_command(a);
+    try {
+        return vu_command(a);
+    } catch (const std::exception& e) {
+        const std::filesystem::path disc = native_path(a.at(0));
+        const Game g = open_game(disc, true);
+        if (g.info) throw;
+        std::println(stderr, "{}", unchecked_stop(g, disc, "vu", e.what()));
+        return 1;
+    }
+}
+
+namespace {
+
+int vu_command(const cli::Args& a) {
     if (a.at(0).empty()) {
         std::println(stderr, "qilin vu: give the game (an .iso or a folder)");
         return 2;
     }
-    const Game g = open_game(native_path(a.at(0)));
+    // --unchecked: another version of either disc (unchecked.hpp), named before anything is translated.
+    const std::filesystem::path disc = native_path(a.at(0));
+    const Game g = open_game(disc, a.has("unchecked"));
+    if (!g.info) {
+        try {
+            std::println("{}", unchecked_notice(g, unchecked_game(g, disc, "vu")));
+        } catch (const UncheckedStop& e) {
+            std::println(stderr, "{}", e.what());
+            return 1;
+        }
+    }
     const ps2::LoadedImage& img = g.image;
     std::vector<uint32_t> refs;
     for (const auto& r : img.code) {
@@ -476,5 +509,7 @@ int cmd_vu(const cli::Args& a) {
     }
     return 0;
 }
+
+}  // namespace
 
 }  // namespace qilin

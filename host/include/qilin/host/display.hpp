@@ -55,6 +55,9 @@ public:
     uint32_t buttons() const;
     // Physical mouse input also remains available to the settings controls.
     uint32_t buttons_for_menu() const;
+    // Those, less the d-pad directions only a stick holds (stick_as_dpad): what binding a
+    // control takes, since play reads a pad's own d-pad and its stick apart.
+    uint32_t buttons_for_binding() const;
     // A key by its SDL name ("X", "Space", "Left Shift"): a code for key_down,
     // or -1 if there's no such key. Whether it's held, as of the last poll
     // (never, headless).

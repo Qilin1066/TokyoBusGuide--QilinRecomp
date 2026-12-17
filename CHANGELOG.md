@@ -4,6 +4,83 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- Another version of either disc can be built unchecked, as Ridge Racer 7 takes other releases:
+  `build-tokyobus.ps1 -Unchecked` (or `qilin lift ... --unchecked` and `qilin vu ... --unchecked`). The recompiler
+  then uses only what it finds by itself (its control flow, and tbg2's two frame-rate functions found by their shape)
+  and stops at the first thing it can't handle with a message naming the disc, its version and its hashes, to report.
+  The supported discs are lifted exactly as before (byte-identical output); for them the shape search is checked
+  against the known addresses.
+- Another version of either disc is told plainly that the game can't play it yet: `qilin identify` (and so the
+  launcher) says so with the program's SHA-256 and the project's issues page to report it at (SYSTEM.CNF's and the
+  program's SHA-256 also on standard error), where it said only "not the version this port supports". An incomplete
+  copy of another version is reported as incomplete first (it was called another version). README "Your disc" has an
+  "Other versions" paragraph; the Android app's text no longer asks for a "European CHD" (it is a Japanese .iso).
+
+### Performance
+
+- The first build compiles more files at once on a computer with little memory free: what one compile needs was
+  measured on these games' largest lifted files (Clang about 0.3 GB; Visual Studio up to 1.8 GB), and the download
+  now counts 600 MB a compile (1200 before) and `Play Tokyo Bus Guide.bat` 1 GB for Clang and 3 GB for Visual Studio
+  (3 and 8 before, the PS3 sister project's numbers).
+
+### Fixed
+
+- Tokyo Bus Guide 2's attract demo shows its caption (the title's "press the Start button") instead of a strip of noise, and its
+  full-screen fades instead of flat colours: a PACKED ST's Q now becomes the vertex's Q at once, as the game's
+  RGBA-then-ST sprites need, instead of only at the next RGBA (they took the last 3D model's Q and sampled their
+  texture hundreds of texels apart). Both renderers; `gs_draw_test` draws the caption's packet and checks each pixel.
+- Tokyo Bus Guide 2 runs headless (`TOKYOBUS_HEADLESS=1`, the scripted checks' mode): its sound modules' timers run
+  in the mixer, which only the window started, so it waited for its sound driver for good before its first picture.
+  Headless runs now drive the mixer into a silent 48 kHz device.
+- Tests no longer fail only because other builds are loading the computer: tokyobus_sound_test bounds the mixer's blocks by the time that really passed (100 to 275 a second) instead of 40 to 110 in a 400 ms sleep that can last far longer; the sound output test waits for SDL's dummy device to ask for samples (up to 30 s after the old minimum) instead of judging after a fixed 300 ms or 0.3-0.6 s of puts; tokyobus_arm64_upgrade_test's limit is 600 s, as 18 Wheeler's (80 s measured under load).
+- The player kit's launcher can link the game: `qilin lift` now writes `game_key.cpp` (which game the translation is
+  of) beside the lifted code. Without it the kit's link stopped with an undefined `kTokyobusGameKey`.
+- The download checks catch that again: their stand-in for the lifted code no longer defines `kTokyobusGameKey` itself
+  (which is why every check passed while v0.1.7 couldn't link on players' computers). Each check (the Windows, Linux,
+  macOS and iPad kits, CMake's `tokyobus_kit_link_check`) links the `game_key.cpp` `qilin lift` writes, made from the
+  one template `qilin lift` and the CMake build also use (`recomp/src/game_key.cpp.in`), so a kit that can't link
+  without it fails its check.
+- `Play Tokyo Bus Guide.bat` and `Analyse game.bat` find a disc image or project folder whose name has `[ ]` in it
+  (such as `Tokyo Bus Guide [SLPM-65032].iso`): it was taken for a wildcard, so the disc was forgotten and the game
+  rebuilt or the disc asked for again on every start.
+- Closing the window while the settings menu is open keeps the changes made in it (they were lost unless the menu was
+  closed first).
+- RecompLauncher: a player with only one of the two discs can build and play it. The launcher refused to start when
+  the other game's disc was left unset.
+- Binding a control in the settings menu while the left stick is pushed binds the button pressed, not a D-pad
+  direction.
+- The launcher's crash reports include the newest F9 capture (the game's captures were never picked up, their names
+  carrying more after the time).
+- The launcher no longer loses a step's result when a build it queued fails at once (its notice, such as "Looking for
+  discs...", stayed on screen).
+- Linux and macOS launcher: a dropped download is no longer reported as GitHub limiting requests because "403" or
+  "429" appeared somewhere in the error text.
+- macOS launcher: the Xcode, App Store and help buttons no longer leave a stopped process behind for each click.
+- RecompLauncher: a .cue sheet naming its tracks in a text that isn't UTF-8 (saved by an older tool in the system's
+  code page) is refused with a message saying to save it as UTF-8; the launcher used to close without a word.
+- The launcher: a build that fails because the drive filled up says so, naming the drive and its free space (it said only "failed (exit code 1)", with "No space left on device" in build.log), and its text wraps only between words (a file type such as `.wbfs` was split as "(." and "wbfs").
+- Windows: the data folder's `.lock` file is no longer left behind after the game closes. It is deleted when it is let go, by the game or by Windows however the game ends, as in Billy Hatcher; a player took the one left there for a sign the game hadn't closed properly.
+
+### Changed
+
+- Tokyo Bus Guide 2's settings menu shows the aspect ratio and HUD placement greyed out, saying the game stays 4:3:
+  widescreen isn't supported for it yet, and choosing a wider shape did nothing.
+- The settings menu's texture packs are shown greyed out, saying they aren't available yet: the GS renderer doesn't
+  use them, so turning them on, Reload and "Save the textures drawn" did nothing.
+- The READMEs no longer say Tokyo Bus Guide 2 runs slowly (it drives its courses at its own 30 frames a second), or
+  that another version of a disc is taken unchecked (it is refused).
+
+- README: a "Your disc" section says which releases work (Tokyo Bus Guide `SLPM-65032` 1.04 and Tokyo Bus Guide 2
+  `SLPM-65982` 1.02, Japan), which files the download reads (an `.iso`, nothing else needed), how to make one from
+  your own disc and how to check it (the program's SHA-256 and `qilin identify`'s answer); it replaces "What you
+  need".
+- `qilin identify` on another PlayStation 2 game, or another version of either disc, now names the disc's video mode
+  (NTSC or PAL) and the kind of file chosen (".iso image" or a folder) beside its disc number and version.
+- The Windows download's README gives each game's settings folder whole on one line (`%LOCALAPPDATA%\qilin\tokyobus1`
+  or `tokyobus2`), instead of a path broken across two.
+
 ## [0.1.7] - 2026-12-16
 
 ### Fixed

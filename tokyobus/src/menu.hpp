@@ -44,6 +44,9 @@ public:
         // game can run at 60 throughout (tbg2), else the choice is shown but the game keeps its own.
         std::function<void(unsigned)> game_frame_rate_changed;
         bool game_frame_rate_supported = false;
+        // Whether the game has a widened projection (widescreen.hpp; tbg2 hasn't): else the aspect ratio and the HUD's
+        // place beside it are shown disabled, saying the picture stays 4:3, rather than offered and doing nothing.
+        bool widescreen_supported = true;
         // Read the texture packs' load folder again (texture_packs.hpp's reload).
         std::function<void()> reload_texture_packs;
         // What the machine knows, for F9's capture (info.txt): a few lines, or empty.

@@ -38,7 +38,7 @@ function Save-Output([string]$what, [string]$exe, [string[]]$arguments, [string]
     Write-Host "== $what" -ForegroundColor Cyan
     $lines = & $exe @arguments
     $code = $LASTEXITCODE
-    if ($lines) { Set-Content -Path $file -Value $lines -Encoding UTF8 }
+    if ($lines) { Set-Content -LiteralPath $file -Value $lines -Encoding UTF8 }
     if ($Show -and $lines) { $lines | ForEach-Object { Write-Host $_ } }
     if ($code -ne 0) { throw "$what stopped (exit code $code): the message above says why" }
 }
@@ -47,7 +47,7 @@ function Save-Output([string]$what, [string]$exe, [string[]]$arguments, [string]
 function Add-Tool([string]$name, [string[]]$folders) {
     if (Get-Command $name -ErrorAction SilentlyContinue) { return $true }
     foreach ($f in $folders) {
-        if ($f -and (Test-Path (Join-Path $f "$name.exe"))) {
+        if ($f -and (Test-Path -LiteralPath (Join-Path $f "$name.exe"))) {
             $env:PATH = "$f;$env:PATH"
             return $true
         }
@@ -57,7 +57,7 @@ function Add-Tool([string]$name, [string[]]$folders) {
 if ($onWindows) {
     $vs = ""
     $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path $vswhere) { $vs = & $vswhere -latest -products * -property installationPath | Select-Object -First 1 }
+    if (Test-Path -LiteralPath $vswhere) { $vs = & $vswhere -latest -products * -property installationPath | Select-Object -First 1 }
     $ide = if ($vs) { Join-Path $vs "Common7\IDE\CommonExtensions\Microsoft" } else { "" }
     $haveCmake = Add-Tool "cmake" @($(if ($ide) { Join-Path $ide "CMake\CMake\bin" }), (Join-Path $env:ProgramFiles "CMake\bin"))
     $haveGit = Add-Tool "git" @((Join-Path $env:ProgramFiles "Git\cmd"), $(if ($ide) { Join-Path $ide "TeamFoundation\Team Explorer\Git\cmd" }))
@@ -75,8 +75,8 @@ if ($Pull) {
 }
 
 # Your disc: the one used last, else ask.
-if (-not $Disc -and -not $ChooseDisc -and (Test-Path $discFile)) { $Disc = (Get-Content $discFile -Raw).Trim() }
-if (-not $Disc -or -not (Test-Path $Disc)) {
+if (-not $Disc -and -not $ChooseDisc -and (Test-Path -LiteralPath $discFile)) { $Disc = (Get-Content -LiteralPath $discFile -Raw).Trim() }
+if (-not $Disc -or -not (Test-Path -LiteralPath $Disc)) {
     if ($Disc) { Write-Host "$Disc isn't there any more: choose your disc again." -ForegroundColor Yellow }
     if (-not $onWindows) { throw "give your disc image with -Disc <path.iso>" }
     Add-Type -AssemblyName System.Windows.Forms
@@ -90,13 +90,13 @@ $Disc = (Resolve-Path -LiteralPath $Disc).Path
 $out = Join-Path $out ([System.IO.Path]::GetFileNameWithoutExtension($Disc))
 
 $configure = @("-S", $root, "-B", $build)
-if ($onWindows -and -not (Test-Path (Join-Path $build "CMakeCache.txt"))) { $configure += @("-G", "Visual Studio 17 2022", "-A", "x64") }
+if ($onWindows -and -not (Test-Path -LiteralPath (Join-Path $build "CMakeCache.txt"))) { $configure += @("-G", "Visual Studio 17 2022", "-A", "x64") }
 if (-not $onWindows) { $configure += "-DCMAKE_BUILD_TYPE=Release" }
 Invoke-Step "Configuring" "cmake" $configure
-Set-Content -Path $discFile -Value $Disc -Encoding UTF8
+Set-Content -LiteralPath $discFile -Value $Disc -Encoding UTF8
 Invoke-Step "Building the qilin tool" "cmake" @("--build", $build, "--config", "Release", "--target", "qilin", "--parallel")
 $exe = if ($onWindows) { ".exe" } else { "" }
-$qilin = @((Join-Path $build "Release/qilin$exe"), (Join-Path $build "qilin$exe")) | Where-Object { Test-Path $_ } | Select-Object -First 1
+$qilin = @((Join-Path $build "Release/qilin$exe"), (Join-Path $build "qilin$exe")) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $qilin) { throw "built, but qilin$exe isn't where it should be" }
 
 New-Item -ItemType Directory -Force -Path $out | Out-Null

@@ -4,12 +4,14 @@
 @FULL_TITLE@ (@STUDIO@), recompiled to run natively: the game's own
 program translated into C++ and compiled for your PC, drawn with Vulkan.
 One download plays both games. The project is being brought up: Tokyo Bus
-Guide plays; Tokyo Bus Guide 2 reaches its courses but runs slowly (the
-project's README on GitHub has how far each is).
+Guide plays; Tokyo Bus Guide 2 reaches its courses and drives them at full
+speed, but its saves aren't checked yet (the project's README on GitHub has
+how far each is).
 
 No game data is included, and no PS2 BIOS. You need your own disc of
-either game: @RELEASE@. Another version of a disc is taken unchecked: if one
-stops, please report it.
+either game: @RELEASE@. Another version of either disc is refused (the
+launcher says which version it found, and where to report it): the game
+can't play it yet, so only these two are supported.
 
 
 Your disc
@@ -73,9 +75,9 @@ the console's time zone. Alt+Enter or F11: full screen. F3: frame
 times.
 
 Settings (tokyobus.ini) and the memory card are kept, for each game, in
-%LOCALAPPDATA%\qilin\tokyobus1 or
-tokyobus2, with the disc you chose and the build's
-cache of compiled files (build-cache).
+%LOCALAPPDATA%\qilin\tokyobus1 (Tokyo Bus Guide) or
+%LOCALAPPDATA%\qilin\tokyobus2 (Tokyo Bus Guide 2), with the disc you
+chose and the build's cache of compiled files (build-cache).
 
 
 What's in here

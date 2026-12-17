@@ -49,7 +49,8 @@ public final class LauncherActivity extends Activity {
         status = new TextView(this); status.setTextSize(18);
         status.setTypeface(null, android.graphics.Typeface.BOLD); view.addView(status);
         TextView instruction = new TextView(this);
-        instruction.setText("Choose your own European CHD disc image and build the game on this device. "
+        instruction.setText("Choose your own Japanese disc image (.iso) and build the game on this device: "
+            + "Tokyo Bus Guide SLPM-65032 version 1.04, or Tokyo Bus Guide 2 SLPM-65982 version 1.02. "
             + "Connect a game controller to play.");
         instruction.setPadding(0, 8, 0, 12); view.addView(instruction);
         choose = new Button(this); choose.setAllCaps(false); view.addView(choose);

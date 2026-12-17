@@ -174,9 +174,9 @@ constexpr cli::Command kCommands[] = {
     // Parts C (insns, cfg, lift) and E (vu): one line each here.
     {"insns", "<game>", "the EE code's instruction profile: count per mnemonic, words that don't decode", ee::cmd_insns, "any", 1},
     {"cfg", "<game> [--functions] [--disasm]", "the EE control flow: functions, switches, every word accounted for", ee::cmd_cfg, "any functions disasm dump=", 1},
-    {"lift", "<game> --out <dir> [--per-file N]", "lift the EE program to C++ (ee_*.cpp, ee_functions.cpp)", ee::cmd_lift, "out= per-file= any", 1},
+    {"lift", "<game> --out <dir> [--per-file N] [--unchecked]", "lift the EE program to C++ (ee_*.cpp, ee_functions.cpp; --unchecked: another version of either disc, docs/tools.md)", ee::cmd_lift, "out= per-file= any unchecked", 1},
     {"disasm", "<game> | <words.bin> --base <hex>", "R5900 disassembly (objdump's mips:5900 text): the code areas, or raw words", ee::cmd_disasm, "base= any", 1},
-    {"vu", "<game> [--out <dir>] [--disasm] [--scan-disc] [--all-entries]", "the VU microprograms: find, list, translate (docs/vu.md)", cmd_vu, "out= disasm scan-disc all-entries verbose", 1},
+    {"vu", "<game> [--out <dir>] [--disasm] [--scan-disc] [--all-entries] [--unchecked]", "the VU microprograms: find, list, translate (docs/vu.md)", cmd_vu, "out= disasm scan-disc all-entries verbose unchecked", 1},
     {"help", "", "this list", cmd_help, "", 0},
 };
 

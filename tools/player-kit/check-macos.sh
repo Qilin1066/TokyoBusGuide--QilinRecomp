@@ -111,9 +111,12 @@ link_libs=$(flags libs)
 # Arguments one by one, $kit made the kit's path after splitting (paths have spaces).
 [ -n "$(flags cxxflags)" ] || fail "build-flags.txt has no cxxflags"
 cp "$here/link_check.cpp" "$scratch/stand_in.cpp"
-echo "> /usr/bin/clang++ $compile_flags -c stand_in.cpp"
+# The game key as `qilin lift` writes it (link_check.cpp defines none: without it the link fails, as the player's would).
+sed 's/@QILIN_GAME_KEY@/tbg1/' "$here/../../recomp/src/game_key.cpp.in" > "$scratch/game_key.cpp"
+echo "> /usr/bin/clang++ $compile_flags -c stand_in.cpp game_key.cpp"
 (cd "$scratch" && smoke_build "$kit" "$game" "$compile_flags" '' /usr/bin/clang++ '' -c stand_in.cpp -o stand_in.o)
-(cd "$scratch" && smoke_build "$kit" "$game" "$link_flags" "$link_libs" /usr/bin/clang++ '' -o "$EXE" stand_in.o)
+(cd "$scratch" && smoke_build "$kit" "$game" "$compile_flags" '' /usr/bin/clang++ '' -c game_key.cpp -o game_key.o)
+(cd "$scratch" && smoke_build "$kit" "$game" "$link_flags" "$link_libs" /usr/bin/clang++ '' -o "$EXE" stand_in.o game_key.o)
 file "$scratch/$EXE"
 lipo -archs "$scratch/$EXE" | grep -qx "$arch" || fail "the game isn't built for $arch only"
 otool -L "$scratch/$EXE"

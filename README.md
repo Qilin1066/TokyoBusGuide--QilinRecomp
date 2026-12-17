@@ -10,15 +10,50 @@ time, for any of the PS2's processors.
 | Tokyo Bus Guide: Kyou kara Kimi mo Untenshu (SuperLite 2000 Vol. 5) | SLPM-65032 | 1.04 | `SLPM_650.32` |
 | Tokyo Bus Guide 2 (SuperLite 2000 Vol. 41) | SLPM-65982 | 1.02 | `SLPM_659.82` |
 
+## Your disc
+
+**Supported releases** (the Japanese discs; the recompiler's known games, `recomp/src/identify.cpp`):
+
+| Release | Disc | Version | Program checked: SHA-256 |
+|---|---|---|---|
+| Tokyo Bus Guide (Japan) | `SLPM-65032` | 1.04 | `SLPM_650.32`: `28e9a95f45bc670f176e73215541ed2b8ab12088c32fd12145d285aa588e6cba` |
+| Tokyo Bus Guide 2 (Japan) | `SLPM-65982` | 1.02 | `SLPM_659.82`: `0d4640f3131ad1b778d944bd11bd68bfc9371d195a786363691498f3ef61c834` |
+
+**Files:** an `.iso` of your own disc (2048-byte sectors), read where it is: nothing else is needed (no PS2 BIOS, no
+emulator, no keys), and nothing is uploaded. No game data is in this repository or in its downloads. Other kinds (a
+`.bin`/`.cue`, a `.chd`, a `.zip`) are not read; an image trimmed of more than the disc's padding is refused as
+incomplete.
+
+**Make one from your own console:** copy the disc with any disc-copying program on a computer with a DVD drive (on
+Windows, ImgBurn's "Create image file from disc"; on Linux, `dd` from the drive), as the download's `README.txt` says.
+
+**Check your dump:** the launcher checks it as soon as you choose it, or run `qilin identify <disc.iso> --json` (exit 0
+the right disc, 3 another disc or version, 2 unusable). It reads `SYSTEM.CNF` to find the program and compares the
+program's SHA-256 with the table. The right disc: "This is Tokyo Bus Guide (Japan), SLPM-65032 version 1.04: the right
+disc." (or "This is Tokyo Bus Guide 2 (Japan), SLPM-65982 version 1.02: the right disc."). Another disc or version:
+"This is another PlayStation 2 game, …" or "This is Tokyo Bus Guide (Japan), …, but not the version this port is made
+for…", each followed by what this download is for. An incomplete copy is said to be one first, whatever version it is.
+
+**Other versions:** another version of either disc (the right program, `SLPM_650.32` or `SLPM_659.82`, with another
+SHA-256) is refused (exit 3) with a message that says the game can't play it yet, gives the program's SHA-256 and asks
+you to report it at [the project's issues](https://github.com/Qilin1066/TokyoBusGuide--QilinRecomp/issues), so that it
+can be added; `SYSTEM.CNF`'s and the program's SHA-256 also go to standard error. The game is made from one program,
+its size and its addresses (`tokyobus/src/main.cpp`, `frame_rate.cpp`), so it can't start another one yet. The
+recompiler can already be tried on such a disc (`tools\build-tokyobus.ps1 -Unchecked`, or
+`qilin lift <iso> --out <gen> --unchecked` and `qilin vu <iso> --out <gen> --unchecked`): it finds tbg2's frame-rate
+functions by their shape and stops at the first thing it can't handle, naming the disc, its version and its hashes,
+and the game built from it stops at start with "not the version this program was made from". Either message is worth
+an issue.
+
 ## Status: bring-up
 
 **Tokyo Bus Guide (tbg1, SLPM-65032) plays** in the window on the GPU renderer: from the boot through the menus to
 driving a practice course, at 60 frames a second presented with the game's own 30 a second while driving (on a
 GTX 1080 Ti, at 1x, 2x and 4x), with its music and sounds, the F1 menu, and widescreen (the streets seen wider, the
 HUD kept in shape). **Tokyo Bus Guide 2 (tbg2, 1.02)** boots to its title, goes through its menus to driving a
-course (the first stop's boarding and the street), with its menu music and sounds and the F1 menu, but slowly: its
-VU1 work makes the street run at about 7 game frames a second instead of 30 (docs/machine.md, "tbg2"); widescreen
-stays 4:3 for it, and its memory card saves and wheels are not checked yet. What exists:
+course (the first stop's boarding and the street), with its menu music and sounds and the F1 menu, at its own 30 game
+frames a second on the street (docs/machine.md, "tbg2"); widescreen stays 4:3 for it, and its memory card saves and
+wheels are not checked yet. What exists:
 
 - the scaffold, the host layer (window, Vulkan, sound output, controllers), the settings file and the F1 settings menu,
   the players' launcher and downloads, and CI;
@@ -31,11 +66,6 @@ In F1, tick **Original** in Picture to preview the console's picture. Untick it 
 
 `docs/architecture.md` is the design and the work split; `docs/roadmap-and-design-targets.md` the roadmap;
 `CHANGELOG.md` what has changed.
-
-## What you need
-
-Your own disc of either game, as a disc image (`.iso`) made from it. No game data is in this repository or in its
-downloads, and no PS2 BIOS is needed or used.
 
 ## Building from source (Windows)
 

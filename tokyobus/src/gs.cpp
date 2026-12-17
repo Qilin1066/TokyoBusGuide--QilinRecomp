@@ -117,9 +117,14 @@ void Gs::gif_image(std::span<const U128> q) {
     host_to_local(reinterpret_cast<const uint8_t*>(q.data()), q.size() * 16);
 }
 
+// PACKED ST's Q is the next vertices' Q at once, whether or not an RGBA follows it (and RGBA keeps it): a packet
+// may give RGBA first, then ST and XYZ per vertex (tbg2's attract captions: RGBA, ST, XYZ2, ST, XYZ2, Q 1.0 in each
+// ST), or ST and XYZ alone after one RGBA (a textured strip of one colour). Holding Q back until the next RGBA left
+// such vertices with the previous packet's Q (a 3D model's 1/w), the caption's texels sampled hundreds apart: noise.
 void Gs::gif_packed_st(uint64_t st, uint32_t q) {
     st_ = st;
     packed_q_ = q;
+    rgbaq_ = (rgbaq_ & 0xFFFFFFFFu) | uint64_t(q) << 32;
 }
 
 void Gs::gif_packed_rgba(uint64_t rgba) { rgbaq_ = (rgba & 0xFFFFFFFFu) | uint64_t(packed_q_) << 32; }

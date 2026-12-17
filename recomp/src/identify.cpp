@@ -11,6 +11,8 @@ namespace qilin {
 namespace {
 // tbg2's disc pads itself out with three files the game never reads (docs/disc-and-elf.md); its data are the two
 // packs. tbg1 has no padding, and its data are 3,700 files in folders: a folder of it is not checked file by file.
+// Where a player reports a version of either disc this port isn't made for.
+constexpr std::string_view kIssues = "https://github.com/Qilin1066/TokyoBusGuide--QilinRecomp/issues";
 constexpr std::string_view kTbg2Padding[] = {"/NULL.1G", "/NULL.2G", "/DUMMY.DAT"};
 constexpr std::string_view kTbg2Required[] = {"/SOUND.FPD", "/CDROM.FPD"};
 // tbg2's frame rate (docs/machine.md, "Frame rate"): its setter (vertical blanks a picture, and the float the game's
@@ -93,6 +95,18 @@ std::string file_list(const std::vector<std::string>& paths) {
 
 std::string gigabytes(uint64_t bytes) { return std::format("{:.1f} GB", static_cast<double>(bytes) / 1e9); }
 
+// " (NTSC, an .iso image)": the video mode SYSTEM.CNF gives and the kind of input, for a disc that isn't the one wanted.
+std::string what_kind(const std::filesystem::path& input, bool folder, std::string_view vmode) {
+    std::string kind = "a folder of its files";
+    if (!folder) {
+        std::string ext = utf8_path(input.extension());
+        for (char& c : ext)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        kind = ext.size() < 2 ? "a disc image" : std::string(ext == ".iso" ? "an " : "a ") + ext + " image";
+    }
+    return " (" + (vmode.empty() ? std::string() : printable(vmode) + ", ") + kind + ")";
+}
+
 }  // namespace
 
 Identity identify(const std::filesystem::path& input, std::string_view build, std::span<const GameInfo> games) {
@@ -154,7 +168,8 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
         if (cnf.elf == "/" + std::string(known.elf)) g = &known;
     if (!g) {
         r.exit = 3;
-        r.message = "This is another PlayStation 2 game, " + r.id + (r.version.empty() ? "" : " version " + r.version) + "." + for_what;
+        r.message = "This is another PlayStation 2 game, " + r.id + (r.version.empty() ? "" : " version " + r.version) +
+                    what_kind(input, folder, cnf.vmode) + "." + for_what;
         return r;
     }
     r.game = g;
@@ -167,14 +182,22 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
                                 elf ? "past the end of the image: the copy is incomplete" : "missing", copy_again);
         return r;
     }
+    // Another version of the game (its program isn't the build this port is made from): said after the dump is
+    // checked whole, so that an incomplete copy of it is reported as one (and `missing` filled for build-tokyobus.ps1).
+    std::string other_version;
     try {
         if (elf->size > (32u << 20)) throw std::runtime_error(std::string(g->elf) + " is too large for an EE program");
         r.title = g->build;
-        if (sha256_hex(d->read_file(elf->path)) != g->sha256) {
-            r.exit = 3;
-            r.message = std::format("This is {}, {}{}, but not the version this port supports (its program {} is different).{}", g->build,
-                                    r.id, r.version.empty() ? "" : " version " + r.version, g->elf, for_what);
-            return r;
+        if (const std::string sha = sha256_hex(d->read_file(elf->path)); sha != g->sha256) {
+            // The game (tokyobus/src/main.cpp) is made from one program, its size and its addresses (the frame rate's,
+            // frame_rate.cpp), so it can't start another version, even one `qilin lift --unchecked` lifts: the player
+            // is told so, and what to report (also on standard error).
+            r.detail = std::format("another version: SYSTEM.CNF SHA-256 {}, {} SHA-256 {}", sha256_hex(d->read_file(cnf_file->path)), g->elf, sha);
+            other_version = std::format(
+                "This is {}, {}{}{}, but not the version this port is made for: its program {} is different (SHA-256 {}). The game "
+                "can't play another version yet. Please report it at {}, with this message, so that it can be added.{}",
+                g->build, r.id, r.version.empty() ? "" : " version " + r.version, what_kind(input, folder, cnf.vmode), g->elf, sha, kIssues,
+                for_what);
         }
     } catch (const std::exception& e) {
         r.title.clear();
@@ -212,6 +235,11 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
                                     "your disc's .iso file.",
                                     describe(*g), r.missing.size() == 1 ? "file" : "files", file_list(r.missing) + (r.missing.size() == 1 ? " is" : " are"),
                                     r.missing.size() == 1 ? "it" : "them");
+        return r;
+    }
+    if (!other_version.empty()) {
+        r.exit = 3;
+        r.message = std::move(other_version);
         return r;
     }
     if (wanted_build && wanted_build != g) {

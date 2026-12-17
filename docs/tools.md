@@ -14,6 +14,15 @@ disc's files (`SYSTEM.CNF`, the boot ELF, `MODULES/`...). `qilin help` lists the
 | `insns`, `cfg`, `lift` | C | (to be added) |
 | `vu` | E | (to be added) |
 
+**Unchecked builds** (`lift <game> --out <dir> --unchecked`, `vu <game> --out <dir> --unchecked`; the Windows build
+script's `-Unchecked`): another version of either disc (its BOOT2 file is `SLPM_650.32` or `SLPM_659.82`, its ELF's
+SHA-256 isn't the pinned one), taken unchecked as Ridge Racer 7's recompiler takes other releases. The lift uses
+its automatic control flow only (nothing fixed per build: tbg2's frame-rate functions are found by their shape,
+`recomp/src/frame_rate_find.hpp`) and stops, exit 1, at the first thing it can't handle (a shape not found, a word
+in the code it can't account for, a function it can't lift) with a message naming the disc, its serial and version,
+and SYSTEM.CNF's and the program's SHA-256, for the player to report. A pinned build is lifted as without the flag.
+`--any` stays the developers' switch: an unknown build of anything, lifted as far as it goes, no game key written.
+
 ## `identify` (the launcher's contract, `tools/player-kit/launcher/ADOPTING.md`)
 
 With `--json`, one JSON object on standard output and nothing else (developer reasons go to standard error):

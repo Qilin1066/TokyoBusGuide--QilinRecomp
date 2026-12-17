@@ -16,8 +16,10 @@
 #include <stdexcept>
 #include <vector>
 
+#include "frame_rate_find.hpp"
 #include "identify.hpp"
 #include "qilin/path.hpp"
+#include "unchecked.hpp"
 
 namespace qilin::ee {
 
@@ -1273,6 +1275,33 @@ LiftStats lift_program(const Cfg& cfg, const std::filesystem::path& out, size_t 
     return st;
 }
 
+std::string game_key_source(std::string_view key) {
+    // recomp/src/game_key.cpp.in, as cmake/parts/11-ee.cmake embeds it.
+    constexpr std::string_view kTemplate =
+#include "game_key_template.inc"
+        ;
+    constexpr std::string_view kPlace = "@QILIN_GAME_KEY@";
+    static_assert(kTemplate.find(kPlace) != std::string_view::npos, "game_key.cpp.in has no @QILIN_GAME_KEY@");
+    std::string text(kTemplate);
+    text.replace(text.find(kPlace), kPlace.size(), key);
+    return text;
+}
+
+void write_game_key(const std::filesystem::path& out, std::string_view key) {
+    const std::filesystem::path p = out / "game_key.cpp";
+    const std::string text = game_key_source(key);
+    {
+        std::ifstream in(p, std::ios::binary);
+        if (in) {
+            const std::string old{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+            if (old == text) return;
+        }
+    }
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    f << text;
+    if (!f.flush()) throw std::runtime_error("can't write " + utf8_path(p));
+}
+
 // ---- commands ----------------------------------------------------------------------------------------------------
 
 namespace {
@@ -1378,6 +1407,79 @@ int cmd_disasm(const cli::Args& a) {
     return 0;
 }
 
+namespace {
+
+// The port's entries for a game (GameInfo::port_entries: tbg2's frame rate) found by their shape (frame_rate_find.hpp),
+// or nothing for a game without any. `fixed`: the pinned build's addresses, which the search must find.
+std::vector<uint32_t> port_entries_by_shape(const Game& g, const GameInfo& game, std::span<const uint32_t> fixed, std::string& why,
+                                            FrameRateEntries* got = nullptr) {
+    if (game.port_entries.empty()) return {};
+    const auto found = find_frame_rate(g.image, &why);
+    if (!found) return {};
+    if (got) *got = *found;
+    std::vector<uint32_t> entries = {found->setter, found->frame_start};
+    std::ranges::sort(entries);
+    if (!fixed.empty()) {
+        std::vector<uint32_t> want(fixed.begin(), fixed.end());
+        std::ranges::sort(want);
+        if (entries != want) {
+            why = std::format("the frame-rate functions found by their shape (0x{:08x}, 0x{:08x}) aren't the pinned build's", found->setter,
+                              found->frame_start);
+            return {};
+        }
+    }
+    return entries;
+}
+
+// `qilin lift --unchecked` on a build that isn't pinned: automatic control flow only (nothing fixed per build), and the
+// first thing it can't handle stops it (UncheckedStop) before anything is written.
+int lift_unchecked(const Game& g, const std::filesystem::path& disc, const std::filesystem::path& out, const cli::Args& a) {
+    const GameInfo& game = unchecked_game(g, disc, "lift");
+    const auto stop = [&](std::string_view what) { return UncheckedStop(unchecked_stop(g, disc, "lift", what)); };
+    std::println("{}", unchecked_notice(g, game));
+    const auto t0 = std::chrono::steady_clock::now();
+    std::optional<Cfg> cfg;
+    try {
+        cfg.emplace(g.image);
+    } catch (const std::exception& e) {
+        throw stop(std::format("its program's control flow can't be followed ({})", e.what()));
+    }
+    if (const Coverage& c = cfg->coverage(); c.unknown) {
+        const auto& [lo, hi] = c.unknown_spans.front();
+        throw stop(std::format("{} words in its code can't be accounted for (the first at 0x{:08x}..0x{:08x}: qilin cfg --any lists them)",
+                               c.unknown, lo, hi));
+    }
+    if (!game.port_entries.empty()) {
+        std::string why;
+        FrameRateEntries found;
+        const std::vector<uint32_t> entries = port_entries_by_shape(g, game, {}, why, &found);
+        if (entries.empty()) throw stop(why);
+        try {
+            cfg->set_port_entries(entries);
+        } catch (const std::exception& e) {
+            throw stop(e.what());
+        }
+        std::println("unchecked: the frame rate, found by its shape: the setter 0x{:08x}, the start of a frame 0x{:08x} (n at 0x{:08x}, "
+                     "its float at 0x{:08x})",
+                     found.setter, found.frame_start, found.blanks, found.scale);
+    }
+    for (const auto& [start, f] : cfg->functions()) {
+        if (const Lifted l = lift(*cfg, f); !l.ok)
+            throw stop(std::format("the function at 0x{:08x} can't be lifted: {} (at 0x{:08x})", start, l.why, l.why_at));
+    }
+    size_t per_file = 400;
+    if (auto p = a.option("per-file")) per_file = std::max<size_t>(1, std::stoul(*p));
+    const LiftStats st = lift_program(*cfg, out, per_file);
+    write_game_key(out, game.key);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    std::println("{} (unchecked): {} functions, {} lifted, {} not lifted; {} files, {} lines, {} bytes; {} ms", game.key, st.functions,
+                 st.lifted, st.failed, st.files, st.lines, st.bytes, ms);
+    if (st.failed) throw stop(std::format("{} functions weren't lifted", st.failed));
+    return 0;
+}
+
+}  // namespace
+
 int cmd_lift(const cli::Args& a) {
     if (!need(a, "lift")) return 2;
     const auto out = a.option("out");
@@ -1385,13 +1487,34 @@ int cmd_lift(const cli::Args& a) {
         std::println(stderr, "qilin lift: give --out <dir>");
         return 2;
     }
-    const Game g = open_game(native_path(a.at(0)), a.has("any"));
+    // --unchecked: another version of either disc, taken unchecked (unchecked.hpp); --any: the developers' switch, any
+    // build of anything, lifted as far as it goes.
+    const bool unchecked = a.has("unchecked");
+    const std::filesystem::path disc = native_path(a.at(0));
+    const Game g = open_game(disc, a.has("any") || unchecked);
     const auto t0 = std::chrono::steady_clock::now();
+    if (unchecked && !g.info) {
+        try {
+            return lift_unchecked(g, disc, native_path(*out), a);
+        } catch (const UncheckedStop& e) {
+            std::println(stderr, "{}", e.what());
+            return 1;
+        }
+    }
     Cfg cfg(g.image);
-    if (g.info) cfg.set_port_entries(g.info->port_entries);
+    if (g.info) {
+        cfg.set_port_entries(g.info->port_entries);
+        // The shape search, checked against the pinned build's fixed addresses (the route for unchecked builds).
+        std::string why;
+        if (!g.info->port_entries.empty() && port_entries_by_shape(g, *g.info, g.info->port_entries, why).empty())
+            throw std::runtime_error(std::format("{}: {}", g.info->key, why));
+    }
     size_t per_file = 400;
     if (auto p = a.option("per-file")) per_file = std::max<size_t>(1, std::stoul(*p));
     const LiftStats st = lift_program(cfg, native_path(*out), per_file);
+    // The player kit's launcher compiles every .cpp the steps leave and has no other way to say which game it built:
+    // without kTokyobusGameKey the game's link failed. (--any's unknown builds get none: main.cpp has no game for them.)
+    if (g.info) write_game_key(native_path(*out), g.info->key);
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     std::println("{}: {} functions, {} lifted, {} not lifted; {} files, {} lines, {} bytes; {} ms",
                  g.info ? g.info->key : "unknown", st.functions, st.lifted, st.failed, st.files, st.lines, st.bytes, ms);

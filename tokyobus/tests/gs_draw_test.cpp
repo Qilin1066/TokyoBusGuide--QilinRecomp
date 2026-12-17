@@ -1,6 +1,6 @@
 // Drawing known primitives into local memory and checking pixels: sprites, triangles (flat and Gouraud), Z test,
 // alpha blending, alpha test, textures uploaded through IMAGE (CT32, T8 with a CLUT), local->host readback,
-// SIGNAL/FINISH interrupts, and the display composition handed to on_present.
+// SIGNAL/FINISH interrupts, the display composition handed to on_present, and a packed ST's Q (tbg2's caption).
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -279,6 +279,80 @@ int main() {
             CHECK(same, "host->local transfer: psm %02x %ux%u at (%u,%u) bp %u bw %u differs from pixel writes", psm, w, h, dx, dy, bp, bw);
             delete &ref;
         }
+    }
+
+    // Packed ST's Q: tbg2's attract caption. Its text is a 512x32 CT32 texture at TBP 0x3985 (TBW 8) drawn as one STQ
+    // sprite from a PACKED packet that gives RGBA first, then ST (Q 1.0) and XYZ2 for each corner, right after 3D
+    // packets whose last ST carried a 1/w of about 0.0044. The sprite must sample its texels 1:1 (each pixel the texel
+    // at its offset from the corner, as the GS memory rules place them), not with the 3D packet's Q (noise).
+    {
+        auto g = std::make_unique<Gs>();
+        setup(*g);
+        const uint32_t tbp = 0x3985, tw = 512, th = 32;
+        auto texel = [](uint32_t u, uint32_t v) {  // a pattern where any texel out of place shows
+            return 0x80000000u | (((u * 2654435761u) ^ (v * 40503u) ^ (u << 9 | v)) & 0xFFFFFFu);
+        };
+        // The upload, as the game sends it: BITBLTBUF/TRXPOS/TRXREG/TRXDIR, then IMAGE through PATH3.
+        g->write_register(0x50, uint64_t(tbp) << 32 | uint64_t(tw / 64) << 48 | uint64_t(PSMCT32) << 56);
+        g->write_register(0x51, 0);
+        g->write_register(0x52, tw | uint64_t(th) << 32);
+        g->write_register(0x53, 0);
+        std::vector<U128> img;
+        U128 itag{};
+        itag.d[0] = (tw * th / 4) | uint64_t(1) << 15 | uint64_t(2) << 58;
+        img.push_back(itag);
+        for (uint32_t i = 0; i < tw * th; i += 4) {
+            U128 d{};
+            for (uint32_t k = 0; k < 4; ++k) d.w[k] = texel((i + k) % tw, (i + k) / tw);
+            img.push_back(d);
+        }
+        g->gif_path(3, img);
+        bool uploaded = true;
+        for (uint32_t v = 0; v < th && uploaded; ++v)
+            for (uint32_t u = 0; u < tw && uploaded; ++u)
+                uploaded = g->local_memory().read(PSMCT32, tbp, tw / 64, u, v) == texel(u, v);
+        CHECK(uploaded, "caption: the texture's upload");
+        // TEX0_1: TBP 0x3985, TBW 8, CT32, 2^9 x 2^5, TCC, decal (the texel as it is); nearest.
+        g->write_register(0x06, uint64_t(tbp) | uint64_t(tw / 64) << 14 | uint64_t(PSMCT32) << 20 | uint64_t(9) << 26 |
+                                    uint64_t(5) << 30 | uint64_t(1) << 34 | uint64_t(1) << 35);
+        g->write_register(0x14, 0);
+        auto f32 = [](float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; };
+        auto q4 = [](uint32_t a, uint32_t b, uint32_t c, uint32_t d) { U128 x{}; x.w[0] = a; x.w[1] = b; x.w[2] = c; x.w[3] = d; return x; };
+        // A 3D packet's vertex first (ST with Q ~ 1/w, RGBA, XYZF2 of a point outside the scissor): Q left at 0.0044.
+        {
+            std::vector<U128> q;
+            U128 tag{};
+            tag.d[0] = 1 | uint64_t(1) << 15 | uint64_t(1) << 46 | uint64_t(0) << 47 | uint64_t(0) << 58 | uint64_t(3) << 60;
+            tag.d[1] = 0x2 | 0x1 << 4 | 0x4 << 8;  // ST, RGBA, XYZF2
+            q.push_back(tag);
+            q.push_back(q4(f32(0.0123f), f32(0.0045f), f32(0.0044f), 0));
+            q.push_back(q4(0x70, 0x70, 0x70, 0x80));
+            q.push_back(q4(4000 * 16, 4000 * 16, 0, 0));
+            g->gif_path(1, q);
+        }
+        // The caption's packet: PRIM (sprite, TME), RGBA, then ST (Q 1.0) and XYZ2 for each corner. The sprite covers
+        // (40,40)-(104,56); S, T cover texels 0-64 and 0-16.
+        {
+            std::vector<U128> q;
+            U128 tag{};
+            tag.d[0] = 1 | uint64_t(1) << 15 | uint64_t(0) << 58 | uint64_t(6) << 60;
+            tag.d[1] = 0x0 | 0x1 << 4 | 0x2 << 8 | 0x5 << 12 | 0x2 << 16 | 0x5 << 20;  // PRIM RGBA ST XYZ2 ST XYZ2
+            q.push_back(tag);
+            q.push_back(q4(6 | 1 << 4, 0, 0, 0));
+            q.push_back(q4(0x80, 0x80, 0x80, 0x80));
+            q.push_back(q4(f32(0.0f), f32(0.0f), f32(1.0f), 0));
+            q.push_back(q4(40 * 16, 40 * 16, 0, 0));
+            q.push_back(q4(f32(64.0f / tw), f32(16.0f / th), f32(1.0f), 0));
+            q.push_back(q4(104 * 16, 56 * 16, 0, 0));
+            g->gif_path(3, q);
+        }
+        int wrong = 0, first_x = -1, first_y = -1;
+        for (int y = 40; y < 56; ++y)
+            for (int x = 40; x < 104; ++x)
+                if (px(*g, x, y) != texel(uint32_t(x - 40), uint32_t(y - 40)) && wrong++ == 0) first_x = x, first_y = y;
+        CHECK(wrong == 0, "caption: %d of 1024 pixels aren't their texel (first at %d,%d: %08x, texel %08x)", wrong,
+              first_x, first_y, wrong ? px(*g, first_x, first_y) : 0u,
+              wrong ? texel(uint32_t(first_x - 40), uint32_t(first_y - 40)) : 0u);
     }
 
     if (failures) { std::printf("gs_draw_test: %d failures\n", failures); return 1; }

@@ -69,9 +69,12 @@ build_app() {  # <kit> <sdk> <destination> <name>
     ios_cxxflags=$(smoke_flag_value cxxflags "$k/build-flags.txt") || fail "build-flags.txt has no cxxflags"
     ios_clang() { xcrun --sdk "$sdk" clang++ "$@"; }
     cp "$here/link_check.cpp" "$work/stand_in.cpp"
-    echo "> xcrun --sdk $sdk clang++ $ios_cxxflags -c stand_in.cpp"
+    # The game key as `qilin lift` writes it (link_check.cpp defines none).
+    sed 's/@QILIN_GAME_KEY@/tbg1/' "$here/../../recomp/src/game_key.cpp.in" > "$work/game_key.cpp"
+    echo "> xcrun --sdk $sdk clang++ $ios_cxxflags -c stand_in.cpp game_key.cpp"
     (cd "$work" && smoke_build "$k" "$game" "$ios_cxxflags" '' ios_clang '' -c stand_in.cpp -o stand_in.o)
-    xcrun --sdk "$sdk" libtool -static -o "$work/liblifted.a" "$work/stand_in.o"
+    (cd "$work" && smoke_build "$k" "$game" "$ios_cxxflags" '' ios_clang '' -c game_key.cpp -o game_key.o)
+    xcrun --sdk "$sdk" libtool -static -o "$work/liblifted.a" "$work/stand_in.o" "$work/game_key.o"
     cp -R "$k/xcode" "$work/xcode"  # as the launcher does: the app's own copy is read-only
     xcodebuild -project "$work/xcode/QilinGame.xcodeproj" -scheme QilinGame -configuration Release \
         -destination "$destination" -derivedDataPath "$work/derived" \

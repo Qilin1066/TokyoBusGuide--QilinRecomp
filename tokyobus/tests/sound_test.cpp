@@ -631,10 +631,19 @@ static void test_output() {
     }, make_null_sink(state, 512), OutputSettings{});
     // Blocks at the card's pace: 187.5 a second (the pacer trims by up to 25%), whatever the host's load.
     for (int i = 0; i < 200 && out.blocks() < 4; ++i) std::this_thread::sleep_for(10ms);
+    // 40 to 110 blocks in 400 ms (100 to 275 a second), against the time that really passed: the sleep can last far
+    // longer on a computer busy with builds, and a fixed 110 failed then. Each bound uses the span that is hardest
+    // for it (the reads of the block count bracketed by the clock's).
+    const auto before_b0 = std::chrono::steady_clock::now();
     const uint64_t b0 = out.blocks();
+    const auto after_b0 = std::chrono::steady_clock::now();
     std::this_thread::sleep_for(400ms);
+    const auto before_b = std::chrono::steady_clock::now();
     const uint64_t b = out.blocks();
-    CHECK(b - b0 >= 40 && b - b0 <= 110);
+    const auto after_b = std::chrono::steady_clock::now();
+    const double shortest_s = std::chrono::duration<double>(before_b - after_b0).count();
+    const double longest_s = std::chrono::duration<double>(after_b - before_b0).count();
+    CHECK(double(b - b0) >= 100.0 * shortest_s && double(b - b0) <= 275.0 * longest_s);
     CHECK(state->last_left == 1000 && state->last_right == 0 && made >= b * 256);
     out.set_settings({50, false, true});
     out.set_focused(false);

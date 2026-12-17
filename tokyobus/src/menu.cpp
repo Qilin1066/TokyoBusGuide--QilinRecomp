@@ -182,6 +182,9 @@ Menu::Menu(host::Display& display, Settings& settings, std::filesystem::path fol
 }
 
 Menu::~Menu() {
+    // The game ended with the menu open (the window closed, Alt+F4, the system's quit): its changes are saved as
+    // closing it would have (the Quit button's were already). They were lost before.
+    if (open_ && !quit_) save();
     display_.set_overlay(nullptr);
     display_.set_event_hook(nullptr);
     if (vulkan_backend_) {
@@ -353,7 +356,7 @@ void Menu::close() {
 void Menu::begin_capture(int control) {
     capture_ = control;
     capture_until_ = SDL_GetTicks() + kCaptureMs;
-    capture_held_ = display_.buttons_for_menu();
+    capture_held_ = display_.buttons_for_binding();
     wait_release_ = false;
     note_.clear();
     auto& io = ImGui::GetIO();
@@ -414,7 +417,7 @@ void Menu::tick() {
     ImGuiIO& io = ImGui::GetIO();
     if (open_ && capture_ >= 0 && capture_ready()) {
         // A pad button or a click pressed since it began sets the control.
-        const uint32_t held = display_.buttons_for_menu();
+        const uint32_t held = display_.buttons_for_binding();
         const uint32_t fresh = held & ~capture_held_;
         capture_held_ &= held;  // let go, a button counts again
         if (fresh) {
@@ -423,7 +426,7 @@ void Menu::tick() {
         }
     }
     // The mouse and the pad's navigation come back once the press that set a control is let go.
-    if (wait_release_ && (display_.buttons_for_menu() & capture_held_) == 0) {
+    if (wait_release_ && (display_.buttons_for_binding() & capture_held_) == 0) {
         io.ConfigFlags = (io.ConfigFlags | ImGuiConfigFlags_NavEnableGamepad) & ~ImGuiConfigFlags_NoMouse;
         wait_release_ = false;
     }
@@ -760,14 +763,18 @@ void Menu::picture_page() {
         int aspect = 0;
         for (int i = 0; i < 6; ++i)
             if (s_.aspect_ratio == kAspectNames[i]) aspect = i;
+        // (A game without a widened projection, tbg2, stays 4:3 whatever is chosen: shown, not offered.)
+        ImGui::BeginDisabled(!hooks_.widescreen_supported);
         if (ImGui::Combo("Aspect ratio", &aspect, kAspects, 6)) s_.aspect_ratio = kAspectNames[aspect], render_changed();
-        ImGui::TextDisabled("Wider: the streets seen wider, not stretched.");
+        if (hooks_.widescreen_supported) ImGui::TextDisabled("Wider: the streets seen wider, not stretched.");
+        else ImGui::TextDisabled("This game stays 4:3: widescreen isn't supported for it yet.");
         static const char* const kHudNames[] = {"middle", "edges", "stretched"};
         static const char* const kHuds[] = {"In the middle 4:3 (as on a 4:3 TV)", "At the screen's edges", "Stretched (as the game draws it)"};
         int hud = 0;
         for (int i = 0; i < 3; ++i)
             if (s_.hud == kHudNames[i]) hud = i;
         if (ImGui::Combo("HUD (wider than 4:3)", &hud, kHuds, 3)) s_.hud = kHudNames[hud], render_changed();
+        ImGui::EndDisabled();
         static const char* const kPlacement[] = {"Original", "Custom"};
         int placement = s_.hud_placement == "custom" ? 1 : 0;
         if (ImGui::Combo("HUD placement", &placement, kPlacement, 2)) s_.hud_placement = placement ? "custom" : "original", render_changed();
@@ -832,12 +839,17 @@ void Menu::picture_page() {
     ImGui::TextDisabled("(any key or button comes back)");
 
     ImGui::SeparatorText("Texture packs");
+    // The GS renderer doesn't take replacements or save its textures yet (texture_packs.hpp isn't wired to it, and the
+    // game gives no reload hook): shown, not offered, so a player isn't left wondering why nothing changes.
+    ImGui::BeginDisabled(!hooks_.reload_texture_packs);
     if (ImGui::Checkbox("Texture packs", &s_.texture_packs)) render_changed();
     ImGui::SameLine();
     if (ImGui::Button("Reload") && hooks_.reload_texture_packs) hooks_.reload_texture_packs();
     ImGui::SameLine();
     if (ImGui::Checkbox("Save the textures drawn", &s_.dump_textures)) render_changed();
-    ImGui::TextDisabled("(textures/load and textures/dump in the data folder: <width>x<height>_<hash>.png)");
+    ImGui::EndDisabled();
+    if (hooks_.reload_texture_packs) ImGui::TextDisabled("(textures/load and textures/dump in the data folder: <width>x<height>_<hash>.png)");
+    else ImGui::TextDisabled("Not available yet: the game's textures can't be replaced or saved.");
 
     ImGui::SeparatorText("Graphics device");
     const std::string chosen = s_.gpu.empty() ? "The best one" : s_.gpu;

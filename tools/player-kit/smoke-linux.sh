@@ -135,13 +135,18 @@ said=$(./hello) || fail "the compiled program failed (exit $?): $said"
 [ "$said" = "hello 48 odd" ] || fail "the compiled program said: $said"
 echo "compile, link and run: ok"
 
-# The kit's library with empty function tables: the launcher's link. Started
+# The kit's library with empty function tables and the game key `qilin lift`
+# writes (game_key.cpp, from its template: link_check.cpp defines no key, so
+# this fails to link without it, as the player's build would). Started
 # with no folder, the stand-in game stops at once with its usage (exit 2,
 # tokyobus/src/main.cpp), having loaded everything it links.
 # shellcheck disable=SC2086
 compile_cc "$cxxflags $native" -c "$here/link_check.cpp" -o link_check.o
+sed 's/@QILIN_GAME_KEY@/tbg1/' "$here/../../recomp/src/game_key.cpp.in" > game_key.cpp
 # shellcheck disable=SC2086
-link_cc '' -o "$exe" link_check.o
+compile_cc "$cxxflags $native" -c game_key.cpp -o game_key.o
+# shellcheck disable=SC2086
+link_cc '' -o "$exe" link_check.o game_key.o
 set +e
 "./$exe" > run.txt 2>&1
 code=$?

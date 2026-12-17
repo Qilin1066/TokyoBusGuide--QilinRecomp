@@ -794,6 +794,7 @@ int run(int argc, char** argv) {
         const bool tbg2 = game.game == iop::Game::kTbg2;
         hooks.wheel = &wheel;
         hooks.tbg2 = tbg2;
+        hooks.widescreen_supported = wide.supported();
         Menu menu(display, settings, folder, queue, opt.title, hooks);
         // The bindings as the window's key codes. A key name the window system doesn't know ("key:Enter" for "Return")
         // binds nothing: said in the log, and on the screen with the start's other problems, so a control that does
@@ -1011,6 +1012,11 @@ int run(int argc, char** argv) {
     {
         // Headless: a pad in port 1, its buttons as TOKYOBUS_PRESS says (and a wheel if it names one).
         const bool lgdev = game.game == iop::Game::kTbg2 && settings.wheel.tbg2_mode == "lgdev";
+        // The sound modules' timers run in the mixer (SoundSystem::render): without it tbg2 waits for good on its
+        // sound driver before its first picture. A card that plays nothing at 48 kHz takes the window's in its place.
+        std::optional<sound::SoundOutput> sound_out;
+        sound_out.emplace([&sound_modules](int16_t* lr, size_t frames) { sound_modules.system().render(lr, frames); },
+                          sound::make_null_sink(std::make_shared<sound::NullSinkState>()), sound::output_settings(settings));
         while (!stop.load()) {
             const double t = clock_seconds(start);
             const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

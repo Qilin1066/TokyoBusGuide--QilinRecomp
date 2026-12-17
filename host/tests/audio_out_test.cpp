@@ -21,6 +21,19 @@ bool said(const std::vector<std::string>& notes, const char* text) {
         if (note.find(text) != std::string::npos) return true;
     return false;
 }
+// The paced stats since the last read, once the device has asked for samples: SDL's dummy driver asks from its own
+// thread, which a computer busy with builds can keep from a core for far longer than a fixed wait. Waits at least
+// `at_least_ms`, then until a pull, for up to 30 s (a bound on a hang, not a measure).
+qilin::host::AudioOut::PacedStats paced_stats_after(qilin::host::AudioOut& out, Uint32 at_least_ms) {
+    SDL_Delay(at_least_ms);
+    qilin::host::AudioOut::PacedStats sum = out.take_paced_stats();
+    for (const Uint64 until = SDL_GetTicks() + 30'000; sum.pulls == 0 && SDL_GetTicks() < until;) {
+        SDL_Delay(5);
+        const auto more = out.take_paced_stats();
+        sum.pulls += more.pulls, sum.underruns += more.underruns, sum.short_frames += more.short_frames;
+    }
+    return sum;
+}
 }  // namespace
 
 int main() {
@@ -55,7 +68,7 @@ int main() {
             out.put(block.data(), kBlock);
             SDL_Delay(5);
         }
-        check(out.take_paced_stats().pulls > 0, "the card takes what is put");
+        check(paced_stats_after(out, 0).pulls > 0, "the card takes what is put");
     }
     {
         // An idle probe can recover the device without consuming its remembered prime.
@@ -81,7 +94,7 @@ int main() {
             out.put(nullptr, 0);
             SDL_Delay(10);
         }
-        const auto idle = out.take_paced_stats();
+        const auto idle = paced_stats_after(out, 0);
         check(idle.pulls > 0 && idle.underruns == 0 && idle.short_frames == 0, "idle probes and a silence-only prime do not count underruns");
     }
     {
@@ -108,7 +121,8 @@ int main() {
     {
         // An intentional pause and resume must give the device a full new watchdog interval.
         AudioOut out(48000);
-        SDL_Delay(550);
+        // Live callbacks seen before simulating silence (550 ms alone wasn't always enough under load).
+        check(paced_stats_after(out, 550).pulls > 0, "the device asks for samples");
         out.keep_playing();  // observe live callbacks before simulating silence
         out.stop_device_for_test();
         SDL_Delay(550);
@@ -173,8 +187,7 @@ int main() {
         check(said(notes, "playing again") && out.playing(), "and another is opened in its place");
         check(out.take_stats().recoveries == 1, "watchdog-driven device recovery counts once");
         out.take_paced_stats();
-        SDL_Delay(300);
-        check(out.take_paced_stats().pulls > 0, "the new device asks for samples");
+        check(paced_stats_after(out, 300).pulls > 0, "the new device asks for samples");
         out.stop_device_for_test();
         const auto restored = out.queued_frames();
         out.fade_out();
