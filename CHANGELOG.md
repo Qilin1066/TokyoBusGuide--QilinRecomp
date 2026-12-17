@@ -4,6 +4,13 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-17
+
+### Fixed
+
+- The Android APK: its self-test linked the kit's link check without the game key a build writes (kTokyobusGameKey),
+  so v0.2.0's APK was never attached. The phone's own build of the game was not affected.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added

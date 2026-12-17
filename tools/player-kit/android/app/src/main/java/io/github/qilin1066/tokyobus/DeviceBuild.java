@@ -356,7 +356,12 @@ final class DeviceBuild {
                 Path source = root.resolve("kit/selftest/link_check.cpp");
                 if (!presentFile(source)) throw new IOException("The compiler kit has no self-test source.");
                 Path generated = Files.createDirectory(job.stage.resolve("generated"));
-                Path output = compileAndLink(context, root.resolve("kit"), job.stage, generated, List.of(source), progress);
+                // The game key a build's `qilin lift` step writes (DeviceRecipe; link_check.cpp leaves it out on purpose),
+                // "tbg1" as every other check's.
+                Path key = generated.resolve("game_key.cpp");
+                Files.write(key, ("extern const char kTokyobusGameKey[];\n"
+                    + "const char kTokyobusGameKey[] = \"tbg1\";\n").getBytes(StandardCharsets.UTF_8));
+                Path output = compileAndLink(context, root.resolve("kit"), job.stage, generated, List.of(source, key), progress);
                 if (Files.size(output) == 0) throw new IOException("The self-test linked an empty library.");
             }
         });
