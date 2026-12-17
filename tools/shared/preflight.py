@@ -58,6 +58,29 @@ from pathlib import Path
 DEFAULT_TARGETS = ("x86_64-linux-gnu", "aarch64-macos")
 # CI's warnings for our own code (CMakeLists.txt's qilin_warnings with QILIN_WERROR=ON).
 CI_WARNINGS = ["-Wall", "-Wextra", "-Wpedantic", "-Wshadow"]
+# GCC's -Wshadow also catches a lambda parameter that hides a local of the function around
+# it; Clang needs this one for that.
+# Clang also says it of an init-capture ([data = std::move(data)]), which GCC takes: it is a
+# warning here, and only one that isn't an init-capture counts (lambda_shadows).
+CLANG_ONLY_WARNINGS = ["-Wshadow-uncaptured-local", "-Wno-error=shadow-uncaptured-local"]
+LAMBDA_SHADOW = re.compile(r"^(.*?):(\d+):(\d+): warning: declaration shadows a local variable \[-Wshadow-uncaptured-local\]", re.M)
+
+
+def lambda_shadows(output: str, directory: str | None) -> list[str]:
+    """The -Wshadow-uncaptured-local warnings GCC's -Wshadow makes an error: all but an
+    init-capture's (the name right after '[' or ',' and followed by '=')."""
+    found = []
+    for m in LAMBDA_SHADOW.finditer(output):
+        path, line, col = m.group(1), int(m.group(2)), int(m.group(3))
+        try:
+            text = Path(directory or ".", path).read_text(encoding="utf-8", errors="replace").splitlines()[line - 1]
+        except (OSError, IndexError):
+            text = ""
+        before, after = text[:col - 1].rstrip(), text[col - 1:]
+        if before.endswith(("[", ",")) and re.match(r"[A-Za-z_]\w*\s*=(?!=)", after):
+            continue
+        found.append(m.group(0).replace("warning:", "error:", 1))
+    return found
 SOURCE_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".c++", ".m", ".mm"}
 HEADER_EXTENSIONS = {".h", ".hh", ".hpp", ".hxx", ".h++", ".inc", ".inl", ".ipp", ".tpp"}
 CMAKE_INPUTS = re.compile(r"(^|/)(CMakeLists\.txt|[^/]+\.cmake|CMakePresets\.json)$")
@@ -517,7 +540,7 @@ def build_command(zig: str, job: Job, target: str, include_names: set[str] | Non
         if issue.applies(target, include_names):
             known_extra += issue.extra
             applied.append(issue.name)
-    warn = (CI_WARNINGS + ["-Werror"]) if job.warnings else ["-w"]
+    warn = (CI_WARNINGS + CLANG_ONLY_WARNINGS + ["-Werror"]) if job.warnings else ["-w"]
     flags = [f for f in job.flags if not re.fullmatch(r"-O.*", f)]
     cmd = [zig, language_driver(job.entry.file, job.flags), "-target", target, *warn, *flags, *known_extra,
            "-O0", "-fno-color-diagnostics", "-c", "-o", output, job.entry.file]
@@ -536,6 +559,9 @@ def check(zig: str, job: Job, target: str, include_names: set[str] | None, runne
             raise Error(f"can't run zig ({zig}): {e}")
     output = (proc.stdout or "") + (proc.stderr or "")
     note = [f"(applied known issue {', '.join(applied)})"] if applied else []
+    shadows = lambda_shadows(output, job.entry.directory)
+    if proc.returncode == 0 and shadows:
+        return Result("FAIL", target, shadows[:MAX_ERROR_LINES])
     if proc.returncode == 0:
         return Result("PASS", target, note)
     other = other_platform_header(target, output)
