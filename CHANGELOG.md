@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
 ### Added
 
 - Another version of either disc can be built unchecked, as Ridge Racer 7 takes other releases:
