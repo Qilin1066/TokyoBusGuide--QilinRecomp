@@ -37,6 +37,21 @@ In F1, tick **Original** in Picture to preview the console's picture. Untick it 
 Your own disc of either game, as a disc image (`.iso`) made from it. No game data is in this repository or in its
 downloads, and no PS2 BIOS is needed or used.
 
+## Android
+
+Each release also has `TokyoBusGuide--QilinRecomp-X.Y.Z-tokyobus1-android.apk` and `...-tokyobus2-android.apk`, one app
+per game, for a 64-bit ARM phone or tablet with Android 13 or later and a Vulkan 1.3 driver. The app builds the game on
+the device itself from your disc's `.iso`; no PC is needed.
+
+1. Download the APK on the device and open it (allow your browser or file manager to install apps when Android asks).
+   If you installed an earlier preview APK, uninstall it first: the release APKs are signed with the project's own key,
+   the same for every release, so later updates install over them.
+2. Open the app, choose your disc's `.iso` (it's copied into the app), tap **Build game** (it takes a while), then
+   **Play**. Connect a game controller to play.
+
+The APKs are built by `.github/workflows/android-apk.yml` (`tools/player-kit/build-android-apk.sh`, the app in
+`tools/player-kit/android/`), which also runs the on-device toolchain in an Android emulator before each release.
+
 ## Building from source (Windows)
 
 Install Visual Studio 2022 (17.10 or newer) with "Desktop development with C++". Then double-click:

@@ -1,7 +1,7 @@
 # host: the shared files' SHA-256 (LF line ends). Written by tools/shared/sync.py --record in the group's master.
 e68b996ab4c333e667b1fa04b8f36cf45189ae5dddd900af22805d39b4f5d071  docs/shared-code.md
 2dfc5cedf432e409a572d52c368c496ddb2dbc3fda792cca5f77d0432b3efd5b  host/THIRD_PARTY.md
-4a04f82a0a40441e41eb1bc45df624b4c098eb36d964a3ad4522bd1509cce5a4  host/host.cmake
+05cbf8e56506a98e538cd12f750e10fd1cc75b23b929afa753b41d9ec5e48c2c  host/host.cmake
 913fd5d362ac6bd465caf680bf4020bdca3abcfce632bd27e8e38dbe56aba1da  host/include/qilin/host/analog.hpp
 3fa4d714ae60cf8e6e477c90ff31b324b8e0a12bd9d628cbc284727905e73efb  host/include/qilin/host/audio.hpp
 91221e4732efccb4659d8edce222345b23e7a46e736a0177012c3039b0f38f34  host/include/qilin/host/audio_pacer.hpp
@@ -31,7 +31,7 @@ e950581938320375fd496aa1b0e0bbaad8f040d1727716a3f90ebd827b8f580c  host/shaders/p
 d81b142c69a648a0ecc17bcd822a5893eaf137fe3377a7737e6c63ab76eb52e7  host/src/audio.cpp
 bdd831821a6e765988014cf740ae029472a66760d50af97a711cbc9c1d8561ca  host/src/cache_file.cpp
 3bda77c8287675741ae8fd83c372c37651c6b79fc0a67d0c35a48eb77cd1525e  host/src/capture.cpp
-966beff9a83a22121870ec79911f8f10f722a464fae0d515a28eb111a4f6ef4b  host/src/display.cpp
+4cb0cc17ade2c911401b4b58ce7ea6c78392b4d054d88e0f9cd196cad474b470  host/src/display.cpp
 139441d0e3bbe14e322f03ee13bd1edbb1472013134613d7377a6aceabbe9fa5  host/src/file_store.cpp
 e844a118bbfb2bf932cc2c65f93137aad361d4a6d899906d7ddf0c6e59ebc888  host/src/fsr/fsr.comp
 3c3ecb1de9b94047f0fcce6adacaf25c154746e1f5cfef36046ddcd0412e9e7a  host/src/fsr/fsr_constants.cpp
