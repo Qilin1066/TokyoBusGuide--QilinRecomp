@@ -49,6 +49,18 @@ std::string num(float x) {
     return b;
 }
 
+// A free text value (moza_sdk's path) as the file reads it back (settings.cpp's rule): in double quotes, a quote in it
+// doubled, when it has a # (else a comment), opens with a quote, or begins or ends with white space.
+std::string quoted(std::string v) {
+    for (char& ch : v)
+        if (ch == '\n' || ch == '\r') ch = ' ';
+    const auto space = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\v' || ch == '\f'; };
+    if (v.find('#') == std::string::npos && (v.empty() || (v.front() != '"' && !space(v.front()) && !space(v.back())))) return v;
+    std::string out = "\"";
+    for (char ch : v) out += ch == '"' ? std::string("\"\"") : std::string(1, ch);
+    return out + "\"";
+}
+
 int button_index(std::string_view name) {
     for (unsigned i = 0; i < kWheelButtonCount; ++i)
         if (name == kNames[i]) return static_cast<int>(i);
@@ -217,7 +229,7 @@ std::string wheel_settings_text(const WheelSettings& s) {
     t += "# The wheel's axis (none: the first wheel there is), or MOZA's physical angle (angle_source = moza).\n";
     line("steering", s.steering.text());
     line("angle_source", s.angle_source);
-    line("moza_sdk", s.moza_sdk);
+    line("moza_sdk", quoted(s.moza_sdk));
     t += "# Degrees the wheel turns lock to lock (as its own software is set), and how many of them give the\n"
          "# game's full lock; a dead zone (degrees) at the centre; the centre's reading.\n";
     line("rotation", num(s.rotation));

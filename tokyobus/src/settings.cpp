@@ -66,6 +66,26 @@ std::string lower(std::string s) {
     return s;
 }
 
+// SDL's names of the keys that have a ',' or a '#' in them (",", "#" on a UK keyboard, the keypad's): the file spells
+// them out, since a ',' separates a control's inputs and a '#' starts a comment. Written that way they read back; a
+// "key:," the menu used to write left the control unreadable at the next start.
+struct KeySpelling {
+    const char* sdl;   // as SDL names it (Binding::key)
+    const char* file;  // as the file writes it
+};
+constexpr KeySpelling kKeySpellings[] = {{",", "Comma"}, {"#", "Hash"}, {"Keypad ,", "Keypad Comma"}, {"Keypad #", "Keypad Hash"}};
+
+std::string key_in_file(const std::string& name) {
+    for (const KeySpelling& k : kKeySpellings)
+        if (name == k.sdl) return k.file;
+    return name;
+}
+std::string key_from_file(const std::string& name) {
+    for (const KeySpelling& k : kKeySpellings)
+        if (lower(name) == lower(k.file)) return k.sdl;
+    return name;
+}
+
 bool parse_binding(const std::string& text, Binding& b, std::string& why) {
     const std::string t = trim(text);
     if (lower(t) == "mouse") {
@@ -96,7 +116,7 @@ bool parse_binding(const std::string& text, Binding& b, std::string& why) {
             why = "key:" + name + " is kept for the program (Escape and F1 open the settings menu, F3 the frame times, F9 a capture, F11 is full screen)";
             return false;
         }
-        b = {Binding::kKey, 0, name};
+        b = {Binding::kKey, 0, key_from_file(name)};
         return true;
     }
     why = "'" + kind + "' isn't a kind of input (pad, key, mouse)";
@@ -134,7 +154,7 @@ bool key_reserved(const std::string& name) {
 std::string binding_text(const Binding& b) {
     switch (b.kind) {
         case Binding::kMouse: return "mouse";
-        case Binding::kKey: return "key:" + b.key;
+        case Binding::kKey: return "key:" + key_in_file(b.key);
         case Binding::kPad:
             if (const char* n = pad_button_name(b.pad)) return std::string("pad:") + n;
     }
@@ -248,6 +268,16 @@ host::Picture picture_of(const Settings& s) {
     return p;
 }
 
+double display_paced_hz(unsigned frame_rate, double display_hz) {
+    if (frame_rate != kFrameRateDisplay || !std::isfinite(display_hz) || display_hz <= 0.0) return 0.0;
+    // A display near 60 Hz, or one refreshing a whole number of times for each (120 Hz, 240 Hz): its pace.
+    for (int k = 1; k <= 4; ++k) {
+        const double hz = display_hz / k;
+        if (hz >= 59.5 && hz <= 60.5) return hz;
+    }
+    return 0.0;
+}
+
 const char* frame_rate_text(unsigned frame_rate) { return frame_rate == kFrameRateDisplay ? "display" : "original"; }
 const char* game_frame_rate_text(unsigned game_frame_rate) { return game_frame_rate == kGameFrameRate60 ? "60" : "original"; }
 
@@ -302,7 +332,10 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         const size_t eq = line.find('=');
         if (eq == std::string::npos) return fail("expected name = value");
         const std::string name = lower(trim(line.substr(0, eq)));
-        if (!section.empty() && section != "controls" && section != "?" && !scalar_seen.insert(section + "." + name).second)
+        // (Each of the DualShock's controls is checked by its own below; rumble, rumble_strength and stick_deadzone, as
+        // every other section's settings, here: a second line silently winning over the first was a mistake unsaid.)
+        const bool scalar = section != "controls" || name == "stick_deadzone" || name == "rumble" || name == "rumble_strength";
+        if (!section.empty() && scalar && section != "?" && !scalar_seen.insert(section + "." + name).second)
             return fail("'" + name + "' is set twice");
         if (section.empty()) return fail("'" + name + "' comes before any [section]");
         if (section == "?") return true;  // under a section that isn't one (said once, at its line)
@@ -424,7 +457,9 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         }
         if (section == "wheel") {
             std::string why;
-            if (!set_wheel_setting(s.wheel, name, v, why)) return fail(why);
+            // (A file's path as written: on Linux and macOS its case matters. Every other [wheel] value is a word or a
+            // device's GUID, read in lower case.)
+            if (!set_wheel_setting(s.wheel, name, name == "moza_sdk" ? std::string_view(value) : std::string_view(v), why)) return fail(why);
             return true;
         }
         if (section == "console") {

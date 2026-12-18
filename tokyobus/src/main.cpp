@@ -847,6 +847,7 @@ int run(int argc, char** argv) {
         uint64_t frames_logged = 0, vif1_logged = 0, vblanks_logged = 0;
         auto last = std::chrono::steady_clock::now();
         bool wait_wheel_release = false;
+        double paced_hz = -1.0, pace_checked = -1.0;
         while (!stop.load()) {
             const double t = clock_seconds(start);
             const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -913,6 +914,18 @@ int run(int argc, char** argv) {
                     unknown.clear();  // (only this table's: the list isn't kept growing over a session's changes)
                     controls = control_table(settings, key_code, unknown);
                     for (const std::string& k : unknown) qilin::rt::log("settings: no key named %s: its binding does nothing", k.c_str());
+                }
+            }
+            // [performance] frame_rate (settings.hpp): display paces the vertical blanks by a display near 60 Hz. Looked at
+            // twice a second: the menu changes it, and the window can move to another display.
+            if (pace_checked < 0.0 || wall - pace_checked >= 0.5) {
+                pace_checked = wall;
+                const double paced = display_paced_hz(settings.frame_rate, display.refresh_hz());
+                if (paced != paced_hz) {
+                    paced_hz = paced;
+                    const double hz = kernel::set_vblank_hz(paced > 0.0 ? paced : kVblankHz);
+                    qilin::rt::log("frame rate: vertical blanks at %.3f Hz (%s)", hz,
+                                   paced > 0.0 ? "the display's" : settings.frame_rate == kFrameRateDisplay ? "the console's: the display isn't near 60 Hz" : "the console's");
                 }
             }
             sound_out->set_focused(display.focused());
@@ -998,6 +1011,14 @@ int run(int argc, char** argv) {
             if (end_reached(wall)) kernel::request_exit(0);
         }
         menu.finish_pending_capture();
+        // Full screen switched (F11, Alt+Enter) since the menu last saved: kept for the next start, as the menu keeps it
+        // (Menu::save). It was lost when the game was closed without the menu being opened.
+        if (display.fullscreen() != settings.fullscreen) {
+            settings.fullscreen = display.fullscreen();
+            if (!save_settings(folder, settings))
+                qilin::rt::log("settings: full screen can't be kept for the next start (%s can't be written)",
+                               qilin::utf8_path(settings_file(folder)).c_str());
+        }
         // The game's threads keep running until the process ends (only the vertical blank and the sound hold them):
         // they go back to the software renderer before the Vulkan one and the display go.
         {

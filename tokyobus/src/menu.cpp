@@ -277,6 +277,10 @@ bool Menu::handle(const void* event) {
                 note_.clear();
             } else if (name && *name && !key_reserved(name)) {
                 bind({Binding::kKey, 0, name});
+            } else if (name && *name) {
+                // (Said, rather than nothing happening: the wait goes on for another key.)
+                note_ = std::string(name) + " is kept for the program (F1 and Esc: this menu, F3: frame times, F9: a capture, "
+                                            "F11: full screen): press another key.";
             }
         }
         return true;
@@ -721,7 +725,13 @@ void Menu::draw_menu() {
 
 void Menu::picture_page() {
     bool original = bool(s_.enhanced_display);
-    if (ImGui::Checkbox("Original", &original)) set_original_display(s_, original), render_changed();
+    if (ImGui::Checkbox("Original", &original)) {
+        set_original_display(s_, original);
+        render_changed();
+        // (Original sets the game's frame rate to its own, and unticking it puts the player's back: the game told, as the
+        // Performance page tells it. It went on at the frame rate it had.)
+        if (hooks_.game_frame_rate_changed) hooks_.game_frame_rate_changed(s_.game_frame_rate);
+    }
     if (original) {
         ImGui::TextWrapped("Resume the game to compare. Untick Original to use your display settings.");
         return;
@@ -865,11 +875,18 @@ void Menu::picture_page() {
 void Menu::performance_page() {
     ImGui::SeparatorText("Frame rate");
     {
+        // (Under Original, the frame rates are the game's own, and the player's come back when it's unticked: a change
+        // made here meanwhile would be lost, so none is offered.)
+        const bool original = bool(s_.enhanced_display);
+        if (original) ImGui::TextDisabled("Original is ticked on the Picture page: the game's own frame rates.");
+        ImGui::BeginDisabled(original);
         static const char* const kRates[] = {"Original (59.94 frames a second, an NTSC console's)", "The display's (a display near 60 Hz)"};
         int rate = s_.frame_rate == kFrameRateDisplay ? 1 : 0;
         if (ImGui::Combo("Frame rate", &rate, kRates, 2)) s_.frame_rate = rate ? kFrameRateDisplay : kFrameRateOriginal;
-        ImGui::TextDisabled(s_.frame_rate == kFrameRateDisplay ? "(no judder on a 60 Hz display; the game runs 0.1%% faster)"
-                                                               : "(the console's own pace)");
+        ImGui::TextDisabled(s_.frame_rate != kFrameRateDisplay ? "(the console's own pace)"
+                            : display_paced_hz(s_.frame_rate, display_.refresh_hz()) > 0.0
+                                ? "(no judder on a 60 Hz display; the game runs 0.1%% faster)"
+                                : "(this display isn't near 60 Hz: the console's own pace is kept)");
         static const char* const kGameRates[] = {"Original (30 while driving, 60 in the menus)", "60 (driving too)"};
         int game_rate = s_.game_frame_rate == kGameFrameRate60 ? 1 : 0;
         if (ImGui::Combo("Game's frame rate", &game_rate, kGameRates, 2)) {
@@ -879,6 +896,7 @@ void Menu::performance_page() {
         ImGui::TextDisabled(!hooks_.game_frame_rate_supported ? "(Tokyo Bus Guide 2 only: this game steps a fixed amount a picture)"
                             : s_.game_frame_rate == kGameFrameRate60 ? "(the game's own timing follows; a slower PC keeps the game's speed)"
                                                                      : "(the game's own)");
+        ImGui::EndDisabled();
     }
     ImGui::SeparatorText("Latency");
     ImGui::Checkbox("Vsync (off: the lowest latency, may tear)", &s_.vsync);

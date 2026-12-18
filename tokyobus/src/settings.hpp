@@ -124,6 +124,10 @@ Settings parse_settings_keeping_going(const std::string& text, std::vector<std::
 void set_original_display(Settings& s, bool original);
 // The file's text for the given settings, with comments explaining each part.
 std::string settings_text(const Settings& s);
+// The vertical blanks' pace for frame_rate (Hz): with display, the display's refresh where it is near 60 Hz (59.5 to 60.5,
+// or a whole multiple of such: a 120 Hz display paces at 60); 0 for the console's own (original, or a display that
+// isn't near 60 Hz: 75, 144 Hz, or not known).
+double display_paced_hz(unsigned frame_rate, double display_hz);
 // frame_rate as the file writes it ("original", "display").
 const char* frame_rate_text(unsigned frame_rate);
 // game_frame_rate as the file writes it ("original", "60").

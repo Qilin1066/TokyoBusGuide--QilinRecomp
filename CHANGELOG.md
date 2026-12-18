@@ -28,6 +28,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
   (`--per-file abc`, `--per-file -1`) is a usage error naming the option; an output file that can't be written gives the
   reason; `qilin --help` prints the help.
 
+- `tokyobus.ini` refuses `rumble`, `rumble_strength` or `stick_deadzone` set twice, naming the line, as it does every
+  other setting. Pressing F1, F3, F9 or F11 while binding a control says the key is kept for the program.
+
 ### Fixed
 
 - Android: leaving the app while a game was copying or building, then having it fail, no longer crashes the app;
@@ -66,6 +69,22 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - A damaged ELF whose section-name table is an empty section no longer crashes `qilin`, and a segment ending at 4 GiB
   is refused instead of being skipped silently. Interleaved or nameless ISO 9660 records, and a folder holding two
   files whose names differ only in case, are refused with a message instead of giving wrong bytes.
+- Keys whose names are a comma or `#` (the comma key, the `#` key on UK keyboards, the keypad's comma and `#`) bound in
+  the settings menu stay bound at the next start, instead of the controls going back to their defaults (`tokyobus.ini`
+  now spells them `key:Comma`, `key:Hash`, `key:Keypad Comma`, `key:Keypad Hash`).
+- The "frame rate: the display's" setting works: on a display at 60 Hz, or a multiple such as 120 Hz, the game is paced
+  by the display; on any other display it keeps the console's 59.94 frames a second, and the menu says so. It did
+  nothing before.
+- Ticking or unticking "Original" on the Picture page also switches Tokyo Bus Guide 2's frame rate, as it shows; while
+  Original is ticked the frame-rate choices are shown but can't be changed (a change there was lost).
+- Full screen switched with F11 or Alt+Enter is kept for the next start even if the settings menu wasn't opened.
+- The wheel's `moza_sdk` path in `tokyobus.ini` keeps its upper and lower case (Linux and macOS paths), and a path with
+  a `#` in it reads back.
+- Linux and macOS: a crash from the game's code nesting too deeply is reported in the log instead of the game
+  vanishing, and a fault during the fault report (or two at once) no longer starts a second report over the first.
+- Kernel calls: ReferSemaStatus with no status block no longer writes over guest address 0; CancelWakeupThread on a
+  deleted thread returns an error; SetupThread's argument count counts only the arguments that fit, and a stack outside
+  memory stops with a message; a polled timer's flags are current when read.
 - The shader build shows glslangValidator's errors when a shader doesn't compile (they were thrown away), and the
   packaging scripts print their usage when arguments are missing.
 - The Android APK's build accepts a version part with a leading zero (`0.2.08` was read as octal and failed) and

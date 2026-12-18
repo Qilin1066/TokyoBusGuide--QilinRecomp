@@ -23,8 +23,8 @@ running with this data folder" on stderr and in a message box (none with `TOKYOB
 | Section | Keys (default) |
 |---|---|
 | `[display]` | `preset` (original; low-end; desktop sets render 3x, anisotropy 16, SMAA), `fullscreen`, `monitor`, `scaling`, `smooth`, `look`, `scanlines`, `mask`, `render_resolution` (1; 1-4 or `window`), `aspect_ratio` (4:3; 16:9, 16:10, 21:9, 32:9, auto), `hud` (middle; edges, stretched), `hud_placement` (original; custom with `hud_inset_x`, `hud_inset_y` 0-25), `anisotropy` (1), `texture_packs` (true) and `dump_textures` (read, not used yet: the GS renderer has no texture packs), `smaa`, `fsr`, `sharpness` (80), `gpu` |
-| `[performance]` | `frame_rate` (original; display), `game_frame_rate` (original; 60: tbg2 only, docs/machine.md "Frame rate"), `vsync`, `low_latency`, `match_refresh`, `variable_refresh`, `performance_overlay` |
-| `[controls]` | `rumble` (true), `rumble_strength` (100), `stick_deadzone` (15), and one line per DualShock 2 control: a list of `pad:<button>`, `key:<name>`, `mouse` |
+| `[performance]` | `frame_rate` (original: the console's 59.94 Hz; display: the vertical blanks paced by a display near 60 Hz or a multiple, the console's pace kept on any other), `game_frame_rate` (original; 60: tbg2 only, docs/machine.md "Frame rate"), `vsync`, `low_latency`, `match_refresh`, `variable_refresh`, `performance_overlay` |
+| `[controls]` | `rumble` (true), `rumble_strength` (100), `stick_deadzone` (15), and one line per DualShock 2 control: a list of `pad:<button>`, `key:<name>`, `mouse` (the keys SDL names `,` and `#` written `key:Comma` and `key:Hash`, the keypad's `key:Keypad Comma` and `key:Keypad Hash`) |
 | `[sound]` | `volume` (100), `stereo` (true), `mute_unfocused`, `device` |
 | `[console]` | `time_zone` (540 minutes: Japan, the console's) |
 | `[wheel]` | the steering wheel (its axes and buttons, pedals, force feedback, `tbg2_mode` lgdev or pad): every key in `docs/wheels.md`, "Settings" |
@@ -65,8 +65,8 @@ name the settings and log files `tokyobus.ini` and `tokyobus.log`.
 
 ## The saves' history (`save_history.*`)
 
-As Toy Commander's and 18 Wheeler's, for a memory card that is a folder tree written in place (`memcards/card0` in the
-data folder, docs/iop.md). Before the card's first change in a run (`MemoryCards::set_before_change`), the whole folder
+As Toy Commander's and 18 Wheeler's, for a memory card that is a folder tree (`memcards/card0` in the data folder,
+docs/iop.md; a file being written goes to a pending copy that replaces it whole at the game's close or flush). Before the card's first change in a run (`MemoryCards::set_before_change`), the whole folder
 is copied, each file flushed to the disk, into `save-backups/card0/<microseconds>-<sequence>/` (through a `.tmp` name,
 renamed when complete; a copy cut short is removed at the next); an empty or missing card isn't copied. The five newest
 are kept. The Play page's "Save recovery" lists them ("Refresh previous saves"); "Restore and restart" saves the

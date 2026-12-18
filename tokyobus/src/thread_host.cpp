@@ -20,11 +20,47 @@
 #endif
 #include <windows.h>
 #include <process.h>
+#else
+#include <csignal>
+#include <cstdlib>
 #endif
 
 namespace tokyobus {
 
 namespace {
+
+#if !defined(_WIN32)
+// The thread's own stack for the fault handler (fault.cpp installs it with SA_ONSTACK): once this thread's stack is used
+// up (lifted calls nest as deeply as the game's), the report of it needs room of its own, or the program ends without a
+// word. SetThreadStackGuarantee is Windows' (below).
+class SignalStack {
+public:
+    SignalStack() {
+        memory_ = std::malloc(kBytes);
+        if (!memory_) return;
+        stack_t alternate{};
+        alternate.ss_sp = memory_;
+        alternate.ss_size = kBytes;
+        if (sigaltstack(&alternate, nullptr) != 0) {
+            std::free(memory_);
+            memory_ = nullptr;
+        }
+    }
+    ~SignalStack() {
+        if (!memory_) return;
+        stack_t off{};
+        off.ss_flags = SS_DISABLE;
+        sigaltstack(&off, nullptr);
+        std::free(memory_);
+    }
+    SignalStack(const SignalStack&) = delete;
+    SignalStack& operator=(const SignalStack&) = delete;
+
+private:
+    static constexpr size_t kBytes = size_t{256} << 10;
+    void* memory_ = nullptr;
+};
+#endif
 
 #if defined(_WIN32)
 unsigned __stdcall entry(void* arg) {
@@ -37,6 +73,8 @@ void* entry(void* arg) {
     // it the report of the overflow would overflow again and the program end without a word. Each thread's own.
     ULONG guarantee = 0x10000;
     SetThreadStackGuarantee(&guarantee);
+#else
+    const SignalStack signal_stack;
 #endif
     (*fn)();
     return {};
