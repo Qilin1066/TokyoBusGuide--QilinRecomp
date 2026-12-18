@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-18
+
 ### Changed
 
 - Android: one APK for both games, `TokyoBusGuide--QilinRecomp-X.Y.Z-android.apk`, instead of one per game, as the
