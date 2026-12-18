@@ -95,13 +95,13 @@ bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
         }
     }
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
-    changed |= ImGui::SliderFloat("Wheel rotation (lock to lock, as the wheel is set)", &s.rotation, 180.0f, 2520.0f,
+    changed |= ImGui::SliderFloat("Wheel rotation (lock to lock, as the wheel is set)", &s.rotation, 90.0f, 3600.0f,
                                   "%.0f degrees", ImGuiSliderFlags_AlwaysClamp);
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
-    changed |= ImGui::SliderFloat("Steering range (the wheel's turn for the bus's full lock)", &s.steering_range, 90.0f,
-                                  std::max(s.rotation, 90.0f), "%.0f degrees", ImGuiSliderFlags_AlwaysClamp);
+    changed |= ImGui::SliderFloat("Steering range (the wheel's turn for the bus's full lock)", &s.steering_range, 30.0f,
+                                  std::max(s.rotation, 30.0f), "%.0f degrees", ImGuiSliderFlags_AlwaysClamp);
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
-    changed |= ImGui::SliderFloat("Centre dead zone", &s.steering_deadzone, 0.0f, 20.0f, "%.1f degrees",
+    changed |= ImGui::SliderFloat("Centre dead zone", &s.steering_deadzone, 0.0f, 45.0f, "%.1f degrees",
                                   ImGuiSliderFlags_AlwaysClamp);
     changed |= ImGui::Checkbox("Turn the other way", &s.steering_invert);
     ImGui::SameLine();

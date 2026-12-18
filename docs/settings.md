@@ -83,8 +83,9 @@ and the request kept (said in the log). Checked by `tokyobus_save_history_test`.
 - `fault.*`: `report_faults(FaultContext)` installs the crash handler; `FaultContext` gives the guest memory's base and
   size, the lifted function table (to name the function a fault is in), a resolver for guarded pages and a thread
   describer. `TOKYOBUS_DUMP` writes a dump.
-- `trace.*`: `TOKYOBUS_TRACE=<vertical blanks>` records enter/leave, threads, waits, vertical blanks, DMA and frames to a
-  `TBGTRACE` file.
+- `trace.*`: the recorder for `TOKYOBUS_TRACE=<vertical blanks>` (enter/leave, threads, waits, vertical blanks, DMA
+  and frames to a `TBGTRACE` file). Not wired into the game yet: nothing calls `trace::start`, `at_vblank` or `note`,
+  so setting `TOKYOBUS_TRACE` records nothing.
 - `host_profile.*`: `TOKYOBUS_PROFILE` samples host threads and reports the busiest places
   (`TOKYOBUS_PROFILE_LINES`).
 - `texture_packs.*`: `pack_key(bytes_hash, psm, clut_hash)` names a GS texture by its contents, its pixel format and

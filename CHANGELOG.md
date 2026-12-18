@@ -104,6 +104,12 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Texture packs: a dump folder that can't be created, or a load folder that can't be read, is said once in the log
   instead of each texture failing silently. `TOKYOBUS_VU_RECORD` with a count of 0 is refused (it recorded until the
   disk was full), a failed recording write is reported, and a damaged recording can't ask for billions of entries.
+- "Cancel queued restore" on the Play page cancels everything pending: with one restore being applied and another
+  queued, it removed only the first, the menu said none was left, and the other still replaced the memory card at the
+  next start.
+- The wheel's settings page offers the same ranges as `tokyobus.ini` (rotation 90-3600 degrees, steering range from
+  30, centre dead zone up to 45): a value from the file outside the old sliders was cut down as soon as they were
+  touched.
 - The shader build shows glslangValidator's errors when a shader doesn't compile (they were thrown away), and the
   packaging scripts print their usage when arguments are missing.
 - The Android APK's build accepts a version part with a leading zero (`0.2.08` was read as octal and failed) and

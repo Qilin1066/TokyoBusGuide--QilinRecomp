@@ -156,6 +156,18 @@ int main(int argc, char** argv) {
     check(list.size() == 5 && saved(list[0].dir) == "save 7", "the card it replaced is kept, so the restore can be undone");
     check(tokyobus::apply_save_restore(root, error), "no request: nothing to do");
 
+    // Cancelling while one restore is being applied and another is queued cancels both: one press, nothing pending.
+    {
+        check(tokyobus::request_save_restore(root, list[1].dir, error), "a restore to cancel");
+        fs::rename(pending_request_path, root / "restore-save.applying.txt");
+        check(tokyobus::request_save_restore(root, list[2].dir, error), "another queued behind it");
+        const std::string kept = saved(card);
+        check(tokyobus::cancel_save_restore(root, error) && !tokyobus::save_restore_pending(root) &&
+                  !fs::exists(root / "restore-save.applying.txt") && !fs::exists(pending_request_path),
+              "one cancel leaves no restore pending");
+        check(saved(card) == kept && tokyobus::apply_save_restore(root, error), "the card untouched, nothing left to apply");
+    }
+
     // A request edited on Windows (a BOM, CRLF) keeps its meaning.
     {
         check(tokyobus::request_save_restore(root, list[0].dir, error), "a request to edit");
