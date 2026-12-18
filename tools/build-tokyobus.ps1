@@ -133,8 +133,8 @@ $cache = Join-Path $build "CMakeCache.txt"
 $madeWith = ""   # the compiler an existing build folder was set up for
 $madeClang = ""
 if (Test-Path -LiteralPath $cache) {
-    $generator = Select-String -Path $cache -Pattern "^CMAKE_GENERATOR:\w+=(.*)$" | Select-Object -First 1
-    $made = Select-String -Path $cache -Pattern "^CMAKE_CXX_COMPILER:\w+=(.*)$" | Select-Object -First 1
+    $generator = Select-String -LiteralPath $cache -Pattern "^CMAKE_GENERATOR:\w+=(.*)$" | Select-Object -First 1
+    $made = Select-String -LiteralPath $cache -Pattern "^CMAKE_CXX_COMPILER:\w+=(.*)$" | Select-Object -First 1
     if ($generator -and $generator.Matches[0].Groups[1].Value -match "^Visual Studio") {
         $madeWith = "msvc"   # (this script sets up Visual Studio's builds with its own compiler)
     } elseif ($made -and $made.Matches[0].Groups[1].Value -match "clang") {

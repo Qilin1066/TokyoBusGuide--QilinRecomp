@@ -79,8 +79,8 @@ device itself from your disc's `.iso`; no PC is needed.
 2. Open the app and choose your disc's `.iso` (it's copied into the app, which tells which game it is), tap
    **Build Tokyo Bus Guide** (or **Build Tokyo Bus Guide 2**; it takes a while), then **Play Tokyo Bus Guide**.
    Connect a game controller to play. If you have both discs, choose the other `.iso` too: each game keeps its own
-   build and saves. Keep the app open while it copies or builds (the screen stays on meanwhile): Android may end an
-   app left in the background, and the build with it. The copy needs as much free storage as the `.iso`, and the build
+   build and saves. A copy or build goes on if you switch to another app (a notification shows it while it runs;
+   the screen stays on while the app is open). The copy needs as much free storage as the `.iso`, and the build
    more room besides.
 3. If something goes wrong, **Save troubleshooting log** saves the last build's log or the last game's
    `tokyobus.log`, whichever is newer, for a problem report.
@@ -127,7 +127,9 @@ ctest --test-dir build -C Release
 
 F1 (or Esc; on a controller Back and Start together) opens the settings menu: picture (render resolution, aspect
 ratio including widescreen, HUD placement, anti-aliasing, FSR), frame rate, controls (DualShock 2 layout, bindings,
-rumble, dead zone), sound and the console's time zone. Settings are kept in `tokyobus.ini` in the per-user folder
+rumble, dead zone), a steering wheel and pedals (docs/wheels.md), sound and the console's time zone. Other keys: F3
+shows or hides the frame times, F9 saves a capture of the next frames for a problem report (`captures/capture-<date>-<time>.tar` in the per-user folder below), F11 or Alt+Enter switches
+full screen; none of these, nor Esc and F1, can be bound to the game's buttons. Settings are kept in `tokyobus.ini` in the per-user folder
 `qilin/tokyobus1` or `qilin/tokyobus2` (`%LOCALAPPDATA%` on Windows, `~/.local/share` on Linux,
 `~/Library/Application Support` on macOS). `docs/settings.md` lists every key.
 

@@ -80,7 +80,7 @@ public final class LauncherActivity extends Activity {
         TextView instruction = new TextView(this);
         instruction.setText("Choose your own Japanese disc, copied to an ISO file: Tokyo Bus Guide SLPM-65032 "
             + "version 1.04, or Tokyo Bus Guide 2 SLPM-65982 version 1.02. The app tells which game it is; then "
-            + "build that game on this device (keep the app open while it builds). With both discs, add each: "
+            + "build that game on this device (it goes on in the background; a notification shows it). With both discs, add each: "
             + "every game keeps its own build and saves. Connect a game controller to play.");
         instruction.setPadding(0, 8, 0, 12); view.addView(instruction);
         choose = new Button(this); choose.setAllCaps(false); view.addView(choose);
@@ -130,6 +130,7 @@ public final class LauncherActivity extends Activity {
     private static void setProgress(String text) {
         MAIN.post(() -> {
             progress = text;
+            if (busy) WorkService.progress(text);
             LauncherActivity screen = shown;
             if (busy && screen != null && !screen.isDestroyed()) screen.status.setText(text);
         });
@@ -140,6 +141,7 @@ public final class LauncherActivity extends Activity {
         MAIN.post(() -> {
             busy = false;
             progress = "";
+            WorkService.stop();
             if (title != null) pendingMessage = new String[] { title, text };
             LauncherActivity screen = shown;
             if (screen != null && !screen.isDestroyed()) {
@@ -151,6 +153,9 @@ public final class LauncherActivity extends Activity {
     private void begin(String text) {
         busy = true;
         progress = text;
+        // The work goes on with the player in another app (or the screen off): WorkService keeps the
+        // process from being ended as an idle background app's would be.
+        WorkService.start(this, text);
         update();
     }
     private void showPendingMessage() {
