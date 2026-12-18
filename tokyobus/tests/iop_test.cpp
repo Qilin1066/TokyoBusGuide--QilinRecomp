@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <cmath>
 #include <string>
 #include <string_view>
@@ -623,10 +624,12 @@ void test_memcard(const fs::path& work) {
     CHECK(call(6, first_data) == 2);
     CHECK(call(3, words({0}, 0x30)) == kMcOk);
     CHECK(fs::file_size(root / "OVERWRITE") == 2);
-    CHECK(call(2, name(0, 0x201, "/OVERWRITE")) == 0 && fs::file_size(root / "OVERWRITE") == 0);
+    // Created over: emptied for the handle, the save on the card until the close.
+    CHECK(call(2, name(0, 0x201, "/OVERWRITE")) == 0 && fs::file_size(root / "OVERWRITE") == 2);
+    CHECK(call(4, words({0, 0, 0, 0, 0, 2}, 0x30)) == 0);
     CHECK(call(4, words({0, 0, 0, 0, 0x7FFFFFFF, 0}, 0x30)) == 0x7FFFFFFF);
     CHECK(call(4, words({0, 0, 0, 0, 1, 1}, 0x30)) == 0);
-    CHECK(call(3, words({0}, 0x30)) == kMcOk);
+    CHECK(call(3, words({0}, 0x30)) == kMcOk && fs::file_size(root / "OVERWRITE") == 0);
 
     // Test space accounting with a nearly full, separate card. The host creates the fixture without opening a guest handle.
     Config space_cfg;
@@ -653,8 +656,10 @@ void test_memcard(const fs::path& work) {
     CHECK(space_call(4, words({data_file, 0, 0, 0, 700, 0}, 0x30)) == 700);
     CHECK(space_call(6, words({data_file}, 0x30)) == 0 && mutations == 0);
     const auto growth = words({data_file, 0, 0, 200, 0, 0, 0x00210000}, 0x30);
-    CHECK(space_call(6, growth) == 200 && fs::file_size(card / "DATA") == 900);
-    CHECK(space_call(6, growth) == kMcFull && fs::file_size(card / "DATA") == 900 && mutations == 1);
+    CHECK(space_call(6, growth) == 200 && fs::file_size(card / "DATA") == 700);  // pending until the close
+    CHECK(space_call(4, words({data_file, 0, 0, 0, 0, 2}, 0x30)) == 900);
+    // The card full: the handle is closed and its unfinished save dropped, the card's copy kept whole.
+    CHECK(space_call(6, growth) == kMcFull && fs::file_size(card / "DATA") == 700 && mutations == 1);
     CHECK(space_call(3, words({data_file}, 0x30)) == kMcDenied);
 
     Config invalid_cfg;
@@ -728,6 +733,77 @@ void test_memcard(const fs::path& work) {
     CHECK(call(0xD, name(0, 0, "/*", 0, 1)) == kMcDenied);
     CHECK(call(0xD, name(0, 1, "/*", 0x00240000, 1)) == 1);
     CHECK(ee.r32(0) == 0xFEEDCAFE);
+}
+
+// A save is never written in place: the file keeps its previous contents until the game closes (or flushes) the
+// handle, so a run that ends in the middle of a save (a crash, the window closed) leaves the last save whole.
+void test_memcard_pending(const fs::path& work) {
+    Config cfg;
+    cfg.memory_cards = work / "pending-cards";
+    const fs::path root = cfg.memory_cards / "card0";
+    auto name = [](uint32_t flags, const std::string& n) {
+        auto v = words({0, 0, flags}, 0x414);
+        put_str(v, 0x14, n);
+        return v;
+    };
+    auto head_write = [](int32_t fd, std::string_view bytes) {  // sceMcWrite with the data all in the head
+        auto v = words({static_cast<uint32_t>(fd), 0, 0, 0, 0, static_cast<uint32_t>(bytes.size())}, 0x30);
+        std::memcpy(v.data() + 0x20, bytes.data(), bytes.size());
+        return v;
+    };
+    auto file_text = [](const fs::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    auto pending_files = [&] {
+        size_t n = 0;
+        for (const auto& e : fs::directory_iterator(cfg.memory_cards))
+            if (e.path().filename().string().starts_with(".qilin-mc-pending-")) ++n;
+        return n;
+    };
+    {
+        FakeEe ee(cfg);
+        ee.iop->load_module("cdrom0:\\MODULES\\MCSERV.IRX", "");
+        auto call = [&](uint32_t fn, const std::vector<uint8_t>& send) {
+            std::vector<uint8_t> recv(0xC);
+            ee.iop->rpc_call(0x80000400, fn, send, recv);
+            return static_cast<int32_t>(rd32(recv.data()));
+        };
+        // Names a host can't store as they are: no entry (not a path conversion that stops the program).
+        CHECK(call(2, name(0x203, "/BAD\xFF" "NAME")) == kMcNoEntry);
+        CHECK(call(2, name(0x203, "/\xC0\xAF" "X")) == kMcNoEntry);  // an overlong "/"
+        CHECK(call(2, name(0x203, "/WHAT?")) == kMcNoEntry && call(2, name(0x40, "/A\x01")) == kMcNoEntry);
+        CHECK(call(2, name(0x40, "/\xE3\x82\xBB\xE3\x83\xBC\xE3\x83\x96")) == kMcOk);  // UTF-8 is a name like any
+        CHECK(fs::is_directory(root / fs::path(u8"セーブ")));
+        int32_t fd = call(2, name(0x203, "/SAVE"));
+        CHECK(fd == 0 && call(6, head_write(fd, "first")) == 5);
+        CHECK(fs::file_size(root / "SAVE") == 0);
+        CHECK(call(3, words({0}, 0x30)) == kMcOk && file_text(root / "SAVE") == "first" && pending_files() == 0);
+
+        fd = call(2, name(0x203, "/SAVE"));
+        CHECK(fd == 0 && file_text(root / "SAVE") == "first");
+        CHECK(call(6, head_write(fd, "second!!")) == 8 && file_text(root / "SAVE") == "first" && pending_files() == 1);
+        // Another handle reads what the game wrote, as on the card.
+        const int32_t reader = call(2, name(1, "/SAVE"));
+        CHECK(reader == 1);
+        CHECK(call(5, words({1, 0, 0, 16, 0, 0, 0x00220000, 0}, 0x30)) == 8);
+        CHECK(std::memcmp(ee.ram.data() + 0x00220000, "second!!", 8) == 0);
+        CHECK(call(4, words({1, 0, 0, 0, 0, 2}, 0x30)) == 8);
+        CHECK(call(3, words({1}, 0x30)) == kMcOk && file_text(root / "SAVE") == "first");
+        // sceMcFlush: the writes so far are saved; the handle stays open for more.
+        CHECK(call(0xA, words({0}, 0x30)) == kMcOk && file_text(root / "SAVE") == "second!!" && pending_files() == 0);
+        CHECK(call(6, head_write(fd, "+more")) == 5 && file_text(root / "SAVE") == "second!!");
+        // The run ends here, the handle still open: the unfinished save is dropped.
+    }
+    CHECK(file_text(root / "SAVE") == "second!!" && pending_files() == 0);
+
+    // A copy left by a run that was killed: dropped when mcserv starts, the save untouched.
+    std::ofstream(cfg.memory_cards / ".qilin-mc-pending-0-9", std::ios::binary) << "torn";
+    {
+        FakeEe ee(cfg);
+        ee.iop->load_module("cdrom0:\\MODULES\\MCSERV.IRX", "");
+        CHECK(pending_files() == 0 && file_text(root / "SAVE") == "second!!");
+    }
 }
 
 void test_lgdev() {
@@ -1153,6 +1229,15 @@ int fatal_case(const fs::path& work, std::string_view name) {
         ee.call(ncmd, 1, words({29, 3, 0x00140000, 0, 0, 0}, 0x18), 0);  // one sector remains, three asked for
     } else if (name == "chain-past-end") {
         ee.call(ncmd, 0xF, words({30, 1, 0x00140000, UINT32_MAX}, 0x314), 0);
+    } else if (name == "rpc-huge-receive") {
+        // An RPC call whose receive size runs past the EE's memory stops with a message, not a failed allocation.
+        std::vector<uint8_t> p(0x40);
+        wr32(p.data() + 0x1C, FakeEe::kClient);
+        wr32(p.data() + 0x20, 1);
+        wr32(p.data() + 0x28, FakeEe::kRecv);
+        wr32(p.data() + 0x2C, 0xFFFFFF00u);
+        wr32(p.data() + 0x34, ncmd.server);
+        ee.send(kCmdRpcCall, p);
     } else if (name == "lgdev-short-receive") {
         // lgDevRead's position goes at +0x70 of the receive buffer: one shorter than that stops the game.
         ee.iop->load_module("cdrom0:\\MODULES\\LGDEV.IRX;1", "");
@@ -1273,6 +1358,7 @@ int main(int argc, char** argv) {
     test_disc(iso);
     test_protocol(iso, work);
     test_memcard(work);
+    test_memcard_pending(work);
     test_lgdev();
     test_fileio_3000(iso);
     test_cdvd_extras(iso);

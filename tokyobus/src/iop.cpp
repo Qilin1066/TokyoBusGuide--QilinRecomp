@@ -497,6 +497,11 @@ void Iop::handle_packet(const uint8_t* p) {
         if (send_size > s.server.buffer_size)
             rt::fatal("IOP: RPC call to server 0x%08x sends %u bytes, more than its %u-byte buffer", s.server.id,
                       send_size, s.server.buffer_size);
+        // The receive buffer is the EE's: checked before its size is allocated (a corrupt request would otherwise ask
+        // for up to 4 GiB here and stop the program with no message).
+        if ((receive != 0 || recv_size > (32u << 20)) && !ee_range(receive, recv_size))
+            rt::fatal("IOP: RPC call to server 0x%08x function 0x%x answers into EE 0x%08x (+%u bytes), outside the EE's "
+                      "32 MiB", s.server.id, rd32(p + 0x20), receive, recv_size);
         RpcCall call{*this, s.server.id, rd32(p + 0x20), std::span<const uint8_t>(iop_ptr(s.buff, send_size), send_size),
                      std::vector<uint8_t>(recv_size), 0, true, {}, {}};
         if (trace_rpc()) {

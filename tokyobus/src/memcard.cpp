@@ -6,10 +6,20 @@
 #include <cstring>
 #include <ctime>
 #include <optional>
+#include <cstdio>
 #include <string_view>
 #include <system_error>
+#include <thread>
+#include <utility>
+
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "iop.hpp"
+#include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 
 namespace tokyobus::iop {
@@ -36,7 +46,49 @@ static void host_refused(const char* what, const fs::path& path, const std::erro
             utf8_of(path).c_str(), ec ? ": " : "", ec ? ec.message().c_str() : "");
 }
 
+// The pending copies of files being written (memcard.hpp), beside the cards in the save folder.
+inline constexpr std::string_view kPendingPrefix = ".qilin-mc-pending-";
+
+// A file's bytes on the disk (not only in the system's cache) before it replaces a save.
+static bool flush_to_disk(const fs::path& path) {
+    std::FILE* f = qilin::open_file(path, "r+b");
+    if (!f) return false;
+#if defined(_WIN32)
+    const bool ok = std::fflush(f) == 0 && _commit(_fileno(f)) == 0;
+#else
+    const bool ok = std::fflush(f) == 0 && fsync(fileno(f)) == 0;
+#endif
+    return std::fclose(f) == 0 && ok;
+}
+
+// On Windows a file another program has open for a moment (a virus scanner, a backup tool) refuses to be replaced:
+// tried again for a while.
+static void rename_retrying(const fs::path& from, const fs::path& to, std::error_code& ec) {
+    fs::rename(from, to, ec);
+#if defined(_WIN32)
+    for (int attempt = 0; ec && attempt < 10; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        fs::rename(from, to, ec);
+    }
+#endif
+}
+
 MemoryCards::MemoryCards(Iop& iop) : iop_(iop) {}
+
+MemoryCards::~MemoryCards() {
+    for (auto& [fd, h] : handles_) discard(h);
+}
+
+void MemoryCards::drop_stale_pending() const {
+    std::error_code ec;
+    for (fs::directory_iterator it(iop_.config().memory_cards, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code status_error;
+        if (!utf8_of(it->path().filename()).starts_with(kPendingPrefix) || !it->is_regular_file(status_error)) continue;
+        rt::log("IOP: memory card: a save cut short in an earlier run was dropped (%s): the card kept the save before it",
+                utf8_of(it->path().filename()).c_str());
+        fs::remove(it->path(), status_error);
+    }
+}
 
 bool MemoryCards::changing() {
     if (changed_) return true;
@@ -45,6 +97,8 @@ bool MemoryCards::changing() {
 }
 
 void MemoryCards::reset() {
+    // An IOP reboot: what the game wrote and was told was written stays written.
+    for (auto& [fd, h] : handles_) commit(h);
     handles_.clear();
     cwd_ = {"/", "/"};
     reported_ = {};
@@ -54,6 +108,67 @@ void MemoryCards::reset() {
 
 fs::path MemoryCards::card_folder(unsigned port) const {
     return iop_.config().memory_cards / (port == 0 ? "card0" : "card1");
+}
+
+fs::path MemoryCards::backing(const Handle& h) const {
+    const auto relative = h.host.lexically_relative(card_folder(h.port)).generic_u8string();
+    if (relative.empty() || relative == u8".." || relative.starts_with(u8"../")) return {};
+    const std::string path = relative == u8"." ? "/" : "/" + std::string(relative.begin(), relative.end());
+    return host_of(h.port, path);
+}
+
+fs::path MemoryCards::content(const Handle& h) const {
+    for (const auto& [fd, other] : handles_)
+        if (!other.pending.empty() && other.port == h.port && other.host == h.host) return other.pending;
+    return backing(h);
+}
+
+bool MemoryCards::stage(Handle& h, bool empty) {
+    if (!h.pending.empty()) return true;
+    const fs::path host = backing(h);
+    if (host.empty()) return false;
+    std::error_code ec;
+    fs::path copy;
+    for (;;) {
+        copy = iop_.config().memory_cards /
+               (std::string(kPendingPrefix) + std::to_string(h.port) + "-" + std::to_string(pending_serial_++));
+        const bool taken = fs::exists(copy, ec);
+        if (ec) return false;
+        if (!taken) break;
+    }
+    if (empty) {
+        std::ofstream stream(copy, std::ios::binary | std::ios::trunc);
+        if (!stream) {
+            host_refused("start writing", host);
+            return false;
+        }
+    } else if (!fs::copy_file(host, copy, ec)) {
+        host_refused("start writing", host, ec);
+        fs::remove(copy, ec);
+        return false;
+    }
+    h.pending = std::move(copy);
+    return true;
+}
+
+bool MemoryCards::commit(Handle& h) {
+    if (h.pending.empty()) return true;
+    const fs::path copy = std::exchange(h.pending, {});
+    const fs::path host = backing(h);
+    std::error_code ec;
+    if (!host.empty() && flush_to_disk(copy)) {
+        rename_retrying(copy, host, ec);
+        if (!ec) return true;
+    }
+    host_refused("save", host.empty() ? h.host : host, ec);
+    fs::remove(copy, ec);
+    return false;
+}
+
+void MemoryCards::discard(Handle& h) {
+    if (h.pending.empty()) return;
+    std::error_code ec;
+    fs::remove(std::exchange(h.pending, {}), ec);
 }
 
 static uint64_t file_clusters(uint64_t size) {
@@ -138,6 +253,20 @@ static bool format_card(const fs::path& root) {
     return false;
 }
 
+uint64_t MemoryCards::pending_clusters(unsigned port, const Handle* except) const {
+    uint64_t total = 0;
+    for (const auto& [fd, h] : handles_) {
+        if (&h == except || h.pending.empty() || h.port != port) continue;
+        std::error_code ec;
+        const uint64_t now = file_clusters(fs::file_size(h.pending, ec));
+        if (ec) continue;
+        const fs::path host = backing(h);
+        const uint64_t before = host.empty() ? 0 : file_clusters(fs::file_size(host, ec));
+        if (!ec && now > before) total += now - before;
+    }
+    return total;
+}
+
 uint32_t MemoryCards::free_clusters(unsigned port) const {
     std::error_code ec;
     const fs::path root = card_folder(port);
@@ -148,9 +277,32 @@ uint32_t MemoryCards::free_clusters(unsigned port) const {
     return used >= kTotalClusters ? 0 : kTotalClusters - used;
 }
 
+// A name the card can hold that every host stores as it is: no separators, no control characters or characters
+// Windows refuses in a file name, and valid UTF-8 (on Windows a name that isn't can't become a path at all: the
+// conversion throws and the program would stop without a word). The game is told there is no such entry.
 static bool card_name(std::string_view name) {
-    return !name.empty() && name != "." && name != ".." && name.size() <= 32 &&
-           name.find_first_of("/\\:") == std::string_view::npos;
+    if (name.empty() || name == "." || name == ".." || name.size() > 32) return false;
+    for (size_t i = 0; i < name.size();) {
+        const auto c = static_cast<unsigned char>(name[i]);
+        if (c < 0x80) {
+            if (c < 0x20 || c == 0x7F || std::string_view("/\\:*?\"<>|").find(static_cast<char>(c)) != std::string_view::npos)
+                return false;
+            ++i;
+            continue;
+        }
+        // The first continuation byte's range rules out overlong forms, surrogates and code points past U+10FFFF.
+        unsigned length = 0, low = 0x80, high = 0xBF;
+        if (c >= 0xC2 && c <= 0xDF) length = 2;
+        else if (c >= 0xE0 && c <= 0xEF) length = 3, low = c == 0xE0 ? 0xA0 : 0x80, high = c == 0xED ? 0x9F : 0xBF;
+        else if (c >= 0xF0 && c <= 0xF4) length = 4, low = c == 0xF0 ? 0x90 : 0x80, high = c == 0xF4 ? 0x8F : 0xBF;
+        if (!length || i + length > name.size()) return false;
+        for (unsigned k = 1; k < length; ++k) {
+            const auto n = static_cast<unsigned char>(name[i + k]);
+            if (n < (k == 1 ? low : 0x80u) || n > (k == 1 ? high : 0xBFu)) return false;
+        }
+        i += length;
+    }
+    return true;
 }
 
 bool MemoryCards::resolve(unsigned port, const std::string& name, std::string& out) const {
@@ -234,16 +386,22 @@ int32_t MemoryCards::open(unsigned port, unsigned slot, const std::string& name,
                 if (!*spare && free_clusters(port) == 0) return kMcFull;
             }
             if (!changing()) return kMcDenied;
-            std::ofstream stream(host, std::ios::binary | std::ios::trunc);
-            if (!stream) {
-                host_refused("create", host);
-                return kMcDenied;
+            if (!exists) {  // (an existing file is emptied in its pending copy: the save stays until the close)
+                std::ofstream stream(host, std::ios::binary | std::ios::trunc);
+                if (!stream) {
+                    host_refused("create", host);
+                    return kMcDenied;
+                }
             }
         }
     }
     int32_t fd = 0;
     while (handles_.contains(fd)) ++fd;
-    handles_.emplace(fd, Handle{port, host, flags, 0, directory});
+    Handle& handle = handles_.emplace(fd, Handle{port, host, flags, 0, directory, {}}).first->second;
+    if (!directory && exists && (flags & kMcCreate) && !stage(handle, true)) {
+        handles_.erase(fd);
+        return kMcDenied;
+    }
     return fd;
 }
 
@@ -313,15 +471,19 @@ int32_t MemoryCards::get_dir(RpcCall& c) {
             all.push_back({"..", true, 0, dir_time});
         }
         std::vector<Entry> sorted;
-        for (const auto& e : fs::directory_iterator(host, ec)) {
-            const auto status = e.symlink_status(ec);
-            if (ec || !(fs::is_directory(status) || fs::is_regular_file(status))) continue;
-            Entry en{utf8_of(e.path().filename()), fs::is_directory(status), 0, e.last_write_time(ec)};
-            if (ec || !card_name(en.name)) continue;
-            if (!en.directory) en.size = static_cast<uint32_t>(e.file_size(ec));
-            if (ec) continue;
+        // (Incremented with an error code: the range-for's increment throws when the folder changes under it.)
+        for (fs::directory_iterator it(host, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code entry_error;
+            const auto& e = *it;
+            const auto status = e.symlink_status(entry_error);
+            if (entry_error || !(fs::is_directory(status) || fs::is_regular_file(status))) continue;
+            Entry en{utf8_of(e.path().filename()), fs::is_directory(status), 0, e.last_write_time(entry_error)};
+            if (entry_error || !card_name(en.name)) continue;
+            if (!en.directory) en.size = static_cast<uint32_t>(e.file_size(entry_error));
+            if (entry_error) continue;
             sorted.push_back(std::move(en));
         }
+        if (ec) return kMcNoEntry;
         std::ranges::sort(sorted, {}, &Entry::name);
         all.insert(all.end(), sorted.begin(), sorted.end());
         for (const Entry& e : all)
@@ -342,13 +504,9 @@ void MemoryCards::mcserv(RpcCall& c) {
         const auto it = handles_.find(static_cast<int32_t>(fd));
         return it == handles_.end() ? nullptr : &it->second;
     };
-    const auto backing = [&](const Handle& h) {
-        const auto relative = h.host.lexically_relative(card_folder(h.port)).generic_u8string();
-        if (relative.empty() || relative == u8".." || relative.starts_with(u8"../")) return fs::path{};
-        const std::string path = relative == u8"." ? "/" : "/" + std::string(relative.begin(), relative.end());
-        return host_of(h.port, path);
-    };
+    // mcman closes a handle an I/O error hits: its unfinished writes are dropped, the file keeps its last save.
     const auto fail_io = [&](int32_t error) {
+        if (Handle* h = handle(c.arg(0))) discard(*h);
         handles_.erase(static_cast<int32_t>(c.arg(0)));
         result(error);
     };
@@ -385,9 +543,14 @@ void MemoryCards::mcserv(RpcCall& c) {
     case 0x02:  // sceMcOpen (and sceMcMkdir, flag 0x40): name param {port, slot, flags, -, -, name[1024]}
         result(open(c.arg(0), c.arg(4), c.str(0x14, 1024), c.arg(8)));
         return;
-    case 0x03:  // sceMcClose: desc {fd}
-        result(handles_.erase(static_cast<int32_t>(c.arg(0))) ? kMcOk : kMcDenied);
+    case 0x03: {  // sceMcClose: desc {fd}: the handle's writes replace the file
+        const auto it = handles_.find(static_cast<int32_t>(c.arg(0)));
+        if (it == handles_.end()) { result(kMcDenied); return; }
+        const bool saved = commit(it->second);
+        handles_.erase(it);
+        result(saved ? kMcOk : kMcDenied);
         return;
+    }
     case 0x04: {  // sceMcSeek: desc {fd, -, -, -, offset, origin}
         Handle* h = handle(c.arg(0));
         if (!h) { result(kMcDenied); return; }
@@ -396,7 +559,7 @@ void MemoryCards::mcserv(RpcCall& c) {
         switch (c.arg(0x14)) {
         case 0: break;
         case 2: {
-            const auto host = backing(*h);
+            const auto host = h->directory ? backing(*h) : content(*h);
             if (host.empty()) { result(kMcNoEntry); return; }
             if (h->directory) {
                 pos += 2;  // "." and ".." are directory entries as well.
@@ -419,7 +582,7 @@ void MemoryCards::mcserv(RpcCall& c) {
     case 0x05: {  // sceMcRead: desc {fd, -, -, size, -, -, EE buffer, EE fix-up record}
         Handle* h = handle(c.arg(0));
         if (!h || !(h->flags & kMcRead)) { result(kMcDenied); return; }
-        const auto host = backing(*h);
+        const auto host = content(*h);
         if (host.empty()) { fail_io(kMcNoEntry); return; }
         const uint64_t size = fs::file_size(host, ec);
         if (ec) { fail_io(kMcNoEntry); return; }
@@ -464,12 +627,16 @@ void MemoryCards::mcserv(RpcCall& c) {
             const uint8_t* p = iop_.ee_ptr(input, rest);
             data.insert(data.end(), p, p + rest);
         }
-        const uint64_t old = fs::file_size(host, ec);
+        const uint64_t saved = fs::file_size(host, ec);  // the file as the card holds it now
         if (ec) { fail_io(kMcNoEntry); return; }
-        const uint64_t final_size = std::max(old, h->pos + uint64_t(data.size()));
-        if (file_clusters(final_size) - file_clusters(old) > free_clusters(h->port)) { fail_io(kMcFull); return; }
+        const uint64_t current = h->pending.empty() ? saved : fs::file_size(h->pending, ec);
+        if (ec) { fail_io(kMcDenied); return; }
+        const uint64_t final_size = std::max(current, h->pos + uint64_t(data.size()));
+        const uint64_t growth = file_clusters(final_size) > file_clusters(saved) ? file_clusters(final_size) - file_clusters(saved) : 0;
+        if (growth + pending_clusters(h->port, h) > free_clusters(h->port)) { fail_io(kMcFull); return; }
         if (!changing()) { result(kMcDenied); return; }
-        std::fstream out(host, std::ios::binary | std::ios::in | std::ios::out);
+        if (!stage(*h, false)) { fail_io(kMcDenied); return; }
+        std::fstream out(h->pending, std::ios::binary | std::ios::in | std::ios::out);
         out.seekp(h->pos);
         out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
         out.close();
@@ -482,7 +649,13 @@ void MemoryCards::mcserv(RpcCall& c) {
         result(static_cast<int32_t>(data.size()));
         return;
     }
-    case 0x0A: result(handle(c.arg(0)) ? kMcOk : kMcDenied); return;  // sceMcFlush
+    case 0x0A: {  // sceMcFlush: the writes so far replace the file (the handle stays open)
+        Handle* h = handle(c.arg(0));
+        if (!h) { result(kMcDenied); return; }
+        if (!commit(*h)) { fail_io(kMcDenied); return; }
+        result(kMcOk);
+        return;
+    }
     case 0x0C: {  // sceMcChdir: name param {port, slot, -, -, EE buffer for the new directory, name}
         const unsigned port = c.arg(0);
         if (!inserted(port, c.arg(4))) { result(kMcNoCard); return; }
@@ -570,6 +743,8 @@ void MemoryCards::mcserv(RpcCall& c) {
             return;
         }
         rt::log("IOP: memory card %u %s", port + 1, c.fn == 0x10 ? "formatted" : "unformatted (emptied)");
+        for (auto& [fd, h] : handles_)
+            if (h.port == port) discard(h);
         std::erase_if(handles_, [port](const auto& entry) { return entry.second.port == port; });
         cwd_[port] = "/";
         dir_rest_.clear();
@@ -597,6 +772,7 @@ void MemoryCards::mcserv(RpcCall& c) {
 
 void MemoryCards::install_mcserv() {
     reset();
+    drop_stale_pending();
     iop_.add_server({0x80000400, 0x420, [this](RpcCall& c) { mcserv(c); }, "mcserv"});
 }
 

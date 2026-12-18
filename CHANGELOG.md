@@ -85,6 +85,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Kernel calls: ReferSemaStatus with no status block no longer writes over guest address 0; CancelWakeupThread on a
   deleted thread returns an error; SetupThread's argument count counts only the arguments that fit, and a stack outside
   memory stops with a message; a polled timer's flags are current when read.
+- A save interrupted by a crash, a full disk or closing the window no longer leaves a broken or emptied save: the
+  memory card keeps the previous save until the game finishes writing the new one (a pending copy replaces the file
+  whole at the game's close or flush; one left by a killed run is dropped at the next start). Opening an existing save
+  to rewrite it no longer empties it at once, and sceMcFlush saves the writes so far.
+- Saving to a memory card file name the computer can't store (not UTF-8, or a character Windows refuses) no longer
+  closes the program: the game is told the file isn't there.
+- Steering wheels with the axis inverted (`steering_invert`), or with `force_invert` on wheels whose driver only has a
+  constant force: the centring spring no longer pushes the wheel to full lock, and the game's forces go the right way.
+- A steering wheel still steers when the computer's force feedback support can't start.
+- A damaged RPC request asking for a huge answer stops with a message instead of a failed allocation.
 - The shader build shows glslangValidator's errors when a shader doesn't compile (they were thrown away), and the
   packaging scripts print their usage when arguments are missing.
 - The Android APK's build accepts a version part with a leading zero (`0.2.08` was read as octal and failed) and

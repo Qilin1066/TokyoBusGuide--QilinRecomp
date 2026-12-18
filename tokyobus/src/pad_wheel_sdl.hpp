@@ -87,6 +87,7 @@ private:
     float pedal(const PedalSettings& p, size_t which);
 
     WheelSettings settings_;
+    Uint32 started_ = 0;  // the SDL parts this started (SDL_INIT_JOYSTICK, SDL_INIT_HAPTIC)
     std::vector<std::unique_ptr<Device>> devices_;
     int joystick_count_ = -1;
     WheelState last_;
