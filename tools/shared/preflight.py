@@ -310,8 +310,15 @@ def load_compile_db(path: Path) -> dict[str, list[Entry]]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         raise Error(f"{path}: {e}")
+    # (Checked: another JSON file given as the database, or a cut-short one, ended in a traceback.)
+    if not isinstance(data, list):
+        raise Error(f"{path}: not a compile database (a JSON list of entries)")
     db: dict[str, list[Entry]] = {}
-    for item in data:
+    for number, item in enumerate(data):
+        if (not isinstance(item, dict) or not isinstance(item.get("directory", ""), str) or
+                not isinstance(item.get("file", ""), str) or not isinstance(item.get("command", ""), str) or
+                not isinstance(item.get("arguments") or [], list)):
+            raise Error(f"{path}: entry {number} isn't a compile database entry")
         directory = item.get("directory", "")
         args = item.get("arguments") or split_command(item.get("command", ""))
         file = item.get("file", "")

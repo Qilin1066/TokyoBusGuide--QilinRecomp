@@ -231,6 +231,12 @@ def write_atomic(path: Path, data: bytes, mode_from: Path | None = None) -> None
             temporary.write(data)
         if mode_from is not None:
             pending.chmod(stat.S_IMODE(mode_from.stat().st_mode))
+        elif os.name != "nt":
+            # A new file as any other the user makes (NamedTemporaryFile's are 0600: a first
+            # --record was unreadable to a CI container or another user of the checkout).
+            umask = os.umask(0)
+            os.umask(umask)
+            pending.chmod(0o666 & ~umask)
         os.replace(pending, path)
     finally:
         pending.unlink(missing_ok=True)
@@ -257,6 +263,7 @@ def compare(found: dict[str, str], record: dict[str, str]) -> list[str]:
 
 def check(roots: list[Path], include_planned: bool) -> int:
     failed = False
+    setup_error = False  # a checkout with no manifest or marker: exit 2, as the docstring says, not 1
     manifests = {}
     for root in roots:
         try:
@@ -265,7 +272,7 @@ def check(roots: list[Path], include_planned: bool) -> int:
         except Error as e:
             print(f"{e} (not adopted yet?)")
             manifests.pop(root, None)
-            failed = True
+            setup_error = True
     by_repo = {}
     for root, manifest in manifests.items():
         identity = identify(root, manifest)
@@ -298,7 +305,7 @@ def check(roots: list[Path], include_planned: bool) -> int:
         if len(texts) > 1:
             print("the repositories' manifests differ: copy the master's (sync.py --to)")
             failed = True
-    return 1 if failed else 0
+    return 2 if setup_error else 1 if failed else 0
 
 
 def record(root: Path, include_planned: bool) -> int:

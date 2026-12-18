@@ -69,6 +69,15 @@ namespace {
 #if !defined(_WIN32)
 bool sync_descriptor(int fd) {
     int result;
+#if defined(__APPLE__) && defined(F_FULLFSYNC)
+    // On macOS and iOS fsync leaves the data in the drive's own cache: a power cut or a
+    // panic right after a save could still lose it. F_FULLFSYNC flushes that too (as the
+    // settings' backup and the captures do); a file system without it falls back to fsync.
+    do {
+        result = fcntl(fd, F_FULLFSYNC);
+    } while (result == -1 && errno == EINTR);
+    if (result == 0) return true;
+#endif
     do {
         result = fsync(fd);
     } while (result == -1 && errno == EINTR);
@@ -335,6 +344,12 @@ bool write_range(const std::filesystem::path& destination, const uint8_t* image,
     bool ok = seek_file(file, 0, SEEK_END) == 0 && tell_file(file) == static_cast<FileOffset>(size);
     if (ok && count) ok = seek_file(file, static_cast<FileOffset>(offset), SEEK_SET) == 0 && std::fwrite(image + offset, 1, count, file) == count;
     if (std::fflush(file) != 0) ok = false;
+    // On the disk before it is said written, as every other write here is.
+#ifdef _WIN32
+    if (ok && _commit(_fileno(file)) != 0) ok = false;
+#else
+    if (ok && !sync_descriptor(fileno(file))) ok = false;
+#endif
     if (std::fclose(file) != 0) ok = false;
     return ok;
 }

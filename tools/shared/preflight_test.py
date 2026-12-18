@@ -46,6 +46,18 @@ class DiffTests(unittest.TestCase):
                 preflight.find_base(Path("."), "upstream/main")
 
 
+class CompileDbTests(unittest.TestCase):
+    def test_malformed_database_is_an_error_not_a_traceback(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "compile_commands.json"
+            for text in ('{"directory": "x"}', '[1, 2]', '[{"file": 3}]'):
+                path.write_text(text, encoding="utf-8")
+                with self.assertRaises(preflight.Error):
+                    preflight.load_compile_db(path)
+            path.write_text('[{"directory": "/b", "file": "a.cpp", "command": "c++ -c a.cpp"}]', encoding="utf-8")
+            self.assertEqual(len(preflight.load_compile_db(path)), 1)
+
+
 class CommandTests(unittest.TestCase):
     def test_windows_command_line(self):
         cmd = r'C:\zig.exe c++ -DQILIN_APP=\"toy\" -DTITLE="\"Toy Commander\"" "-IC:/a b/inc" -c C:\src\x.cpp'

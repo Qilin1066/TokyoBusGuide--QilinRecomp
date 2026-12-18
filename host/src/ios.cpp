@@ -95,7 +95,10 @@ void start() {
     // (Not freopen: failing, it would close stderr all the same, and every later message
     // would write to a closed stream. Opened first, then put under stderr's descriptor.
     // From Billy Hatcher's host.)
+    // The last run's log is kept as log.old.txt: after a crash, the player's first move is to
+    // start the game again, which emptied the very log the message told them to send.
     const std::string file = (data / "log.txt").string();
+    (void)std::rename(file.c_str(), (data / "log.old.txt").string().c_str());
     const int fd = open(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return;
     std::fflush(stderr);
