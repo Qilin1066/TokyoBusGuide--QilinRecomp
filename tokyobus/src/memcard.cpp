@@ -479,7 +479,14 @@ int32_t MemoryCards::get_dir(RpcCall& c) {
             if (entry_error || !(fs::is_directory(status) || fs::is_regular_file(status))) continue;
             Entry en{utf8_of(e.path().filename()), fs::is_directory(status), 0, e.last_write_time(entry_error)};
             if (entry_error || !card_name(en.name)) continue;
-            if (!en.directory) en.size = static_cast<uint32_t>(e.file_size(entry_error));
+            if (!en.directory) {
+                // A file being written reads as its pending copy (as sceMcRead and sceMcSeek see it), not as the
+                // save still on the disk: the game checks what it wrote by listing it before the close.
+                fs::path sized = e.path();
+                for (const auto& [fd, h] : handles_)
+                    if (!h.pending.empty() && h.port == port && h.host == e.path()) sized = h.pending;
+                en.size = static_cast<uint32_t>(fs::file_size(sized, entry_error));
+            }
             if (entry_error) continue;
             sorted.push_back(std::move(en));
         }
@@ -528,7 +535,10 @@ void MemoryCards::mcserv(RpcCall& c) {
         int32_t r = kMcNoCard;
         if (inserted(port, c.arg(8))) {
             wr32(type_free, 2);  // a PS2 card
-            wr32(type_free + 4, free_clusters(port));
+            // Less what the open handles' pending copies have grown by: that space is taken once they close (and a
+            // write is refused against it), so a game checking for room mid-save isn't told it has more.
+            const uint32_t free = free_clusters(port);
+            wr32(type_free + 4, static_cast<uint32_t>(free - std::min<uint64_t>(free, pending_clusters(port, nullptr))));
             wr32(format, 1);
             r = reported_[port] ? kMcOk : kMcChangedCard;
             reported_[port] = true;
@@ -692,7 +702,9 @@ void MemoryCards::mcserv(RpcCall& c) {
             for (unsigned k = 0; k < 32 && t[0x20 + k]; ++k) name.push_back(static_cast<char>(t[0x20 + k]));
             if (!card_name(name)) { result(kMcDenied); return; }
             const fs::path from = host_of(port, path), to = from.parent_path() / from_utf8(name);
-            if (fs::exists(to, ec)) { result(kMcNoEntry); return; }
+            // A name differing only in case is the same file on a case-insensitive disk (Windows, macOS): exists() is
+            // true of the file itself, which refused the rename. Only another file stops it.
+            if (fs::exists(to, ec) && !fs::equivalent(from, to, ec)) { result(kMcNoEntry); return; }
             if (!changing()) { result(kMcDenied); return; }
             fs::rename(from, to, ec);
             if (ec) {

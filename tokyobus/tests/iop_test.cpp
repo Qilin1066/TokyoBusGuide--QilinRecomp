@@ -560,6 +560,17 @@ void test_memcard(const fs::path& work) {
     std::memcpy(ee.ram.data() + 0x00250000 + 0x20, "SAVE2.DAT", 10);
     CHECK(call(0xE, name(0, 0x10, "/BISLPM-65982/SAVE.DAT", 0x00250000)) == kMcOk);
     CHECK(fs::exists(work / "cards" / "card0" / "BISLPM-65982" / "SAVE2.DAT"));
+    // A new name differing only in case: on a case-insensitive disk the "new" name exists (the file itself), and the
+    // rename was refused. It renames, and back.
+    auto host_name = [&] {
+        for (const auto& e : fs::directory_iterator(work / "cards" / "card0" / "BISLPM-65982")) return e.path().filename().string();
+        return std::string();
+    };
+    std::memset(ee.ram.data() + 0x00250000, 0, 64);
+    std::memcpy(ee.ram.data() + 0x00250000 + 0x20, "save2.dat", 10);
+    CHECK(call(0xE, name(0, 0x10, "/BISLPM-65982/SAVE2.DAT", 0x00250000)) == kMcOk && host_name() == "save2.dat");
+    std::memcpy(ee.ram.data() + 0x00250000 + 0x20, "SAVE2.DAT", 10);
+    CHECK(call(0xE, name(0, 0x10, "/BISLPM-65982/save2.dat", 0x00250000)) == kMcOk && host_name() == "SAVE2.DAT");
     // ChDir and relative names.
     CHECK(call(0xC, name(0, 0, "/BISLPM-65982", 0x00260000)) == kMcOk);
     CHECK(std::string(reinterpret_cast<const char*>(ee.ram.data() + 0x00260000)) == "/BISLPM-65982");
@@ -793,6 +804,17 @@ void test_memcard_pending(const fs::path& work) {
         // sceMcFlush: the writes so far are saved; the handle stays open for more.
         CHECK(call(0xA, words({0}, 0x30)) == kMcOk && file_text(root / "SAVE") == "second!!" && pending_files() == 0);
         CHECK(call(6, head_write(fd, "+more")) == 5 && file_text(root / "SAVE") == "second!!");
+        // While it is pending, the listing gives the size written (13, not the 8 on the disk), and the card's free
+        // space is less the clusters the pending copy has grown by.
+        auto listing = words({0, 0, 0, 8, 0x00240000}, 0x414);
+        put_str(listing, 0x14, "/SAVE");
+        CHECK(call(0xD, listing) == 1 && ee.r32(0x00240000 + 0x10) == 13);
+        constexpr uint32_t kRecord = 0x00200000;
+        call(1, words({0, 0, 0, 1, 1, 1, 0, kRecord}, 0x30));
+        const uint32_t free_before = ee.r32(kRecord + 4);
+        CHECK(call(6, words({static_cast<uint32_t>(fd), 0, 0, 3000, 0, 0, 0x00210000, 0}, 0x30)) == 3000);  // 3013 bytes: 3 clusters
+        CHECK(call(1, words({0, 0, 0, 1, 1, 1, 0, kRecord}, 0x30)) == kMcOk && ee.r32(kRecord + 4) + 2 == free_before);
+        CHECK(call(0xD, listing) == 1 && ee.r32(0x00240000 + 0x10) == 3013);
         // The run ends here, the handle still open: the unfinished save is dropped.
     }
     CHECK(file_text(root / "SAVE") == "second!!" && pending_files() == 0);
