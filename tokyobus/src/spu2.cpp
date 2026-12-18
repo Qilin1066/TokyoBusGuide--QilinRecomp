@@ -374,6 +374,7 @@ void Spu2::set_effect_attr(unsigned core, unsigned mode, int16_t depth_l, int16_
     c.esa = (c.eea + 1 - std::min(bytes, c.eea + 1)) & ~1u;
     c.reverb_pos = 0;
     c.reverb_in_l = c.reverb_in_r = c.reverb_out_l = c.reverb_out_r = c.reverb_prev_l = c.reverb_prev_r = 0;
+    c.reverb_cur_l = c.reverb_cur_r = 0;
     if (mode & 0x100)
         for (uint32_t a = c.esa; a <= c.eea; ++a) ram_[a & (kRamBytes - 1)] = 0;
 }
@@ -388,7 +389,7 @@ bool find_effect_presets(std::span<const uint8_t> img, Spu2::EffectPresets& out)
         if (!ok) continue;
         for (size_t m = 0; m < 10 && ok; ++m) {
             const uint32_t size = w(t - kSizes + 4 * m);
-            ok = size != 0 && size * 8 <= Spu2::kRamBytes;
+            ok = size != 0 && uint64_t{size} * 8 <= Spu2::kRamBytes;  // (in 64 bits: 0x20000000 x 8 wraps to 0)
             // Every offset of the preset lies inside its work area.
             for (size_t i = 0; i < 32 && ok && m; ++i)
                 if (i != 2 && !(i >= 3 && i <= 9) && i < 30) ok = h(t + m * kRec + 4 + 2 * i) < size;
@@ -581,8 +582,8 @@ void Spu2::reverb_tick(Core& c, int32_t in_l, int32_t in_r) {
     c.reverb_in_r += in_r;
     c.reverb_phase = !c.reverb_phase;
     if (c.reverb_phase) {
-        c.reverb_out_l = (c.reverb_prev_l + c.reverb_out_l) / 2;
-        c.reverb_out_r = (c.reverb_prev_r + c.reverb_out_r) / 2;
+        c.reverb_out_l = (c.reverb_prev_l + c.reverb_cur_l) / 2;
+        c.reverb_out_r = (c.reverb_prev_r + c.reverb_cur_r) / 2;
         return;
     }
     const Reverb& r = c.reverb;
@@ -614,10 +615,11 @@ void Spu2::reverb_tick(Core& c, int32_t in_l, int32_t in_r) {
     rout = apf(clamp16(rout), r.mRAPF1, r.dAPF1, r.vAPF1);
     lout = apf(lout, r.mLAPF2, r.dAPF2, r.vAPF2);
     rout = apf(rout, r.mRAPF2, r.dAPF2, r.vAPF2);
-    c.reverb_prev_l = c.reverb_out_l;
-    c.reverb_prev_r = c.reverb_out_r;
-    c.reverb_out_l = lout;
-    c.reverb_out_r = rout;
+    // The two last computed outputs (not the in-between one shown last: averaging that in again smeared the tail).
+    c.reverb_prev_l = c.reverb_cur_l;
+    c.reverb_prev_r = c.reverb_cur_r;
+    c.reverb_cur_l = c.reverb_out_l = lout;
+    c.reverb_cur_r = c.reverb_out_r = rout;
     c.reverb_pos = (c.reverb_pos + 1) % size;
 }
 

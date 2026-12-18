@@ -74,6 +74,8 @@ PcmServer::~PcmServer() {
 }
 
 void PcmServer::start() {
+    // Under the lock: the module is started by the game while the mixer's thread runs the timers.
+    std::lock_guard g(sys_.lock());
     sys_.register_server({kLibPcmRpcId, "LIBPCM", [this](uint32_t fn, std::span<const uint8_t> s, std::span<uint8_t> r) { call(fn, s, r); }});
     sys_.add_timer(kTick, [this] { tick(); });
 }
@@ -143,20 +145,25 @@ void PcmServer::request(std::shared_ptr<Stream> s) {
         if (s->reading || s->closed || s->source_done || s->queue.size() >= kAhead / 2) return;
         s->reading = true;
     }
-    sys_.post([this, s] { read_ahead(s); });
+    // The job holds the disc and the stream, not the server (which may be gone by the time it runs).
+    sys_.post([&disc = sys_.disc(), s] { read_ahead(disc, s); });
 }
 
 // The worker: the header, then blocks up to kAhead queued (looping at the loop end if the stream loops).
-void PcmServer::read_ahead(std::shared_ptr<Stream> s) {
+void PcmServer::read_ahead(SoundDisc& disc, std::shared_ptr<Stream> s) {
     auto get = [&](uint64_t off, std::span<uint8_t> out) {
         if (s->mem) {
-            if (off + out.size() > s->mem->size()) return false;
+            if (off > s->mem->size() || out.size() > s->mem->size() - off) return false;
             std::memcpy(out.data(), s->mem->data() + off, out.size());
             return true;
         }
-        return sys_.disc().read(s->lba, s->offset + off, out);
+        return disc.read(s->lba, s->offset + off, out);
     };
     std::unique_lock g(s->m);
+    if (s->closed) {  // closed before the worker got to it: nothing to read (and no header to check)
+        s->reading = false;
+        return;
+    }
     if (!s->header) {
         g.unlock();
         std::vector<uint8_t> h(0x800);
@@ -168,6 +175,8 @@ void PcmServer::read_ahead(std::shared_ptr<Stream> s) {
         s->blocks = le32(&h[0x18]), s->last_bytes = le32(&h[0x1c]);
         s->loop_start = le32(&h[0x20]), s->loop_end = le32(&h[0x28]);
         if (s->channels < 1 || s->channels > 2) qilin::rt::fatal("LIBPCM: a stream of %u channels", s->channels);
+        // At 0 Hz its voices would never move, and the stream would never end (the game waiting on it for good).
+        if (s->rate == 0) qilin::rt::fatal("LIBPCM: the stream at LBA %u (+%u) says it plays at 0 Hz", s->lba, s->offset);
         if (!s->loop_end || s->loop_end > s->blocks) s->loop_end = s->blocks;
         s->header = true;
     }
@@ -193,41 +202,40 @@ void PcmServer::read_ahead(std::shared_ptr<Stream> s) {
     s->reading = false;
 }
 
-void PcmServer::refill(Stream& s, unsigned ch, unsigned seg) {
+// Every channel's part `seg` of its ring from one queued block, taken under one hold of the stream's lock: per
+// channel, the worker could queue a block between the channels, and a stereo stream's sides would drift a block
+// apart for good after an underrun.
+void PcmServer::refill(Stream& s, unsigned seg) {
     Spu2& spu = sys_.spu();
-    const uint32_t ring = spu_base_ + (s.slot * 2 + ch) * kRing;
-    std::array<uint8_t, kSeg> data{};
+    std::array<std::array<uint8_t, kSeg>, 2> data{};
     bool have = false;
     {
         std::lock_guard g(s.m);
         if (!s.queue.empty()) {
-            std::memcpy(data.data(), s.queue.front().data() + ch * kSeg, kSeg);
+            for (unsigned ch = 0; ch < s.channels; ++ch) std::memcpy(data[ch].data(), s.queue.front().data() + ch * kSeg, kSeg);
             have = true;
-            if (ch + 1 == s.channels) {
-                s.queue.pop_front();
-                ++s.played;
-            }
-        } else if (s.source_done && !s.data_ended && ch == 0) {
+            s.queue.pop_front();
+            ++s.played;
+        } else if (s.source_done && !s.data_ended) {
             s.data_ended = true;
             s.end_seg = seg;
         }
     }
-    // Loop flags: the ring's first line starts the loop, its last ends it and repeats; the end of the data stops.
-    for (uint32_t i = 0; i < kSeg; i += 16) data[i + 1] = 0;
-    if (!have) {
-        for (uint32_t i = 0; i < kSeg; i += 16) data[i] = 0, std::fill(&data[i + 2], &data[i + 16], uint8_t{0});
-        if (s.data_ended) data[1] = kLoopEnd;  // the voice stops here
+    for (unsigned ch = 0; ch < s.channels; ++ch) {
+        std::array<uint8_t, kSeg>& d = data[ch];
+        // Loop flags: the ring's first line starts the loop, its last ends it and repeats; the end of the data stops.
+        for (uint32_t i = 0; i < kSeg; i += 16) d[i + 1] = 0;
+        if (!have && s.data_ended) d[1] = kLoopEnd;  // the voice stops here (the block is silence)
+        if (seg == 0) d[1] |= kLoopStart;
+        if (seg == kSegs - 1 && !(d[1] & kLoopEnd)) d[kSeg - 16 + 1] = kLoopEnd | kLoopRepeat;
+        spu.write_ram(spu_base_ + (s.slot * 2 + ch) * kRing + seg * kSeg, d);
     }
-    if (seg == 0) data[1] |= kLoopStart;
-    if (seg == kSegs - 1 && !(data[1] & kLoopEnd)) data[kSeg - 16 + 1] = kLoopEnd | kLoopRepeat;
-    spu.write_ram(ring + seg * kSeg, data);
 }
 
 void PcmServer::start_voices(Stream& s) {
     Spu2& spu = sys_.spu();
     s.pitch = static_cast<uint16_t>(std::min<uint64_t>((uint64_t(s.rate) << 12) / 48000, 0x3fff));
-    for (unsigned seg = 0; seg < kSegs; ++seg)
-        for (unsigned c = 0; c < s.channels; ++c) refill(s, c, seg);
+    for (unsigned seg = 0; seg < kSegs; ++seg) refill(s, seg);
     uint32_t kon = 0;
     for (unsigned c = 0; c < s.channels; ++c) {
         const unsigned v = first_voice_ + s.slot * 2 + c;
@@ -288,9 +296,12 @@ void PcmServer::tick() {
         bool header, queued;
         {
             std::lock_guard g(s.m);
-            header = s.header, queued = !s.queue.empty() || s.source_done;
+            // Enough to fill the whole ring (or all there is): started on the worker's first block, the ring's other
+            // parts were silence while the rest was still being read, a gap at the start of the stream.
+            header = s.header, queued = s.queue.size() >= kSegs || s.source_done;
         }
         if (header && s.state == 1 && !s.started) s.state = 2;
+        if (s.want_play && header && !queued && !s.voices_on) request(streams_[i]);  // (read-ahead runs while playing only)
         if (s.want_play && header && queued && !s.voices_on && s.state != 0) {
             start_voices(s);
             s.want_play = false;
@@ -302,7 +313,7 @@ void PcmServer::tick() {
             const uint32_t nax = spu.get_addr(static_cast<uint16_t>(Spu2::kNax << 8 | core_ | v0 << 1));
             const unsigned seg = ((nax - (spu_base_ + s.slot * 2 * kRing)) / kSeg) % kSegs;
             while (s.last_seg != seg && !s.data_ended) {
-                for (unsigned c = 0; c < s.channels; ++c) refill(s, c, s.last_seg);
+                refill(s, s.last_seg);
                 s.last_seg = (s.last_seg + 1) % kSegs;
             }
             bool moved = s.volume.step();
@@ -313,6 +324,9 @@ void PcmServer::tick() {
             if (moved || fading) apply_volume(s);
             if (!fading && s.pause_after_fade) {
                 s.pause_after_fade = false;
+                // Silent while held (a pause with no fade never stepped the fade, so its volume was never applied):
+                // a voice at pitch 0 holds its last sample, a constant level with a click at each end.
+                apply_volume(s);
                 for (unsigned c = 0; c < s.channels; ++c)
                     spu.set_param(static_cast<uint16_t>(Spu2::kPitch << 8 | core_ | (v0 + c) << 1), 0);
                 s.state = 3;

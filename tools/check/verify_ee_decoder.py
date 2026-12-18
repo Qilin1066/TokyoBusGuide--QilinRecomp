@@ -180,15 +180,25 @@ def find_objdump():
              "or set OBJDUMP_EE to one)")
 
 
+def run_tool(cmd):
+    """A tool's standard output; when it fails, its own message (standard error), not only its exit status."""
+    try:
+        return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+    except subprocess.CalledProcessError as e:
+        sys.exit(f"{os.path.basename(str(cmd[0]))} failed (exit status {e.returncode}): {' '.join(map(str, cmd))}\n"
+                 f"{(e.stderr or '').strip()}")
+    except OSError as e:
+        sys.exit(f"cannot run {cmd[0]}: {e}")
+
+
 def run_objdump(objdump, words, base):
     with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as f:
         f.write(b"".join(struct.pack("<I", w) for w in words))
         path = f.name
     try:
-        out = subprocess.run([objdump, "-D", "-z", "-b", "binary", "-m", "mips:5900", "-EL",
-                              "-M", "gpr-names=32,cp0-names=numeric,hwr-names=numeric",
-                              f"--adjust-vma={base:#x}", path],
-                             check=True, capture_output=True, text=True).stdout
+        out = run_tool([objdump, "-D", "-z", "-b", "binary", "-m", "mips:5900", "-EL",
+                        "-M", "gpr-names=32,cp0-names=numeric,hwr-names=numeric",
+                        f"--adjust-vma={base:#x}", path])
     finally:
         os.unlink(path)
     result = {}
@@ -209,8 +219,7 @@ def run_qilin(qilin, words, base):
         f.write(b"".join(struct.pack("<I", w) for w in words))
         path = f.name
     try:
-        out = subprocess.run([qilin, "disasm", path, "--base", f"{base:x}"], check=True, capture_output=True,
-                             text=True).stdout
+        out = run_tool([qilin, "disasm", path, "--base", f"{base:x}"])
     finally:
         os.unlink(path)
     lines = out.splitlines()
@@ -297,7 +306,7 @@ def main():
     unexplained = []
 
     if args.game:
-        out = subprocess.run([args.qilin, "disasm", args.game], check=True, capture_output=True, text=True).stdout
+        out = run_tool([args.qilin, "disasm", args.game])
         runs = collections.defaultdict(list)  # contiguous runs of words
         prev = start = None
         for line in out.splitlines():

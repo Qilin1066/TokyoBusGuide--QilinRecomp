@@ -186,6 +186,7 @@ private:
         bool effect_on = false;
         uint32_t reverb_pos = 0;            // words from ESA
         int32_t reverb_in_l = 0, reverb_in_r = 0, reverb_out_l = 0, reverb_out_r = 0, reverb_prev_l = 0, reverb_prev_r = 0;
+        int32_t reverb_cur_l = 0, reverb_cur_r = 0;  // the last computed output (reverb_prev_*: the one before it)
         bool reverb_phase = false;
         std::vector<int16_t> input;         // sound data input ring (stereo frames)
         size_t input_read = 0, input_count = 0;

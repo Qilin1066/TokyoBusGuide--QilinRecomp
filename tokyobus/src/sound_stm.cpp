@@ -125,7 +125,8 @@ void StmServer::call(uint32_t fn, std::span<const uint8_t> send, std::span<uint8
         Stream* s = find(arg(0));
         if (!s) return ret(kBadHandle);
         const uint32_t count = arg(2);
-        if (count > (send.size() - 0x10) / 16) qilin::rt::fatal("LIBSTM: a scatter read of %u entries in %zu bytes", count, send.size());
+        // (send.size() - 0x10 would wrap below 16 bytes and let any count through: billions of empty reads)
+        if (send.size() < 0x10 || count > (send.size() - 0x10) / 16) qilin::rt::fatal("LIBSTM: a scatter read of %u entries in %zu bytes", count, send.size());
         for (uint32_t i = 0; i < count; ++i) {
             // {EE buffer, size, file offset (0xffffffff: where the last one ended)}: the EE (0x1bc258, mode 1) sorts
             // the entries by offset and checks all three are 64-byte aligned.

@@ -38,6 +38,18 @@ All notable changes to this project are recorded here. The format follows [Keep 
   project folder downloaded as a ZIP, instead of "'git' is not recognized" or "not a git repository".
 - Windows: a game that stops with an error after `Play Tokyo Bus Guide.bat` or `Update Tokyo Bus Guide.bat` built it is
   reported as the game's error, no longer as "The build stopped".
+- Tokyo Bus Guide 2: a possible crash when the game started its sound drivers while sound was already playing (their
+  timers were added to the mixer's list without its lock).
+- Tokyo Bus Guide 2: streamed music could start with a short silence when the disc was slow, a paused stream could
+  click and hold a constant tone, and a stereo stream could drift a block out of sync between left and right after
+  the disc fell behind.
+- A possible crash when quitting while sound was still being read from the disc (the reading thread now finishes
+  before the sound drivers go).
+- Reverb tails are cleaner: the reverb's in-between samples averaged in the last in-between sample instead of the
+  last two computed ones.
+- Tokyo Bus Guide: a voice clip with no sound data reports an error to the game instead of leaving it waiting for
+  ever; very high sample rates no longer wrap to a slow pitch.
+- Headless runs (the scripted checks) no longer stall their sound after about four days.
 - The shader build shows glslangValidator's errors when a shader doesn't compile (they were thrown away), and the
   packaging scripts print their usage when arguments are missing.
 - The Android APK's build accepts a version part with a leading zero (`0.2.08` was read as octal and failed) and

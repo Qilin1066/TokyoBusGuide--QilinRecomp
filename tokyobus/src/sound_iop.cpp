@@ -76,6 +76,10 @@ private:
 
 struct SoundModules::Impl {
     explicit Impl(iop::Iop& i) : iop(i), disc(i.config().disc), side(i), system(disc) { system.set_iop(&side); }
+    // The stream worker's jobs (bank loads, read-ahead) run on the servers: they finish before the servers go.
+    ~Impl() { system.stop_worker(); }
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
     iop::Iop& iop;
     IsoDisc disc;
     IopSide side;

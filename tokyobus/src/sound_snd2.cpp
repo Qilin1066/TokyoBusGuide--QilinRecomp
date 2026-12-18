@@ -90,6 +90,8 @@ void Snd2Server::wait_idle() {
 }
 
 void Snd2Server::start() {
+    // Under the lock: the module is started by the game while the mixer's thread runs the timers.
+    std::lock_guard g(sys_.lock());
     sys_.register_server({kLibSnd2RpcId, "LIBSND2", [this](uint32_t fn, std::span<const uint8_t> s, std::span<uint8_t> r) { call(fn, s, r); }});
     sys_.add_timer(kTick, [this] { tick(); });
 }
@@ -147,7 +149,7 @@ void Snd2Server::call(uint32_t fn, std::span<const uint8_t> send, std::span<uint
     status_ee_ = arg(8);
     uint32_t base = arg(0x10), size = arg(0x14);
     if (static_cast<int32_t>(arg(0x1c)) > 0) base = arg(0x18), size = arg(0x10) + arg(0x14) - arg(0x18);
-    if (!size || base + size > Spu2::kRamBytes) qilin::rt::fatal("LIBSND2: sound-memory heap 0x%x + 0x%x", base, size);
+    if (!size || uint64_t{base} + size > Spu2::kRamBytes) qilin::rt::fatal("LIBSND2: sound-memory heap 0x%x + 0x%x", base, size);
     heap_ = {{base, size, false}};
     cmd_buf_ = sys_.iop().iop_alloc(0x400);
     if (!cmd_buf_) qilin::rt::fatal("LIBSND2: no IOP memory for the command buffer");
@@ -456,7 +458,10 @@ void Snd2Server::play_se(unsigned port_no, unsigned se, unsigned volume, unsigne
         if (bank.strm.size() < 8 || entry[1] >= le32(&bank.strm[4]) || s + 64 > bank.strm.size())
             qilin::rt::fatal("LIBSND2: SE %u names stream %u past the bank's STRM chunk", se, entry[1]);
         const uint32_t start = le32(&bank.strm[s]);
-        const uint32_t end = entry[1] + 1u < le32(&bank.strm[4]) ? le32(&bank.strm[s + 64]) : static_cast<uint32_t>(bank.strm.size());
+        // The next entry's word 0 ends this one; the last entry (or one whose successor's record is cut off) runs to
+        // the chunk's end.
+        const bool next = entry[1] + 1u < le32(&bank.strm[4]) && s + 64 + 4 <= bank.strm.size();
+        const uint32_t end = next ? le32(&bank.strm[s + 64]) : static_cast<uint32_t>(bank.strm.size());
         if (start >= end || end > bank.strm.size()) qilin::rt::fatal("LIBSND2: stream %u's extent 0x%x..0x%x", entry[1], start, end);
         auto image = std::make_shared<std::vector<uint8_t>>(bank.strm.begin() + start, bank.strm.begin() + end);
         r.pcm = pcm_->open_memory(image, r.base_volume * 0x10000u / 127, pan);

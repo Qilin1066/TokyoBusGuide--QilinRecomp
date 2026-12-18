@@ -19,7 +19,9 @@ constexpr size_t kBgmQueueFrames = 48000;                      // BGM read ahead
 
 uint32_t be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
 uint32_t le32(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
-uint16_t rate_to_pitch(uint32_t rate) { return static_cast<uint16_t>((uint64_t(rate) << 12) / 48000); }
+// The SPU2's pitch for a rate, at most 0x3fff (the register's top: a rate past 192 kHz otherwise wrapped the 16 bits
+// to a slow pitch or 0, a voice that never ends).
+uint16_t rate_to_pitch(uint32_t rate) { return static_cast<uint16_t>(std::min<uint64_t>((uint64_t(rate) << 12) / 48000, 0x3fff)); }
 
 }  // namespace
 
@@ -192,7 +194,8 @@ void SsdServer::call(uint32_t fn, std::span<const uint8_t> s, std::span<uint8_t>
     case 0x60: set_voice_volume(rd16(s, 0) & 1, rd16(s, 2) % 24, rd16(s, 4), rd16(s, 6)); return;
     case 0x70: {
         const uint32_t endx = spu.get_switch(static_cast<uint16_t>(0x1700 | (rd16(s, 0) & 1)));
-        return result((endx >> rd16(s, 2)) & 1);
+        const unsigned voice = rd16(s, 2);
+        return result(voice < 24 ? (endx >> voice) & 1 : 0);  // (a shift by 32 or more is undefined)
     }
     case 0x80: {
         const uint32_t id = rd32(s, 0), target = rd32(s, 8);
@@ -352,7 +355,7 @@ void SsdServer::bstream_fill(std::shared_ptr<Bstream> b) {
         b->reading = true;
     }
     const bool loop = b->loop, mono = !stereo_;
-    sys_.post([this, b, loop, mono] {
+    sys_.post([&disc = sys_.disc(), b, loop, mono] {
         std::vector<uint8_t> chunk;
         uint64_t pos;
         {
@@ -361,7 +364,7 @@ void SsdServer::bstream_fill(std::shared_ptr<Bstream> b) {
         }
         const uint64_t want = std::min<uint64_t>(0x20000, b->size - pos);
         chunk.resize(static_cast<size_t>(want) & ~size_t{1023});
-        if (!chunk.empty() && !sys_.disc().read(b->lba, pos, chunk)) qilin::rt::fatal("SSD: BGM read error");
+        if (!chunk.empty() && !disc.read(b->lba, pos, chunk)) qilin::rt::fatal("SSD: BGM read error");
         std::lock_guard bg(b->m);
         for (size_t blk = 0; blk + 1024 <= chunk.size(); blk += 1024)
             for (size_t i = 0; i < 256; ++i) {
@@ -428,6 +431,12 @@ uint32_t SsdServer::vstream_open(unsigned core, unsigned voice, bool autoplay, c
         std::lock_guard g(sys_.lock());
         v->pitch = rate_to_pitch(be32(&file[0x10]));
         const uint32_t bytes = std::min<uint32_t>(be32(&file[0x0c]), static_cast<uint32_t>(file.size() - 0x30));
+        if (bytes < kAdpcmBlockBytes) {
+            // No whole ADPCM block: an error (an empty stream would read as "still loading" for ever).
+            qilin::rt::log("SSD: vstrm: the VAG at LBA %u has no sound data", v->lba);
+            v->state = -1;
+            return;
+        }
         v->data.assign(file.begin() + 0x30, file.begin() + 0x30 + (bytes & ~15u));
         if (v->state == 2) {
             v->state = 4;
