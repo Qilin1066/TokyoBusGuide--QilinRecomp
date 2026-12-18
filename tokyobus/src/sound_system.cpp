@@ -23,13 +23,18 @@ std::string disc_path(const std::string& guest) {
 
 SoundSystem::SoundSystem(SoundDisc& disc) : disc_(disc), worker_([this] { worker_main(); }) {}
 
-SoundSystem::~SoundSystem() {
+SoundSystem::~SoundSystem() { end_worker(false); }
+
+void SoundSystem::stop_worker() { end_worker(true); }
+
+void SoundSystem::end_worker(bool drain) {
     {
         std::lock_guard g(jobs_mutex_);
+        if (!stopping_) drain_ = drain;
         stopping_ = true;
     }
     jobs_cv_.notify_all();
-    worker_.join();
+    if (worker_.joinable()) worker_.join();
 }
 
 void SoundSystem::worker_main() {
@@ -38,7 +43,9 @@ void SoundSystem::worker_main() {
         {
             std::unique_lock g(jobs_mutex_);
             jobs_cv_.wait(g, [this] { return stopping_ || !jobs_.empty(); });
-            if (stopping_) return;
+            // Stopping: what was posted still runs if stop_worker asked (its modules are still there), then the
+            // worker ends. From the destructor alone the modules may be gone already: their jobs are dropped.
+            if (stopping_ && (!drain_ || jobs_.empty())) return;
             job = std::move(jobs_.front());
             jobs_.pop_front();
         }
@@ -46,15 +53,21 @@ void SoundSystem::worker_main() {
     }
 }
 
-void SoundSystem::post(std::function<void()> job) {
+bool SoundSystem::post(std::function<void()> job) {
     {
         std::lock_guard g(jobs_mutex_);
+        if (stopping_) return false;  // the worker is gone (or going): nothing would run it
         jobs_.push_back(std::move(job));
     }
     jobs_cv_.notify_one();
+    return true;
 }
 
-void SoundSystem::add_timer(uint32_t period, std::function<void()> fn) { timers_.push_back({period, period, std::move(fn)}); }
+void SoundSystem::add_timer(uint32_t period, std::function<void()> fn) {
+    // A period of 0 would never let render's clock move (an endless loop on the mixer's thread).
+    if (period == 0) qilin::rt::fatal("sound: a module timer with a period of 0 samples");
+    timers_.push_back({period, period, std::move(fn)});
+}
 
 void SoundSystem::add_feeder(std::function<void(size_t)> fn) { feeders_.push_back(std::move(fn)); }
 

@@ -37,7 +37,9 @@ private:
     // The card takes `pull` frames at a time by the clock.
     void drain() {
         const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start_).count();
-        const auto pulls = static_cast<uint64_t>(elapsed) * SoundOutput::kRate / pull_ / 1'000'000'000;
+        // In microseconds: nanoseconds x 48000 wrap 64 bits after 4.4 days (a long headless run), and the card would
+        // then stop taking frames, stalling the mixer and the sound modules' timers with it.
+        const auto pulls = static_cast<uint64_t>(elapsed) / 1000 * SoundOutput::kRate / pull_ / 1'000'000;
         for (; taken_ < pulls; ++taken_) queued_ = queued_ > pull_ ? queued_ - pull_ : 0;
     }
     std::shared_ptr<NullSinkState> s_;

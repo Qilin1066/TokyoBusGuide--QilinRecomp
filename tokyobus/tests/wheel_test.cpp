@@ -115,6 +115,18 @@ void test_maths() {
     s.strength = nan;
     CHECK(mix_force(g, s) == ForceMix{});
     CHECK(software_force(ForceMix{0.25f, 1, 0, 1, 1}, nan, nan) == 0.25f);
+    // To the device: a software spring still centres the wheel with the axis read the other way (steering_invert)
+    // or the motor turning the other way (force_invert): the game's +0.5 is the device's -0.5, pushed back to +.
+    const ForceMix spring_only{0, 1, 0, 1, 0};
+    CHECK(device_force(spring_only, false, false, 0.5f, 0, false, false).constant < -0.49f);
+    CHECK(device_force(spring_only, false, false, 0.5f, 0, true, false).constant > 0.49f);
+    CHECK(device_force(spring_only, false, false, 0.5f, 0, false, true).constant > 0.49f);
+    CHECK(device_force(spring_only, false, false, 0.5f, 0, true, true).constant < -0.49f);
+    // A native spring stays the driver's; the game's push and the spring's centre turn with the device.
+    const ForceMix pushed{0.3f, 0.5f, 0.1f, 1, 0};
+    CHECK((device_force(pushed, true, true, 0.5f, 0, false, false) == DeviceForce{0.3f, 0.1f}));
+    CHECK((device_force(pushed, true, true, 0.5f, 0, true, false) == DeviceForce{-0.3f, -0.1f}));
+    CHECK((device_force(pushed, true, true, 0.5f, 0, true, true) == DeviceForce{0.3f, 0.1f}));
 }
 
 void test_settings() {

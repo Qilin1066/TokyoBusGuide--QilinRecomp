@@ -4,6 +4,149 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Changed
+
+- Android: the app checks there is room before copying a disc, says when a copy stopped early or the device's storage
+  is full (never an empty message), keeps the screen on while it copies or builds, and after adding a disc says which
+  game it is.
+
+- Re-running `qilin lift` or `qilin vu` leaves unchanged files alone, so the game's rebuild after an update compiles
+  only what changed. Opening Tokyo Bus Guide's disc (3,736 files) takes 2-3 ms instead of 24-96 ms (each `qilin` command
+  and the disc check opens it).
+- Clearer `qilin` messages: a file too small to be a disc image says so; a number option that isn't a number
+  (`--per-file abc`, `--per-file -1`) is a usage error naming the option; an output file that can't be written gives the
+  reason; `qilin --help` prints the help.
+
+- `tokyobus.ini` refuses `rumble`, `rumble_strength` or `stick_deadzone` set twice, naming the line, as it does every
+  other setting. Pressing F1, F3, F9 or F11 while binding a control says the key is kept for the program.
+
+### Fixed
+
+- Controllers: Back+Start, the settings menu's shortcut, no longer reaches the game: the first of the two is held back for 150 ms (a lone press reaches the game that much later, a quick tap is still delivered), and once the menu opens neither is seen by the game until let go, so closing the menu with Start doesn't press Start in the game.
+- Android: leaving the app while a game was copying or building, then having it fail, no longer crashes the app;
+  opening the app again shows the work still running instead of offering to start it twice, and a game start that
+  finishes after you left no longer opens the game.
+- Android: "Save troubleshooting log" saves the game's own log (`tokyobus.log`) when it is newer than the build log; it
+  looked for a file the game never writes, so it only ever saved the build log.
+- Android: a game reopened from Recents after an update or a disc change asks for a new build instead of starting an
+  outdated one (or failing with a library loader's message).
+- Android: a game whose saved disc selection was damaged can take a new disc again.
+- Windows: a disc that isn't the right version shows the build script's explanation and the `-Unchecked` hint, instead
+  of stopping on a developer message from `qilin identify` (Windows PowerShell 5.1 stopped at any line on standard
+  error); `-Unchecked` works on other versions again.
+- Windows: `Update Tokyo Bus Guide.bat` finds Git where Git for Windows or Visual Studio put it, and says what to do in a
+  project folder downloaded as a ZIP, instead of "'git' is not recognized" or "not a git repository".
+- Windows: a game that stops with an error after `Play Tokyo Bus Guide.bat` or `Update Tokyo Bus Guide.bat` built it is
+  reported as the game's error, no longer as "The build stopped".
+- Tokyo Bus Guide 2: a possible crash when the game started its sound drivers while sound was already playing (their
+  timers were added to the mixer's list without its lock).
+- Tokyo Bus Guide 2: streamed music could start with a short silence when the disc was slow, a paused stream could
+  click and hold a constant tone, and a stereo stream could drift a block out of sync between left and right after
+  the disc fell behind.
+- A possible crash when quitting while sound was still being read from the disc (the reading thread now finishes
+  before the sound drivers go).
+- Reverb tails are cleaner: the reverb's in-between samples averaged in the last in-between sample instead of the
+  last two computed ones.
+- Tokyo Bus Guide: a voice clip with no sound data reports an error to the game instead of leaving it waiting for
+  ever; very high sample rates no longer wrap to a slow pitch.
+- Headless runs (the scripted checks) no longer stall their sound after about four days.
+- `qilin extract` no longer empties the disc image when `--out` names the image itself.
+- Re-running `qilin lift` into a folder that held an earlier lift (another `--per-file`, or the other game) no longer
+  leaves old `ee_NNN.cpp` files behind, which broke the game's link with functions defined twice.
+- A disk that fills up while `qilin lift` or `qilin vu` writes no longer leaves a cut-short source file and reports
+  success: each file is written whole or not at all, and the error says why.
+- The disc check's JSON answer stays valid when a disc's file names aren't UTF-8 (the launcher could not read it).
+- A damaged ELF whose section-name table is an empty section no longer crashes `qilin`, and a segment ending at 4 GiB
+  is refused instead of being skipped silently. Interleaved or nameless ISO 9660 records, and a folder holding two
+  files whose names differ only in case, are refused with a message instead of giving wrong bytes.
+- Keys whose names are a comma or `#` (the comma key, the `#` key on UK keyboards, the keypad's comma and `#`) bound in
+  the settings menu stay bound at the next start, instead of the controls going back to their defaults (`tokyobus.ini`
+  now spells them `key:Comma`, `key:Hash`, `key:Keypad Comma`, `key:Keypad Hash`).
+- The "frame rate: the display's" setting works: on a display at 60 Hz, or a multiple such as 120 Hz, the game is paced
+  by the display; on any other display it keeps the console's 59.94 frames a second, and the menu says so. It did
+  nothing before.
+- Ticking or unticking "Original" on the Picture page also switches Tokyo Bus Guide 2's frame rate, as it shows; while
+  Original is ticked the frame-rate choices are shown but can't be changed (a change there was lost).
+- Full screen switched with F11 or Alt+Enter is kept for the next start even if the settings menu wasn't opened.
+- The wheel's `moza_sdk` path in `tokyobus.ini` keeps its upper and lower case (Linux and macOS paths), and a path with
+  a `#` in it reads back.
+- Linux and macOS: a crash from the game's code nesting too deeply is reported in the log instead of the game
+  vanishing, and a fault during the fault report (or two at once) no longer starts a second report over the first.
+- Kernel calls: ReferSemaStatus with no status block no longer writes over guest address 0; CancelWakeupThread on a
+  deleted thread returns an error; SetupThread's argument count counts only the arguments that fit, and a stack outside
+  memory stops with a message; a polled timer's flags are current when read.
+- A save interrupted by a crash, a full disk or closing the window no longer leaves a broken or emptied save: the
+  memory card keeps the previous save until the game finishes writing the new one (a pending copy replaces the file
+  whole at the game's close or flush; one left by a killed run is dropped at the next start). Opening an existing save
+  to rewrite it no longer empties it at once, and sceMcFlush saves the writes so far.
+- Saving to a memory card file name the computer can't store (not UTF-8, or a character Windows refuses) no longer
+  closes the program: the game is told the file isn't there.
+- Steering wheels with the axis inverted (`steering_invert`), or with `force_invert` on wheels whose driver only has a
+  constant force: the centring spring no longer pushes the wheel to full lock, and the game's forces go the right way.
+- A steering wheel still steers when the computer's force feedback support can't start.
+- A damaged RPC request asking for a huge answer stops with a message instead of a failed allocation.
+- Glows and other additive effects drawn with a vertex alpha above 0x80 are as bright as on the console in the Vulkan
+  renderer; they were capped (dual-source blending clamps its factor to 1).
+- Textures set to filter "linear, nearest mipmap" are drawn smoothed, and "nearest, linear mipmap" ones sharp, as the GS
+  draws them; they were the wrong way round (both renderers).
+- Copies within the GS's memory that go bottom to top or right to left no longer smear where the source and
+  destination overlap (TRXPOS's direction bits were swapped).
+- Texture packs: a dump folder that can't be created, or a load folder that can't be read, is said once in the log
+  instead of each texture failing silently. `TOKYOBUS_VU_RECORD` with a count of 0 is refused (it recorded until the
+  disk was full), a failed recording write is reported, and a damaged recording can't ask for billions of entries.
+- "Cancel queued restore" on the Play page cancels everything pending: with one restore being applied and another
+  queued, it removed only the first, the menu said none was left, and the other still replaced the memory card at the
+  next start.
+- The wheel's settings page offers the same ranges as `tokyobus.ini` (rotation 90-3600 degrees, steering range from
+  30, centre dead zone up to 45): a value from the file outside the old sliders was cut down as soon as they were
+  touched.
+- The shader build shows glslangValidator's errors when a shader doesn't compile (they were thrown away), and the
+  packaging scripts print their usage when arguments are missing.
+- The Android APK's build accepts a version part with a leading zero (`0.2.08` was read as octal and failed) and
+  refuses a version that isn't MAJOR.MINOR[.PATCH] instead of building with a wrong version code.
+- README: the `-ChooseDisc` and `-Unchecked` instructions run `Play Tokyo Bus Guide.bat` (running the script directly
+  fails where script running is disabled, Windows' default); the Android steps say to keep the app open while it copies
+  or builds and that the copy needs the `.iso`'s size free.
+- Sound: a fade (SSD's volume ramp) starts from the voice's current level; it read the level register's raw bits, so
+  a voice at half volume fell silent before fading. A key-off and a key-on of the same voice in one sample now
+  end with the voice playing (the later key-on cancels the earlier key-off) instead of silenced.
+- Sound: a background tune that played to its end without looping plays again when the game asks for it again (it
+  stayed silent until a different tune was started).
+- Sound: a reverb work area set with its start past its end no longer reads and writes the whole of sound memory; the
+  reverb is silent until the game sets a proper area.
+- Sound: a voice number of 24-31 in a libsd id (a core has 24 voices) stops the game saying so, instead of changing
+  another voice's registers. A VAC bank over 4 MiB stops the game naming the file; a VAG stream over 32 MiB is refused
+  with a log line instead of being read whole into memory. An HD bank's table entry pointing past the end of the file
+  is caught even when the offset wraps 32 bits.
+- Sound: waiting for the sound modules' work while the sound thread is stopping no longer hangs or waits ten seconds
+  (the refused request was counted as pending); LIBSND2's load wait no longer gives up after ten seconds on a slow disc.
+- Sound: LIBSTM's streams read the disc with the sound lock free, so a slow disc read no longer stalls the mixer
+  (crackles and gaps on a spinning drive or a network folder).
+- VU1: a GS packet kicked near the end of VU1's memory that wraps to its start is sent whole (its end was lost), and an
+  XGKICK copies only the packet (to its end-of-packet tag) instead of all of VU1's memory after it.
+- GS: image data sent past the end of a host-to-GS transfer is ignored with one log line, as the GS ignores it,
+  instead of stopping the game; a transfer that was never started is still an error.
+- Memory card: a file being written shows its new size in the directory listing and the card's free space counts the
+  copy being written, so a save no longer reads back the old size or finds more room than there is. Renaming a file to
+  the same name in other letter case works (it failed as "file exists" on Windows and macOS).
+- Kernel: a thread created with a priority outside 0-127 is refused as the PS2's kernel refuses it, and a thread whose
+  stack is too small or outside memory stops the game saying so. The RAM dump at exit (`TOKYOBUS_RAM_AT_EXIT`) is
+  written once instead of twice.
+- `TOKYOBUS_PROFILE`, `TOKYOBUS_SHOT_EVERY` and `TOKYOBUS_CLOCK` with a value they don't take stop the run naming it,
+  instead of running with no profile, shots every 0th picture or the host's clock.
+- The wheel page's accelerator and brake lists offer all sixteen pad buttons; with the D-pad or Start chosen in
+  `tokyobus.ini` the list showed R2.
+- A game asking the pad for its actuator alignment with too short a buffer stops saying so, instead of reading past
+  it.
+- `qilin vu` removes translations left from an earlier run that the disc no longer has (they were compiled into the
+  game for nothing), and `qilin vu --unchecked` reports the error when the disc can't be
+  opened instead of carrying on.
+- `Play Tokyo Bus Guide.bat` finds an existing build in a folder whose path has `[` or `]` in it (it was read as a
+  wildcard and the build was configured again from scratch).
+- Android: copying a disc and building a game go on with the app in the background (a notification shows the
+  progress), instead of Android being free to end them once you leave the app. README "Android" says so.
+- README: the hotkeys (F3, F9 and where its captures go, F11, Alt+Enter) and the wheel's settings page are listed.
+
 ## [0.2.2] - 2026-12-18
 
 ### Changed

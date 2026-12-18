@@ -3,6 +3,8 @@
 // in your part's header, include that header in main.cpp, and add one line to kCommands.
 #pragma once
 
+#include <charconv>
+#include <cstdint>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -82,6 +84,19 @@ struct Args {
         return a;
     }
 };
+
+// An option's number ("--per-file 200", "--base 0x100000"): digits only (in `base`; 16 also takes a leading 0x),
+// within 32 bits, else a UsageError naming the option (not std::stoul's bare "stoul", nor "-1" taken as 4294967295).
+inline uint32_t parse_number(std::string_view option, std::string_view text, int base = 10) {
+    std::string_view digits = text;
+    if (base == 16 && (digits.starts_with("0x") || digits.starts_with("0X"))) digits.remove_prefix(2);
+    uint32_t value = 0;
+    const auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), value, base);
+    if (digits.empty() || ec != std::errc() || end != digits.data() + digits.size())
+        throw UsageError("--" + std::string(option) + " takes a " + (base == 16 ? "hexadecimal " : "") + "number up to " +
+                         (base == 16 ? "ffffffff" : "4294967295") + ", not \"" + std::string(text) + "\"");
+    return value;
+}
 
 using CommandFn = int (*)(const Args&);
 

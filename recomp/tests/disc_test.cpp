@@ -219,6 +219,19 @@ void test_iso_malformed() {
     CHECK(bad([&](Bytes& b) { b[good.root_at + 34 * 2 + 32] = 200; }));         // name overruns
     CHECK(bad([&](Bytes& b) { b[good.root_at + 34 * 2 + 25] |= 0x80; }));       // multi-extent
     CHECK(bad([&](Bytes& b) { put32(b, good.root_at + 34 * 2 + 10, 0); }));     // empty directory
+    // SYSTEM.CNF's record is at root_at + 108 (after ".", ".." and MODULES), SLPM_123.45's at + 154.
+    CHECK(bad([&](Bytes& b) { b[good.root_at + 108 + 26] = 1; }));              // interleaved (file unit size)
+    CHECK(bad([&](Bytes& b) { b[good.root_at + 108 + 27] = 1; }));              // interleaved (gap size)
+    CHECK(bad([&](Bytes& b) { b[good.root_at + 108 + 32] = 0; }));              // a record without a name
+    CHECK(bad([&](Bytes& b) { std::memcpy(&b[good.root_at + 154 + 33], "SYSTEM.CNF;11", 13); }));  // a path twice
+    // A file too short to hold the volume descriptors: said so, not "read past the end".
+    std::string message;
+    try {
+        disc::Disc::from_memory(Bytes(4096));
+    } catch (const std::exception& e) {
+        message = e.what();
+    }
+    CHECK(message.find("too few for a disc image") != std::string::npos);
 }
 
 void test_iso_loop() {
@@ -310,6 +323,15 @@ void test_elf() {
     CHECK(bad([](Bytes& c) { put32(c, 0x300 + 3 * 40 + 20, 8); })); // .reginfo too short
     CHECK(bad([](Bytes& c) { put32(c, 24, 0x200000); }));  // entry outside
     CHECK(bad([](Bytes& c) { put32(c, 0x300 + 40 + 20, 0x1000); })); // .text past the end of the file
+    // The section name table as a type-0 section lying outside the file: refused, not read out of bounds.
+    CHECK(bad([](Bytes& c) {
+        put32(c, 0x300 + 5 * 40 + 4, 0);
+        put32(c, 0x300 + 5 * 40 + 16, 0x10000000);
+    }));
+    // A segment ending at 4 GiB exactly (the image's end() would wrap to 0).
+    Bytes top = b;
+    put32(top, 60, 0xfffffe00);
+    CHECK(throws([&] { ps2::parse_elf(top, ps2::kEtExec); }));
 }
 
 void test_irx() {
@@ -389,6 +411,9 @@ void test_folder_and_identify() {
     CHECK(d->files().size() == 3);
     CHECK(d->find("cdrom0:\\MODULES\\TEST.IRX;1") != nullptr);
     CHECK(d->read_file("/modules/test.irx").size() == 4);
+    CHECK(fs::equivalent(d->host_path(*d->find("/MODULES/TEST.IRX")), root / "MODULES" / "test.irx"));
+    const disc::Entry stranger{"/MODULES/TEST.IRX", 0, 4};
+    CHECK(d->host_path(stranger).empty());
     Bytes sector(2048);
     CHECK(throws([&] { d->read_sectors(0, 1, sector); }));
     // Not a supported build: refused, with the hash in the message.
@@ -407,6 +432,12 @@ void test_folder_and_identify() {
     write(iso, std::string_view(reinterpret_cast<const char*>(image.b.data()), image.b.size()));
     CHECK(open_game(iso, true).sha256 == g.sha256);
     CHECK(throws([&] { disc::Disc::open(root / "missing.iso"); }));
+    CHECK(disc::Disc::open(iso)->host_path(*d->find("/SYSTEM.CNF")).empty());
+    // On a case-sensitive file system, two names for one disc file: refused (which one is meant?).
+    write(root / "MODULES" / "TEST.IRX", "efgh");
+    std::size_t irx_count = 0;
+    for (const auto& entry : fs::directory_iterator(root / "MODULES")) irx_count += entry.path().extension() != ".iso";
+    if (irx_count == 2) CHECK(throws([&] { disc::Disc::open(root); }));
     fs::remove_all(root, ec);
     CHECK(game_by_key("tbg1") && game_by_key("tbg1")->serial == "SLPM-65032");
     CHECK(game_by_sha256("0d4640f3131ad1b778d944bd11bd68bfc9371d195a786363691498f3ef61c834") == game_by_key("tbg2"));
@@ -518,6 +549,10 @@ void test_identify() {
     odd.message = "a \"b\" c\\d\n";
     const std::string_view expect5 = R"("message": "a \"b\" c\\d\u000a")";
     CHECK(identity_json(odd).find(expect5) != std::string::npos);
+    // A disc's names are bytes: well-formed UTF-8 is kept, anything else becomes U+FFFD (the JSON stays valid).
+    odd.missing = {"/A\xff" "B", "/\xc3\xa9", "/\xe0\x80\x80", "/\xc3"};
+    const std::string_view expect6 = "\"missing\": [\"/A\\ufffdB\", \"/\xc3\xa9\", \"/\\ufffd\\ufffd\\ufffd\", \"/\\ufffd\"]";
+    CHECK(identity_json(odd).find(expect6) != std::string::npos);
     fs::remove_all(root, ec);
 
     // The real table: the launcher's build names (tools/player-kit/games.sh).
@@ -549,6 +584,18 @@ void test_args() {
     CHECK(refused({"game.iso", "--out"}, "--out needs a value"));
     CHECK(refused({"game.iso", "--all=1"}, "--all takes no value"));
     CHECK(refused({"game.iso", "two", "three"}, "unexpected argument \"three\""));
+    // Numbers in options: digits only, within 32 bits, else a usage error naming the option.
+    CHECK(cli::parse_number("per-file", "200") == 200);
+    CHECK(cli::parse_number("base", "0x100000", 16) == 0x100000 && cli::parse_number("base", "FFFFFFFF", 16) == 0xffffffffu);
+    for (const std::string_view text : {"", "abc", "-1", "4294967296", "12x", " 1", "0x"}) {
+        bool usage = false;
+        try {
+            (void)cli::parse_number("per-file", text, text.starts_with("0x") ? 16 : 10);
+        } catch (const cli::UsageError& e) {
+            usage = std::string_view(e.what()).starts_with("--per-file takes a ");
+        }
+        CHECK(usage);
+    }
 }
 
 }  // namespace

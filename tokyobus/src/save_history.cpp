@@ -510,7 +510,8 @@ bool cancel_save_restore(const fs::path& data, std::string& error) {
         if (!preparation.stage.empty()) {
             const CardStage cleanup{card.parent_path() / preparation.stage};
         }
-        break;
+        // (On to the queued request too: stopping at the one being applied left the other pending, and the player had
+        // to cancel a second time.)
     }
     error.clear();
     return true;

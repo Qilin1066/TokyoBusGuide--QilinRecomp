@@ -23,6 +23,7 @@
 
 #include <array>
 #include <cstdint>
+#include <mutex>
 #include <string>
 
 #include "sound_system.hpp"
@@ -49,7 +50,7 @@ public:
 private:
     Stream* find(uint32_t handle);
     int32_t open(uint32_t handle_hint, const std::string& name, uint32_t lba, uint32_t size);
-    int32_t read_to_ee(Stream& s, uint32_t ee, uint32_t size);
+    int32_t read_to_ee(std::unique_lock<std::mutex>& lock, Stream& s, uint32_t ee, uint32_t size);
     void write_status(const Stream& s, bool open);  // the stream's 64-byte record (open: else all zero)
 
     SoundSystem& sys_;

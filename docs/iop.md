@@ -162,7 +162,14 @@ directories, files are files, so players can copy saves by hand. Free space is c
 clusters, two entries per cluster, 8000 free on an empty card). Times come from the host files. Before the first
 change in a run (a folder or file made, a write, a rename, a delete, a format) `MemoryCards::set_before_change`'s
 callback runs: main.cpp's copies the card into the saves' history (`save_history.hpp`, docs/settings.md); if it fails
-the change is refused with -5 (denied), and asked again at the next change.
+the change is refused with -5 (denied), and asked again at the next change. A file is never written in place: a
+handle's first write (or an open with the create flag over an existing file, which empties it) works on a copy,
+`Config::memory_cards/.qilin-mc-pending-<port>-<n>`, flushed to the disk and renamed over the file at sceMcClose or
+sceMcFlush; every handle's reads and seeks see the copy meanwhile. An I/O error or a full card closes the handle and
+drops its copy (the file keeps its last save); so does the end of the run with the handle still open, and a copy a
+killed run left is dropped when mcserv next starts. An IOP reboot keeps what was written (the copies are renamed).
+Names the host can't store as they are (control characters, `\ / : * ? " < > |`, bytes that aren't UTF-8) are
+answered -4 (no entry).
 
 **mcxserv 0x80000420** (tbg1, PocketStation): init answers the versions (0x201); every other request answers -10
 (no device).

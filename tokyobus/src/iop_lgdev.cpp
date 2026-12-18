@@ -180,7 +180,8 @@ WheelForce LgDev::force() {
         if (!e.used || !e.playing) continue;
         const int32_t duration = s32(e.p.data() + 4);
         const double ms = static_cast<double>(t - std::min(t, e.start)) * 1000.0 / static_cast<double>(kEeHz);
-        if (duration >= 0 && ms >= duration + s32(e.p.data() + 8)) {
+        // (In 64 bits: the game's duration and start delay are its own words, and their sum can pass 2^31.)
+        if (duration >= 0 && ms >= static_cast<double>(int64_t{duration} + s32(e.p.data() + 8))) {
             e.playing = false;  // finished
             continue;
         }

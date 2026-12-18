@@ -108,4 +108,16 @@ float software_force(const ForceMix& m, float position, float velocity) {
     return std::clamp(bounded(m.constant, -1.0f, 1.0f) + spring + damper, -1.0f, 1.0f);
 }
 
+DeviceForce device_force(const ForceMix& m, bool native_spring, bool native_damper, float position, float velocity,
+                         bool axis_inverted, bool motor_inverted) {
+    ForceMix soft = m;
+    if (native_spring) soft.spring = 0.0f;
+    if (native_damper) soft.damper = 0.0f;
+    const float sign = axis_inverted != motor_inverted ? -1.0f : 1.0f;
+    DeviceForce out;
+    out.constant = sign * software_force(soft, position, velocity);
+    out.spring_centre = sign * bounded(m.spring_centre, -1.0f, 1.0f);
+    return out;
+}
+
 }  // namespace tokyobus

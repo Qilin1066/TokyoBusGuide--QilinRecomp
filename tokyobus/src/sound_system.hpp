@@ -71,12 +71,19 @@ public:
     Spu2& spu() { return spu_; }               // with lock() held
     std::mutex& lock() { return mutex_; }
 
-    // A module's timer: `fn` runs (lock held) every `period_samples` 48 kHz samples of the mixer's time.
+    // A module's timer: `fn` runs (lock held) every `period_samples` (> 0) 48 kHz samples of the mixer's time.
+    // Call with lock() held: the mixer's thread walks the timers while it renders.
     void add_timer(uint32_t period_samples, std::function<void()> fn);
-    // Something to run before each mixed block (lock held), e.g. moving streamed PCM into the SPU2's input.
+    // Something to run before each mixed block (lock held), e.g. moving streamed PCM into the SPU2's input. Call
+    // with lock() held, as add_timer.
     void add_feeder(std::function<void(size_t frames)> fn);
-    // Disc work for the stream worker (runs without the lock; it takes it itself to hand data over).
-    void post(std::function<void()> job);
+    // Disc work for the stream worker (runs without the lock; it takes it itself to hand data over). False when the
+    // worker has stopped: the job was dropped and will never run.
+    bool post(std::function<void()> job);
+    // Runs what was posted, then ends the worker (posts after it are dropped): call it before the modules whose jobs
+    // those are go away, as a job runs on its module (sound_iop.cpp). The destructor only ends the worker after the
+    // job it is running, dropping the rest.
+    void stop_worker();
 
     // Mix `frames` stereo frames (takes the lock).
     void render(int16_t* left_right, size_t frames);
@@ -93,6 +100,7 @@ private:
         std::function<void()> fn;
     };
     void worker_main();
+    void end_worker(bool drain);
 
     SoundDisc& disc_;
     SoundIop* iop_ = nullptr;
@@ -105,7 +113,7 @@ private:
     std::mutex jobs_mutex_;
     std::condition_variable jobs_cv_;
     std::deque<std::function<void()>> jobs_;
-    bool stopping_ = false;
+    bool stopping_ = false, drain_ = false;
     std::thread worker_;
 };
 

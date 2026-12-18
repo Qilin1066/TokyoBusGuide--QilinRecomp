@@ -310,8 +310,15 @@ def load_compile_db(path: Path) -> dict[str, list[Entry]]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         raise Error(f"{path}: {e}")
+    # (Checked: another JSON file given as the database, or a cut-short one, ended in a traceback.)
+    if not isinstance(data, list):
+        raise Error(f"{path}: not a compile database (a JSON list of entries)")
     db: dict[str, list[Entry]] = {}
-    for item in data:
+    for number, item in enumerate(data):
+        if (not isinstance(item, dict) or not isinstance(item.get("directory", ""), str) or
+                not isinstance(item.get("file", ""), str) or not isinstance(item.get("command", ""), str) or
+                not isinstance(item.get("arguments") or [], list)):
+            raise Error(f"{path}: entry {number} isn't a compile database entry")
         directory = item.get("directory", "")
         args = item.get("arguments") or split_command(item.get("command", ""))
         file = item.get("file", "")
@@ -595,6 +602,125 @@ def borrow_entry(db: dict[str, list[Entry]], path: Path, root: Path) -> Entry | 
         folder = folder.parent
 
 
+def cmake_commands(text: str) -> list[tuple[str, list[str]]]:
+    """A CMake file's commands, each with its arguments (quotes removed, ${...} and $<...> kept as written);
+    comments dropped. Enough for set_source_files_properties and target_compile_options, not a CMake parser."""
+    out: list[tuple[str, list[str]]] = []
+    i, n = 0, len(text)
+    name_re = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(")
+    bracket_re = re.compile(r"#\[(=*)\[")
+    while i < n:
+        c = text[i]
+        if c == "#":
+            bracket = bracket_re.match(text, i)
+            end = text.find("]" + bracket.group(1) + "]", i) if bracket else text.find("\n", i)
+            i = n if end < 0 else end + 1
+            continue
+        m = name_re.match(text, i) if (c.isalpha() or c == "_") and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) else None
+        if not m:
+            i += 1
+            continue
+        i = m.end()
+        args: list[str] = []
+        cur: list[str] = []
+        depth, have = 0, False
+        while i < n:
+            c = text[i]
+            if c == '"':
+                j = i + 1
+                while j < n and text[j] != '"':
+                    j += 2 if text[j] == "\\" else 1
+                cur.append(text[i + 1:j].replace('\\"', '"'))
+                have = True
+                i = j + 1
+                continue
+            if c == "#":
+                end = text.find("\n", i)
+                i = n if end < 0 else end
+                continue
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                if depth == 0:
+                    i += 1
+                    break
+                depth -= 1
+            if c.isspace() and depth == 0:
+                if have:
+                    args.append("".join(cur))
+                cur, have = [], False
+            else:
+                cur.append(c)
+                have = True
+            i += 1
+        if have:
+            args.append("".join(cur))
+        out.append((m.group(1).lower(), args))
+    return out
+
+
+def cmake_names_file(token: str, cmake_dir: Path, root: Path, path: Path) -> bool:
+    """Whether a source named in a CMake file (`token`, in the file in `cmake_dir`) is `path`."""
+    if "$<" in token:
+        return False
+    for var in ("CMAKE_CURRENT_SOURCE_DIR", "CMAKE_CURRENT_LIST_DIR"):
+        token = token.replace("${" + var + "}", cmake_dir.as_posix())
+    for var in ("CMAKE_SOURCE_DIR", "PROJECT_SOURCE_DIR"):
+        token = token.replace("${" + var + "}", root.as_posix())
+    lead = re.match(r"\$\{[^}]+\}/(.+)", token)
+    if lead:  # another folder variable (host.cmake's ${dir}): the rest of the path, two parts at least
+        rest = lead.group(1)
+        if "${" in rest or rest.count("/") < 1:
+            return False
+        return norm(path).endswith(norm("/" + rest))
+    if "${" in token:
+        return False
+    return norm(token if os.path.isabs(token) else cmake_dir / token) == norm(path)
+
+
+def cmake_own_flags(root: Path, path: Path, tracked: set[str]) -> list[str]:
+    """A source's own compile options and definitions as the repository's CMake files give them
+    (set_source_files_properties, and target_compile_options/-definitions of the targets that list
+    it), GCC/Clang spellings only: for a file the configure here doesn't build (built only with the
+    generated game code), whose borrowed flags lack them."""
+    flags: list[str] = []
+    files = sorted(t for t in tracked if os.path.basename(t).lower() == "cmakelists.txt" or t.lower().endswith(".cmake"))
+    commands = []
+    for rel in files:
+        try:
+            text = (root / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        commands += [((root / rel).parent, name, args) for name, args in cmake_commands(text)]
+    targets: set[str] = set()
+    for cmake_dir, name, args in commands:
+        if name == "set_source_files_properties" and "PROPERTIES" in args:
+            k = args.index("PROPERTIES")
+            if not any(cmake_names_file(t, cmake_dir, root, path) for a in args[:k] for t in a.split(";")):
+                continue
+            props = args[k + 1:]
+            for prop, value in zip(props[0::2], props[1::2]):
+                values = [v for v in value.split(";") if v and "${" not in v and "$<" not in v]
+                if prop == "COMPILE_OPTIONS":
+                    flags += [v for v in values if v.startswith("-")]
+                elif prop == "COMPILE_FLAGS":
+                    flags += [v for v in value.split() if v.startswith("-") and "${" not in v]
+                elif prop == "COMPILE_DEFINITIONS":
+                    flags += ["-D" + v for v in values]
+        elif name in ("add_executable", "add_library") and len(args) > 1:
+            if any(cmake_names_file(t, cmake_dir, root, path) for a in args[1:] for t in a.split(";")):
+                targets.add(args[0])
+    for _, name, args in commands:
+        if name in ("target_compile_options", "target_compile_definitions") and args and args[0] in targets:
+            values = [v for a in args[1:] if a not in ("PRIVATE", "PUBLIC", "INTERFACE", "BEFORE")
+                      for v in a.split(";") if v and "${" not in v and "$<" not in v]
+            if name == "target_compile_options":
+                flags += [v for v in values if v.startswith("-")]
+            else:
+                flags += [v if v.startswith("-D") else "-D" + v for v in values]
+    return list(dict.fromkeys(flags))
+
+
 def own_sources(root: Path, db: dict[str, list[Entry]], tracked: set[str]) -> list[tuple[str, Entry]]:
     """The database's sources that are this repository's files (not fetched or generated ones)."""
     out = []
@@ -653,7 +779,12 @@ def plan(root: Path, files: list[str], db: dict[str, list[Entry]], targets: tupl
         entry.args = [a for a in entry.args
                       if not (c_file and re.match(r"[-/]std[:=]c\+\+", a))
                       and not (not c_file and re.match(r"[-/]std[:=]c(?!\+)\w", a))]
-        add(rel, entry, f"not built on Windows; flags of {borrowed_rel}", borrowed=True)
+        # The file's own options from the CMake files (e.g. a -Wno-... set for it alone): the neighbour's
+        # flags lack them, and the file then failed on a warning its own build turns off.
+        own = cmake_own_flags(root, path, tracked)
+        entry.args = entry.args + own
+        add(rel, entry, f"not built here; flags of {borrowed_rel}" + (f" + its own {' '.join(own)}" if own else ""),
+            borrowed=True)
 
     if headers:
         candidates = own_sources(root, db, tracked)

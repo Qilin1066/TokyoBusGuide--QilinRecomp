@@ -699,6 +699,14 @@ int run(int argc, char** argv) {
     }
     if (const char* end = std::getenv("TOKYOBUS_PICTURES"); end && !frame_tools::number(end, g_end_picture))
         qilin::rt::fatal("TOKYOBUS_PICTURES: a picture number");
+    // A mistyped switch stops the run (it was taken silently: TOKYOBUS_SHOT_EVERY=60x as 120, TOKYOBUS_CLOCK=Frames as the
+    // host's clock, a run timed or shot differently from what was asked).
+    if (const char* every = std::getenv("TOKYOBUS_SHOT_EVERY")) {
+        uint64_t v = 0;
+        if (!frame_tools::number(every, v) || v == 0) qilin::rt::fatal("TOKYOBUS_SHOT_EVERY=%s: a number of pictures, 1 or more", every);
+    }
+    if (const char* clock = std::getenv("TOKYOBUS_CLOCK"); clock && *clock && std::strcmp(clock, "frames") != 0)
+        qilin::rt::fatal("TOKYOBUS_CLOCK=%s: frames is its one value (unset: the host's clock)", clock);
     kernel::boot(m.boot, {m.boot.name});
 
     // The window, and the end.
@@ -847,6 +855,7 @@ int run(int argc, char** argv) {
         uint64_t frames_logged = 0, vif1_logged = 0, vblanks_logged = 0;
         auto last = std::chrono::steady_clock::now();
         bool wait_wheel_release = false;
+        double paced_hz = -1.0, pace_checked = -1.0;
         while (!stop.load()) {
             const double t = clock_seconds(start);
             const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -915,10 +924,23 @@ int run(int argc, char** argv) {
                     for (const std::string& k : unknown) qilin::rt::log("settings: no key named %s: its binding does nothing", k.c_str());
                 }
             }
+            // [performance] frame_rate (settings.hpp): display paces the vertical blanks by a display near 60 Hz. Looked at
+            // twice a second: the menu changes it, and the window can move to another display.
+            if (pace_checked < 0.0 || wall - pace_checked >= 0.5) {
+                pace_checked = wall;
+                const double paced = display_paced_hz(settings.frame_rate, display.refresh_hz());
+                if (paced != paced_hz) {
+                    paced_hz = paced;
+                    const double hz = kernel::set_vblank_hz(paced > 0.0 ? paced : kVblankHz);
+                    qilin::rt::log("frame rate: vertical blanks at %.3f Hz (%s)", hz,
+                                   paced > 0.0 ? "the display's" : settings.frame_rate == kFrameRateDisplay ? "the console's: the display isn't near 60 Hz" : "the console's");
+                }
+            }
             sound_out->set_focused(display.focused());
             sound_out->set_settings(sound::output_settings(settings));  // (the menu's volume, stereo: at once)
             HostInput in;
-            in.buttons = display.buttons();
+            // (Back and Start as the game may see them: not while they may be the menu's shortcut, nor once it fired.)
+            in.buttons = menu.ok() ? menu.game_pad_buttons(display.buttons()) : display.buttons();
             in.key_down = [&](int code) { return display.key_down(code); };
             display.left_stick(in.left_x, in.left_y);
             display.right_stick(in.right_x, in.right_y);
@@ -998,6 +1020,14 @@ int run(int argc, char** argv) {
             if (end_reached(wall)) kernel::request_exit(0);
         }
         menu.finish_pending_capture();
+        // Full screen switched (F11, Alt+Enter) since the menu last saved: kept for the next start, as the menu keeps it
+        // (Menu::save). It was lost when the game was closed without the menu being opened.
+        if (display.fullscreen() != settings.fullscreen) {
+            settings.fullscreen = display.fullscreen();
+            if (!save_settings(folder, settings))
+                qilin::rt::log("settings: full screen can't be kept for the next start (%s can't be written)",
+                               qilin::utf8_path(settings_file(folder)).c_str());
+        }
         // The game's threads keep running until the process ends (only the vertical blank and the sound hold them):
         // they go back to the software renderer before the Vulkan one and the display go.
         {

@@ -30,6 +30,9 @@ int main() {
     check(!axis_pressed(15500, 50, false), "jitter cannot press it again");
     check(axis_pressed(32768, 95, false), "negative stick endpoint (negated INT16_MIN)");
     check(!axis_pressed(0, 5, true), "centre always releases");
+    check(axis_pressed(900, 5, true) && !axis_pressed(800, 5, true) && axis_pressed(1700, 5, false),
+          "the lowest threshold (5%) releases at 2.5%, not only at the centre (a drifting stick let go)");
+    check(!axis_pressed(1500, 10, true) && axis_pressed(1700, 10, true), "10%: the usual 5% band");
     const auto stick = [](float x, float y, unsigned zone) {
         stick_deadzone(x, y, zone);
         return std::pair<float, float>(x, y);

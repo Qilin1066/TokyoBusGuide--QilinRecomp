@@ -103,8 +103,11 @@ if ($onWindows) {
     if (Test-Path -LiteralPath $vswhere) { $vs = & $vswhere -latest -products * -property installationPath | Select-Object -First 1 }
     $ide = if ($vs) { Join-Path $vs "Common7\IDE\CommonExtensions\Microsoft" } else { "" }
     $haveCmake = Add-Tool "cmake" @($(if ($ide) { Join-Path $ide "CMake\CMake\bin" }), (Join-Path $env:ProgramFiles "CMake\bin"))
+    # Git for -Pull (Update Tokyo Bus Guide.bat): Git for Windows, or the one Visual Studio brings, as analyse-game.ps1 finds it.
+    $haveGit = Add-Tool "git" @((Join-Path $env:ProgramFiles "Git\cmd"), $(if ($ide) { Join-Path $ide "TeamFoundation\Team Explorer\Git\cmd" }))
     if (-not $vs) { throw "Visual Studio 2022 wasn't found. Install it (the free Community edition) with 'Desktop development with C++'." }
     if (-not $haveCmake) { throw "CMake wasn't found. In the Visual Studio Installer, add 'C++ CMake tools for Windows'." }
+    if ($Pull -and -not $haveGit) { throw "Git wasn't found. Install Git for Windows (git-scm.com), or add 'Git for Windows' in the Visual Studio Installer." }
 } elseif (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
     throw "CMake isn't installed."
 }
@@ -119,7 +122,9 @@ function Find-ClangCl {
     if ($onPath) { $candidates += $onPath.Source }
     foreach ($c in $candidates) {
         if (-not (Test-Path -LiteralPath $c)) { continue }
+        $ErrorActionPreference = "Continue"   # (a line on stderr would stop Windows PowerShell 5.1 here: see identify below)
         $version = (& $c --version 2>$null | Select-Object -First 1)
+        $ErrorActionPreference = "Stop"
         if ($version -match "clang version (\d+)\." -and [int]$Matches[1] -ge 19) { return $c }
     }
     return ""
@@ -128,8 +133,8 @@ $cache = Join-Path $build "CMakeCache.txt"
 $madeWith = ""   # the compiler an existing build folder was set up for
 $madeClang = ""
 if (Test-Path -LiteralPath $cache) {
-    $generator = Select-String -Path $cache -Pattern "^CMAKE_GENERATOR:\w+=(.*)$" | Select-Object -First 1
-    $made = Select-String -Path $cache -Pattern "^CMAKE_CXX_COMPILER:\w+=(.*)$" | Select-Object -First 1
+    $generator = Select-String -LiteralPath $cache -Pattern "^CMAKE_GENERATOR:\w+=(.*)$" | Select-Object -First 1
+    $made = Select-String -LiteralPath $cache -Pattern "^CMAKE_CXX_COMPILER:\w+=(.*)$" | Select-Object -First 1
     if ($generator -and $generator.Matches[0].Groups[1].Value -match "^Visual Studio") {
         $madeWith = "msvc"   # (this script sets up Visual Studio's builds with its own compiler)
     } elseif ($made -and $made.Matches[0].Groups[1].Value -match "clang") {
@@ -172,6 +177,10 @@ if ($onWindows) {
 
 if ($Pull) {
     Write-Host "== Getting the latest code" -ForegroundColor Cyan
+    # (A project downloaded as a ZIP has no Git history to update from: git's own "not a git repository" says less.)
+    if (-not (Test-Path -LiteralPath (Join-Path $root ".git"))) {
+        throw "this project folder wasn't made with 'git clone', so it can't be updated in place. Download the latest code again (or clone it with Git), then use Play Tokyo Bus Guide.bat."
+    }
     & git -C $root pull --ff-only
     if ($LASTEXITCODE -ne 0) { throw "git pull failed (exit code $LASTEXITCODE). If you changed files in the project folder, that's why." }
 }
@@ -213,9 +222,14 @@ if (-not $qilin) { throw "built, but qilin$exe isn't where it should be" }
 
 # Which game the disc is, as the players' launcher checks it (qilin identify's JSON: the disc's product number).
 Write-Host "== Checking your disc" -ForegroundColor Cyan
+# (Its reasons for a developer go to stderr: under "Stop", Windows PowerShell 5.1 would stop at the first such line, even
+# discarded, before the player's message in the JSON is shown.)
+$ErrorActionPreference = "Continue"
 $answer = (& $qilin identify $Disc --json 2>$null | Out-String)
+$ErrorActionPreference = "Stop"
 $identified = $null
 try { $identified = $answer | ConvertFrom-Json } catch { throw "qilin identify gave no answer for $Disc ($answer)" }
+if (-not $identified) { throw "qilin identify gave no answer for $Disc" }
 $game = $games | Where-Object { $_.Id -eq $identified.id } | Select-Object -First 1
 if (-not $game) {
     $why = if ($identified.message) { $identified.message } else { "it isn't SLPM-65032 or SLPM-65982" }
@@ -280,5 +294,11 @@ Write-Host "It is made from your disc: keep it on this PC."
 if ($Run) {
     Write-Host "== Starting the game" -ForegroundColor Cyan
     & $program $Disc
-    exit $LASTEXITCODE
+    # (Exit code 3, not the game's own: the .bat files tell a game that stopped on an error from a build that did.)
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host ""
+        Write-Host "The game stopped with an error (exit code $LASTEXITCODE). Its message is above, and in tokyobus.log in the game's data folder." -ForegroundColor Yellow
+        exit 3
+    }
+    exit 0
 }

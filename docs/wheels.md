@@ -70,7 +70,9 @@ three effects on the steering axis, kept running and updated each frame:
   `force()` gives them each frame.
 A driver without a spring or damper gets them computed here (`software_force`, from the wheel's position and speed)
 into the constant force; a device with no force motor at all gets the constant part as rumble. `force_strength`
-scales everything, `force_invert` turns the motor the other way (a wheel whose driver reports the opposite sign),
+scales everything, `force_invert` turns the motor the other way (a wheel whose driver reports the opposite sign;
+`steering_invert` turns the forces with the axis, so neither leaves a software spring pushing away from the centre:
+`device_force`),
 `game_forces = off` ignores tbg2's effects. No force while the menu is open or the window is unfocused
 (`pause(true)`).
 

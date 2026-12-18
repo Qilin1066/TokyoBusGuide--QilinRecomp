@@ -233,7 +233,8 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
 - `-DTOKYOBUS_HOST_SYMBOLS=ON` (MSVC) with `TOKYOBUS_PROFILE=1`: the guest threads and the clock thread are sampled and
   the log names the lifted functions they spend their time in (`ee_00145098`): where a thread that stopped making
   kernel calls is spinning.
-  `TOKYOBUS_PROFILE=<first>-<last>` samples between those vertical blanks only (one scene); a crash report lists the
+  `TOKYOBUS_PROFILE=<first>-<last>` samples between those vertical blanks only (one scene; any other value than 1 or
+  such a range, first below last, stops with the forms); a crash report lists the
   host frames too ("host frames:") when the symbols are there.
 
 ## Progress

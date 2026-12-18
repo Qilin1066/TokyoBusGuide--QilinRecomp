@@ -9,7 +9,9 @@ rem README.md has the state.)
 setlocal
 cd /d "%~dp0"
 powershell -NoProfile -ExecutionPolicy Bypass -File "tools\build-tokyobus.ps1" -Play %*
-if errorlevel 1 (
+if errorlevel 3 (
+    pause
+) else if errorlevel 1 (
     echo.
     echo The build stopped. The message above says where; copy it.
     pause

@@ -211,6 +211,8 @@ void bus_read(Cpu& c, uint32_t a, void* data, unsigned size) {
         if (!ports.gs_read) qilin::rt::fatal("GS register %08x is read: the GS (part F) is not linked", p);
         const uint64_t v = ports.gs_read(p & ~7u) >> ((p & 7u) * 8u);
         std::memcpy(data, &v, size > 8 ? 8 : size);
+        // (A 128-bit load of a 64-bit register: its upper half 0, not what the caller's buffer held.)
+        if (size > 8) std::memset(static_cast<uint8_t*>(data) + 8, 0, size - 8);
         if (g_trace) qilin::rt::log("hw: GS read %08x -> %llx (pc %08x)", p, static_cast<unsigned long long>(v), c.pc);
         return;
     }

@@ -5,11 +5,13 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <string>
 #include <thread>
@@ -22,6 +24,7 @@
 #include "machine_vif_ref.hpp"
 #include "qilin/path.hpp"
 #include "thread.hpp"
+#include "timer.hpp"
 #include "vif.hpp"
 
 using namespace tokyobus;
@@ -261,6 +264,13 @@ void main_thread(Cpu& c) {
     g_sema = create_sema(c, 0, 1);
     g_sema2 = create_sema(c, 0, 100);
     CHECK(g_sema > 0 && g_sema2 > 0 && g_sema != g_sema2);
+    // ReferSemaStatus with no block: the status alone (it was written at address 0, over the kernel's memory).
+    put32(0, 0x5A5A5A5Au);
+    CHECK(sys(c, 0x47, static_cast<uint32_t>(g_sema2), 0) == g_sema2);
+    CHECK(get32(0) == 0x5A5A5A5Au);
+    put32(kParam + 0x300, 0xFFFFFFFFu);
+    CHECK(sys(c, 0x47, static_cast<uint32_t>(g_sema), kParam + 0x300) == g_sema);
+    CHECK(get32(kParam + 0x300) == 0 && get32(kParam + 0x304) == 1);  // count 0, max 1
 
     // A better thread started runs at once; it waits; signalling it runs it at once again.
     const int32_t b = create_thread(c, 0x00300000, 5);
@@ -329,6 +339,8 @@ void main_thread(Cpu& c) {
     CHECK(sys(c, 0x30, static_cast<uint32_t>(e), 0) == kThsDormant);
     CHECK(sys(c, 0x21, static_cast<uint32_t>(e)) == e);  // DeleteThread
     CHECK(sys(c, 0x30, static_cast<uint32_t>(e), 0) == -1);
+    CHECK(sys(c, 0x35, static_cast<uint32_t>(e)) == -1);  // CancelWakeupThread of a deleted thread: not a thread
+    CHECK(sys(c, 0x37, static_cast<uint32_t>(e)) == -1 && sys(c, 0x39, static_cast<uint32_t>(e)) == -1);  // Suspend/Resume
 
     g_done = true;
     sys(c, 0x04, 0);  // Exit(0)
@@ -351,6 +363,40 @@ void test_scheduler() {
     CHECK(g_done.load());
     std::printf("scheduler: %s, %llu vblanks, %llu interrupts\n", g_failures ? "FAILED" : "ok",
                 static_cast<unsigned long long>(kernel::stats().vblanks), static_cast<unsigned long long>(kernel::stats().interrupts));
+}
+
+// --- the timers ------------------------------------------------------------------------------------------------------
+
+// A compare flag polled with the timer's interrupt off (and no clock thread to look): set when MODE is read.
+void test_timer_flags() {
+    timer::reset();
+    Cpu c{};
+    machine().init_cpu(c, nullptr);
+    const auto write = [&](uint32_t a, uint32_t v) { c.bus->write(c, a, &v, 4); };
+    const auto read = [&](uint32_t a) {
+        uint32_t v = 0;
+        c.bus->read(c, a, &v, 4);
+        return v;
+    };
+    write(0x10000020, 15);           // T0_COMP: 16 bus cycles a period with ZRET
+    write(0x10000010, 0x80u | 0x40u);  // T0_MODE: CUE, ZRET, the bus clock, no interrupt
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK((read(0x10000010) & (1u << 10)) != 0);  // EQUF
+    write(0x10000010, 0x80u | 0x40u | (1u << 10));  // written 1: cleared
+    CHECK((read(0x10000000) & 0xFFFFu) <= 15u);
+    timer::reset();
+}
+
+// --- the vertical blank's rate ([performance] frame_rate) ---------------------------------------------------------------
+
+void test_vblank_rate() {
+    CHECK(kernel::set_vblank_hz(60.0) == 60.0 && std::abs(kernel::vblank_hz() - 60.0) < 1e-3);
+    CHECK(kernel::set_vblank_hz(59.94) == 59.94);
+    // Not a pace near the console's (a 144 Hz display, nothing known): the console's 59.94 Hz.
+    CHECK(kernel::set_vblank_hz(144.0) == kVblankHz && std::abs(kernel::vblank_hz() - kVblankHz) < 1e-3);
+    CHECK(kernel::set_vblank_hz(0.0) == kVblankHz);
+    CHECK(kernel::set_vblank_hz(std::numeric_limits<double>::quiet_NaN()) == kVblankHz);
+    kernel::set_vblank_hz(kVblankHz);
 }
 
 // --- the port's natives (Machine::replace, call_game) ---------------------------------------------------------------
@@ -1023,6 +1069,8 @@ int main() {
     test_dma_edges();
     test_dmac_registers();
     test_gif_masked_fifo();
+    test_timer_flags();
+    test_vblank_rate();
     test_scheduler();
     kernel::stop_clock();
     const int code = g_failures ? 1 : 0;

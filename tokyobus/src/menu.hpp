@@ -77,6 +77,9 @@ public:
     void set_restore_note(const std::string& text) { restore_note_ = text; }
     // Whether the controls changed since the last call (the main loop's table of them is rebuilt).
     bool take_controls_changed();
+    // The pads' buttons (qilin::host::kPad*, every controller's together: Display::buttons) as the game may see them:
+    // Back and Start held back while they may be the menu's shortcut, and hidden once it has fired (menu_shortcut.hpp).
+    uint32_t game_pad_buttons(uint32_t buttons);
     // F9's capture for a report (captures/capture-<date>-<time>.tar in the data folder: the next frames as PNG, the log,
     // the settings and what the program knows of the machine). `source` gives the game's last picture (RGBA8, its size)
     // or false when there is none yet; the main loop calls frame_shown() after each new one is shown.

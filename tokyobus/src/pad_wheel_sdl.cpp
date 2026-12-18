@@ -12,8 +12,6 @@ namespace rt = qilin::rt;
 
 namespace {
 
-constexpr Uint32 kSubsystems = SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC;
-
 float axis_of(SDL_Joystick* j, int axis) {
     const Sint16 v = SDL_GetJoystickAxis(j, axis);
     return v < 0 ? static_cast<float>(v) / 32768.0f : static_cast<float>(v) / 32767.0f;
@@ -42,7 +40,12 @@ constexpr uint16_t kControlBits[16] = {kPs2Cross, kPs2Circle, kPs2Square, kPs2Tr
 }  // namespace
 
 WheelInput::WheelInput(const WheelSettings& settings) : settings_(settings) {
-    if (!SDL_InitSubSystem(kSubsystems)) rt::log("wheel: SDL's joystick support didn't start: %s", SDL_GetError());
+    // Apart: a wheel still steers where SDL's haptics can't start (no force feedback then). Only what started here is
+    // quit at the end (SDL counts its users: quitting a part that didn't start would stop the host's controllers).
+    if (SDL_InitSubSystem(SDL_INIT_JOYSTICK)) started_ |= SDL_INIT_JOYSTICK;
+    else rt::log("wheel: SDL's joystick support didn't start: %s", SDL_GetError());
+    if (SDL_InitSubSystem(SDL_INIT_HAPTIC)) started_ |= SDL_INIT_HAPTIC;
+    else rt::log("wheel: SDL's force feedback support didn't start (the wheel works without it): %s", SDL_GetError());
     scan();
 }
 
@@ -51,7 +54,7 @@ WheelInput::~WheelInput() {
     for (auto& d : devices_) SDL_CloseJoystick(d->joystick);
     devices_.clear();
     moza_.close();
-    SDL_QuitSubSystem(kSubsystems);
+    if (started_) SDL_QuitSubSystem(started_);
 }
 
 void WheelInput::configure(const WheelSettings& settings) {
@@ -338,7 +341,7 @@ void WheelInput::close_haptics() {
 
 void WheelInput::open_haptics(Device& d) {
     force_device_ = &d;
-    d.haptic = SDL_OpenHapticFromJoystick(d.joystick);
+    d.haptic = (started_ & SDL_INIT_HAPTIC) ? SDL_OpenHapticFromJoystick(d.joystick) : nullptr;
     if (!d.haptic) {
         force_status_ = "No force feedback motor (" + std::string(SDL_GetError()) + "): rumble if it has it";
         return;
@@ -395,7 +398,10 @@ void WheelInput::set_force(const WheelForce& game) {
         if (paused_) return;
         open_haptics(*d);
     }
-    const ForceMix m = paused_ ? ForceMix{} : mix_force(game, settings_.force());
+    // In the game's direction: device_force turns it to the device's (steering_invert, force_invert).
+    ForceSettings in_game_direction = settings_.force();
+    in_game_direction.invert = false;
+    const ForceMix m = paused_ ? ForceMix{} : mix_force(game, in_game_direction);
     SDL_Haptic* h = force_device_->haptic;
     if (!h) {  // rumble: the size of the push
         const float level = std::fabs(software_force(ForceMix{m.constant, 0, 0, 1, 0}, 0, 0));
@@ -428,11 +434,10 @@ void WheelInput::set_force(const WheelForce& game) {
         return e;
     };
     // What the driver can't do as a condition goes into the constant force, made here from the wheel's position.
-    ForceMix soft = m;
-    soft.spring = spring_ >= 0 ? 0.0f : m.spring;
-    soft.damper = damper_ >= 0 ? 0.0f : m.damper;
-    const float constant = software_force(soft, last_.steering, velocity_);
-    run(0, spring_, m.spring > 0.0f, condition(SDL_HAPTIC_SPRING, m.spring, m.spring_centre, m.spring_saturation));
+    const DeviceForce device = device_force(m, spring_ >= 0, damper_ >= 0, last_.steering, velocity_,
+                                            settings_.steering_invert, settings_.force_invert);
+    const float constant = device.constant;
+    run(0, spring_, m.spring > 0.0f, condition(SDL_HAPTIC_SPRING, m.spring, device.spring_centre, m.spring_saturation));
     run(1, damper_, m.damper > 0.0f, condition(SDL_HAPTIC_DAMPER, m.damper, 0.0f, 1.0f));
     SDL_HapticEffect e{};
     e.constant.type = SDL_HAPTIC_CONSTANT;

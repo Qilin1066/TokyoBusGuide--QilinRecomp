@@ -208,6 +208,24 @@ void Menu::render_changed() {
         hooks_.render_changed(render_settings_of(s_, window_aspect(static_cast<SDL_Window*>(display_.sdl_window()))));
 }
 
+uint32_t Menu::game_pad_buttons(uint32_t buttons) {
+    using qilin::MenuShortcut;
+    constexpr uint32_t back = qilin::host::kPadBack, start = qilin::host::kPadStart;
+    const uint64_t now = SDL_GetTicks();
+    // Each player's controller by its own Back and Start (the shortcut is one controller's chord); a controller
+    // without a place yet passes its own through as before.
+    uint32_t placed = 0, shown_bits = 0;
+    for (unsigned player = 0; player < 4; ++player) {
+        const qilin::host::Display::PadState p = display_.pad_state(player);
+        if (!p.connected) continue;
+        placed |= p.buttons & (back | start);
+        const unsigned physical = ((p.buttons & back) ? MenuShortcut::kBack : 0u) | ((p.buttons & start) ? MenuShortcut::kStart : 0u);
+        const unsigned shown = menu_shortcut_.game_buttons(p.controller_instance, physical, now);
+        shown_bits |= ((shown & MenuShortcut::kBack) ? back : 0u) | ((shown & MenuShortcut::kStart) ? start : 0u);
+    }
+    return (buttons & ~placed) | shown_bits;
+}
+
 bool Menu::take_controls_changed() {
     const bool was = controls_changed_;
     controls_changed_ = false;
@@ -245,7 +263,8 @@ bool Menu::handle(const void* event) {
         (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK || e.gbutton.button == SDL_GAMEPAD_BUTTON_START)) {
         pad_shortcut = menu_shortcut_.button(e.gbutton.which, e.gbutton.button == SDL_GAMEPAD_BUTTON_START,
                                              e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, open_,
-                                             display_.focused() && !peek_ && !preview_input_.waiting() && capture_ < 0 && !wait_release_);
+                                             display_.focused() && !peek_ && !preview_input_.waiting() && capture_ < 0 && !wait_release_,
+                                             SDL_GetTicks());
     }
     if (capture_ >= 0 && lost_focus) {
         end_capture(0);
@@ -277,6 +296,10 @@ bool Menu::handle(const void* event) {
                 note_.clear();
             } else if (name && *name && !key_reserved(name)) {
                 bind({Binding::kKey, 0, name});
+            } else if (name && *name) {
+                // (Said, rather than nothing happening: the wait goes on for another key.)
+                note_ = std::string(name) + " is kept for the program (F1 and Esc: this menu, F3: frame times, F9: a capture, "
+                                            "F11: full screen): press another key.";
             }
         }
         return true;
@@ -721,7 +744,13 @@ void Menu::draw_menu() {
 
 void Menu::picture_page() {
     bool original = bool(s_.enhanced_display);
-    if (ImGui::Checkbox("Original", &original)) set_original_display(s_, original), render_changed();
+    if (ImGui::Checkbox("Original", &original)) {
+        set_original_display(s_, original);
+        render_changed();
+        // (Original sets the game's frame rate to its own, and unticking it puts the player's back: the game told, as the
+        // Performance page tells it. It went on at the frame rate it had.)
+        if (hooks_.game_frame_rate_changed) hooks_.game_frame_rate_changed(s_.game_frame_rate);
+    }
     if (original) {
         ImGui::TextWrapped("Resume the game to compare. Untick Original to use your display settings.");
         return;
@@ -865,11 +894,18 @@ void Menu::picture_page() {
 void Menu::performance_page() {
     ImGui::SeparatorText("Frame rate");
     {
+        // (Under Original, the frame rates are the game's own, and the player's come back when it's unticked: a change
+        // made here meanwhile would be lost, so none is offered.)
+        const bool original = bool(s_.enhanced_display);
+        if (original) ImGui::TextDisabled("Original is ticked on the Picture page: the game's own frame rates.");
+        ImGui::BeginDisabled(original);
         static const char* const kRates[] = {"Original (59.94 frames a second, an NTSC console's)", "The display's (a display near 60 Hz)"};
         int rate = s_.frame_rate == kFrameRateDisplay ? 1 : 0;
         if (ImGui::Combo("Frame rate", &rate, kRates, 2)) s_.frame_rate = rate ? kFrameRateDisplay : kFrameRateOriginal;
-        ImGui::TextDisabled(s_.frame_rate == kFrameRateDisplay ? "(no judder on a 60 Hz display; the game runs 0.1%% faster)"
-                                                               : "(the console's own pace)");
+        ImGui::TextDisabled(s_.frame_rate != kFrameRateDisplay ? "(the console's own pace)"
+                            : display_paced_hz(s_.frame_rate, display_.refresh_hz()) > 0.0
+                                ? "(no judder on a 60 Hz display; the game runs 0.1%% faster)"
+                                : "(this display isn't near 60 Hz: the console's own pace is kept)");
         static const char* const kGameRates[] = {"Original (30 while driving, 60 in the menus)", "60 (driving too)"};
         int game_rate = s_.game_frame_rate == kGameFrameRate60 ? 1 : 0;
         if (ImGui::Combo("Game's frame rate", &game_rate, kGameRates, 2)) {
@@ -879,6 +915,7 @@ void Menu::performance_page() {
         ImGui::TextDisabled(!hooks_.game_frame_rate_supported ? "(Tokyo Bus Guide 2 only: this game steps a fixed amount a picture)"
                             : s_.game_frame_rate == kGameFrameRate60 ? "(the game's own timing follows; a slower PC keeps the game's speed)"
                                                                      : "(the game's own)");
+        ImGui::EndDisabled();
     }
     ImGui::SeparatorText("Latency");
     ImGui::Checkbox("Vsync (off: the lowest latency, may tear)", &s_.vsync);

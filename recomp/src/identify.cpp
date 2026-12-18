@@ -253,13 +253,41 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
     return r;
 }
 
+namespace {
+// The length of the well-formed UTF-8 sequence at s[at] (a byte of 0x80 or more), or 0 if it isn't one.
+size_t utf8_sequence(std::string_view s, size_t at) {
+    const auto byte = [&](size_t i) { return at + i < s.size() ? static_cast<unsigned char>(s[at + i]) : 0u; };
+    const unsigned lead = byte(0);
+    const auto tail = [&](size_t i, unsigned lo = 0x80, unsigned hi = 0xBF) { return byte(i) >= lo && byte(i) <= hi; };
+    if (lead >= 0xC2 && lead <= 0xDF) return tail(1) ? 2 : 0;
+    if (lead >= 0xE0 && lead <= 0xEF) {
+        const bool second = lead == 0xE0 ? tail(1, 0xA0) : lead == 0xED ? tail(1, 0x80, 0x9F) : tail(1);
+        return second && tail(2) ? 3 : 0;
+    }
+    if (lead >= 0xF0 && lead <= 0xF4) {
+        const bool second = lead == 0xF0 ? tail(1, 0x90) : lead == 0xF4 ? tail(1, 0x80, 0x8F) : tail(1);
+        return second && tail(2) && tail(3) ? 4 : 0;
+    }
+    return 0;
+}
+}  // namespace
+
 std::string identity_json(const Identity& id) {
+    // JSON is UTF-8: a disc's file names (in `missing` and the message) are bytes, so a byte that isn't part of a
+    // well-formed sequence becomes U+FFFD rather than making the launcher's parser refuse the whole answer.
     const auto quote = [](std::string_view s) {
         std::string out = "\"";
-        for (const char c : s) {
+        for (size_t i = 0; i < s.size(); ++i) {
+            const char c = s[i];
             if (c == '"' || c == '\\') out += '\\', out += c;
             else if (static_cast<unsigned char>(c) < 0x20) out += std::format("\\u{:04x}", static_cast<unsigned>(c));
-            else out += c;
+            else if (static_cast<unsigned char>(c) < 0x80) out += c;
+            else if (const size_t n = utf8_sequence(s, i)) {
+                out += s.substr(i, n);
+                i += n - 1;
+            } else {
+                out += "\\ufffd";
+            }
         }
         return out + "\"";
     };

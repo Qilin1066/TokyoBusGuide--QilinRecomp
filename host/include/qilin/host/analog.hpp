@@ -5,10 +5,12 @@
 
 namespace qilin::host {
 // Separate press and release thresholds prevent a noisy axis repeatedly
-// pressing a button at the threshold. Percentages of full travel.
+// pressing a button at the threshold. Percentages of full travel. The band is
+// 5% of travel, or half the press point below 10%: a 5% threshold releases at
+// 2.5%, not at 0 (where any drift off the centre kept a direction held).
 inline bool axis_pressed(int value, unsigned threshold, bool held) {
     const int press = static_cast<int>(std::clamp(threshold, 5u, 95u)) * 32767 / 100;
-    const int release = std::max(0, press - 32767 * 5 / 100);
+    const int release = press - std::min(32767 * 5 / 100, press / 2);
     return value > (held ? release : press);
 }
 // A stick with its dead zone removed: inside `deadzone` percent of its travel

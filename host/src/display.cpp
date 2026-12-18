@@ -26,6 +26,7 @@
 #include <cstring>
 #include <iterator>
 #include <map>
+#include <set>
 #include <mutex>
 #include <span>
 #include <thread>
@@ -93,8 +94,10 @@ double window_refresh(SDL_Window* window) {
 std::chrono::nanoseconds wait_budget(double refresh) {
     // One refresh plus some scheduling slack. Limit the wait even when
     // the display is asleep, using a stale mode, or missing a refresh rate.
+    // (The limit is a 20 Hz refresh's: at 40 ms, a 24 or 25 Hz television's
+    // refresh outlasted it, and every wait for a picture timed out.)
     if (!(refresh > 0.0) || !std::isfinite(refresh)) refresh = 60.0;
-    return std::chrono::nanoseconds(static_cast<int64_t>(std::clamp(1.25e9 / refresh, 8.0e6, 40.0e6)));
+    return std::chrono::nanoseconds(static_cast<int64_t>(std::clamp(1.25e9 / refresh, 8.0e6, 62.5e6)));
 }
 
 uint64_t remaining_ns(PresentClock::time_point deadline) {
@@ -307,6 +310,7 @@ struct Display::Impl {
     };
     std::vector<Pad> pads;
     uint64_t next_pad_scan = 0;
+    std::set<SDL_JoystickID> unopenable_pads;  // SDL lists them but won't open them: said once
     std::map<std::string, std::string> last_paths;
     uint64_t next_join_order = 0;
     std::vector<std::string> joined;  // the places' controllers, by key, in the order they joined
@@ -326,7 +330,10 @@ struct Display::Impl {
         }
         SDL_Gamepad* pad = SDL_OpenGamepad(id);
         if (!pad) {
-            say("controllers: can't open \"%s\": %s", SDL_GetGamepadNameForID(id) ? SDL_GetGamepadNameForID(id) : "?", SDL_GetError());
+            // Said once per controller: the scan asks again every second (a pad another
+            // program holds for itself filled the log with a line a second).
+            if (unopenable_pads.insert(id).second)
+                say("controllers: can't open \"%s\": %s", SDL_GetGamepadNameForID(id) ? SDL_GetGamepadNameForID(id) : "?", SDL_GetError());
             return;
         }
         char guid[33]{};
@@ -379,6 +386,8 @@ struct Display::Impl {
         int n = 0;
         if (SDL_JoystickID* ids = SDL_GetGamepads(&n)) {
             for (int i = 0; i < n; ++i) open_pad(ids[i], announce_wheel);
+            // A controller gone is forgotten: plugged in again, it is a new one.
+            std::erase_if(unopenable_pads, [&](SDL_JoystickID gone) { return std::find(ids, ids + n, gone) == ids + n; });
             SDL_free(ids);
         }
     }

@@ -193,11 +193,19 @@ bool TexturePacks::update() {
                                        qilin::utf8_path(at->second).c_str(), qilin::utf8_path(ignored).c_str());
                     }
                 }
+                if (ec)  // (what was found before the error is used)
+                    qilin::rt::log("texture packs: reading %s stopped early: %s", qilin::utf8_path(load_).c_str(), ec.message().c_str());
                 qilin::rt::log("texture packs: %zu replacements in %s", index_.size(), qilin::utf8_path(load_).c_str());
+            } else if (!load_.empty()) {
+                qilin::rt::log("texture packs: %s isn't a folder (or can't be read): no replacements", qilin::utf8_path(load_).c_str());
             }
             if (!dump_.empty()) {
                 std::filesystem::create_directories(dump_, ec);
-                qilin::rt::log("texture packs: dumping the textures drawn to %s", qilin::utf8_path(dump_).c_str());
+                if (ec)  // (said once here, rather than only as each texture's save failing)
+                    qilin::rt::log("texture packs: the dump folder %s can't be made: %s; no textures will be dumped there",
+                                   qilin::utf8_path(dump_).c_str(), ec.message().c_str());
+                else
+                    qilin::rt::log("texture packs: dumping the textures drawn to %s", qilin::utf8_path(dump_).c_str());
             }
             return true;
         }

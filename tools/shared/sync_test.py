@@ -249,6 +249,19 @@ class CopyTests(unittest.TestCase):
         with self.assertRaisesRegex(sync.Error, "unknown shared group"):
             sync.list_files(self.source, "missing", False)
 
+    def test_check_of_a_checkout_not_adopted_is_a_setup_error(self):
+        stranger = self.source.parent / "stranger"
+        stranger.mkdir()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sync.check([stranger], False), 2)
+            self.assertEqual(sync.check([self.source], False), 0)
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX file modes")
+    def test_new_record_is_readable_by_others(self):
+        target = self.source / "new" / "record.sha256"
+        sync.write_atomic(target, b"x\n")
+        self.assertTrue(target.stat().st_mode & 0o044)
+
 
 if __name__ == "__main__":
     unittest.main()

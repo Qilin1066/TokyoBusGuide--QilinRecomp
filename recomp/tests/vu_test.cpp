@@ -3,6 +3,8 @@
 // the lifter's shape (entries, delay slots, the E bit, timing decisions) on small programs.
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -149,6 +151,27 @@ void lifter() {
            "the flags written back");
 }
 
+// An earlier run's translations that this one has no program for go (--scan-disc's stayed and were built for good);
+// this run's, and files that aren't translations, stay.
+void stale_files() {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "qilin_vu_test_stale";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir);
+    for (const char* n : {"vu1_00000000000000aa.cpp", "vu1_00000000000000bb.cpp", "vu0_00000000000000cc.cpp",
+                          "vu1_00000000000000zz.cpp", "vu_programs_table.cpp", "vu1_short.cpp"})
+        std::ofstream(dir / n) << "//\n";
+    const size_t removed = remove_stale_vu_files(dir, {"vu1_00000000000000aa"});
+    expect(removed == 2, "two stale translations removed, not " + std::to_string(removed));
+    expect(std::filesystem::exists(dir / "vu1_00000000000000aa.cpp"), "this run's translation kept");
+    expect(!std::filesystem::exists(dir / "vu1_00000000000000bb.cpp") && !std::filesystem::exists(dir / "vu0_00000000000000cc.cpp"),
+           "the earlier run's removed");
+    expect(std::filesystem::exists(dir / "vu_programs_table.cpp") && std::filesystem::exists(dir / "vu1_short.cpp") &&
+               std::filesystem::exists(dir / "vu1_00000000000000zz.cpp"),
+           "other files kept");
+    std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -156,6 +179,7 @@ int main() {
     floats();
     finder();
     lifter();
+    stale_files();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;

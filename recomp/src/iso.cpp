@@ -75,8 +75,15 @@ std::unique_ptr<Disc> Disc::open(const fs::path& path) {
         }
         if (ec) fail("can't list the folder " + utf8_path(path) + ": " + ec.message());
         std::sort(found.begin(), found.end());
-        for (auto& [name, host] : found) {
-            d->files_.push_back({name, 0, static_cast<uint64_t>(fs::file_size(host, ec))});
+        for (size_t i = 0; i < found.size(); ++i) {
+            const auto& [name, host] = found[i];
+            // Names that differ only in case (a case-sensitive file system) are one file on the disc: which is meant?
+            if (i && found[i - 1].first == name)
+                fail("the folder " + utf8_path(path) + " holds both " + utf8_path(found[i - 1].second) + " and " + utf8_path(host) +
+                     ", one file on the disc");
+            const uintmax_t size = fs::file_size(host, ec);
+            if (ec) fail("can't size " + utf8_path(host) + ": " + ec.message());
+            d->files_.push_back({name, 0, static_cast<uint64_t>(size)});
             d->host_.push_back(host);
         }
         if (d->files_.empty()) fail("the folder " + utf8_path(path) + " holds no files");
@@ -117,6 +124,9 @@ void Disc::read_raw(uint64_t offset, std::span<uint8_t> out) const {
 }
 
 void Disc::parse_image() {
+    // The volume descriptors start at sector 16 (32 KiB): anything shorter is no disc image (an empty or cut-off file).
+    if (image_size_ < 18 * kSectorSize)
+        fail("the file holds only " + number(image_size_) + " bytes, too few for a disc image (its first volume descriptor is at byte 32768)");
     if (image_size_ % kSectorSize) fail("the image's size (" + number(image_size_) + ") is not a whole number of 2048-byte sectors");
     // Volume descriptors from sector 16 until the terminator (type 255); the primary one is type 1.
     std::vector<uint8_t> pvd;
@@ -140,6 +150,10 @@ void Disc::parse_image() {
     if (root[0] < 34) fail("bad root directory record");
     std::vector<uint32_t> seen;
     walk(le32(root + 2), le32(root + 10), "", 0, seen);
+    // A path twice (sorted by path once, not a search of every file before it: tbg1's disc has 3,736 files).
+    std::sort(files_.begin(), files_.end(), [](const Entry& a, const Entry& b) { return a.path < b.path; });
+    for (size_t i = 1; i < files_.size(); ++i)
+        if (files_[i].path == files_[i - 1].path) fail(files_[i].path + " appears twice");
     std::sort(files_.begin(), files_.end(), [](const Entry& a, const Entry& b) { return a.lba != b.lba ? a.lba < b.lba : a.path < b.path; });
 }
 
@@ -163,6 +177,7 @@ void Disc::walk(uint32_t lba, uint32_t size, const std::string& prefix, int dept
         if (length < 34 || at % kSectorSize + length > kSectorSize) fail("bad directory record in " + where + " at byte " + number(at));
         const uint8_t name_length = r[32];
         if (33u + name_length > length) fail("directory record name overruns its record in " + where);
+        if (name_length == 0) fail("a directory record without a name in " + where + " at byte " + number(at));
         at += length;
         if (name_length == 1 && (r[33] == 0 || r[33] == 1)) continue;  // "." and ".."
         const std::string name(reinterpret_cast<const char*>(r + 33), name_length);
@@ -172,13 +187,14 @@ void Disc::walk(uint32_t lba, uint32_t size, const std::string& prefix, int dept
         const uint8_t flags = r[25];
         if (flags & 0x80) fail(path + " spans several extents (not supported)");
         if (r[1] != 0) fail(path + " has an extended attribute record (not supported)");
+        // Interleaved (file unit size, gap size): its sectors aren't the run from its extent that read() takes.
+        if (r[26] != 0 || r[27] != 0) fail(path + " is recorded interleaved (not supported)");
         const uint32_t extent = le32(r + 2), bytes = le32(r + 10);
         if (flags & 0x02) {
             walk(extent, bytes, path, depth + 1, seen);
         } else {
             if (uint64_t(extent) * kSectorSize + bytes > uint64_t(volume_sectors_) * kSectorSize)
                 fail(path + " (LBA " + number(extent) + ", " + number(bytes) + " bytes) lies outside the volume");
-            if (find(path)) fail(path + " appears twice");
             files_.push_back({path, extent, bytes});
         }
     }
@@ -206,6 +222,11 @@ const Entry* Disc::file_at(uint32_t lba) const {
     for (const Entry& e : files_)
         if (lba >= e.lba && uint64_t(lba) < e.lba + (e.size + kSectorSize - 1) / kSectorSize) return &e;
     return nullptr;
+}
+
+fs::path Disc::host_path(const Entry& file) const {
+    if (image_ || files_.empty() || &file < files_.data() || &file >= files_.data() + files_.size()) return {};
+    return host_[static_cast<size_t>(&file - files_.data())];
 }
 
 void Disc::read(const Entry& file, uint64_t offset, std::span<uint8_t> out) const {

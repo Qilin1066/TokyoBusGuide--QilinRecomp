@@ -11,6 +11,14 @@ namespace tokyobus::sound {
 
 namespace {
 
+// The voice of a libsd voice id (bits 5-1). The SPU2 has 24 voices a core: 24-31 name none (taking them modulo 24
+// made voice 25 change voice 1's registers), so they are refused as an unknown id is.
+unsigned voice_of(uint16_t id, const char* call) {
+    const unsigned v = (id >> 1) & 31;
+    if (v >= Spu2::kVoices) qilin::rt::fatal("SPU2: %s with voice %u in id 0x%04x (a core has 24)", call, v, id);
+    return v;
+}
+
 constexpr int32_t kFilters[5][2] = {{0, 0}, {60, 0}, {115, -52}, {98, -55}, {122, -60}};
 
 int32_t clamp16(int32_t v) { return std::clamp(v, -0x8000, 0x7fff); }
@@ -168,7 +176,7 @@ void Spu2::set_param(uint16_t id, uint16_t value) {
     const unsigned param = id >> 8, core = id & 1;
     Core& c = cores_[core];
     if (param <= kVolxR && !(id & 0x80)) {
-        Voice& v = c.voices[((id >> 1) & 31) % kVoices];
+        Voice& v = c.voices[voice_of(id, "sceSdSetParam")];
         switch (param) {
         case kVolL: v.vol_l.set(value); break;
         case kVolR: v.vol_r.set(value); break;
@@ -198,7 +206,7 @@ uint16_t Spu2::get_param(uint16_t id) const {
     const unsigned param = id >> 8, core = id & 1;
     const Core& c = cores_[core];
     if (param <= kVolxR && !(id & 0x80)) {
-        const Voice& v = c.voices[((id >> 1) & 31) % kVoices];
+        const Voice& v = c.voices[voice_of(id, "sceSdGetParam")];
         switch (param) {
         case kVolL: return v.vol_l.reg();
         case kVolR: return v.vol_r.reg();
@@ -233,7 +241,9 @@ void Spu2::set_switch(uint16_t id, uint32_t value) {
     switch (id >> 8) {
     case kPmon: c.pmon = value & ~1u; return;  // voice 0 has no previous voice
     case kNon: c.non = value; return;
-    case kKon: c.kon_pending |= value; return;
+    // Both latch until the next sample. A key on after a key off of the same voice is a restart (the key off is
+    // dropped); a key off after a key on still releases it once it has started (a short blip, not a held note).
+    case kKon: c.kon_pending |= value; c.koff_pending &= ~value; return;
     case kKoff: c.koff_pending |= value; return;
     case kEndx: c.endx = value; return;  // (a write clears it on the hardware; libsd doesn't write it)
     case kVmixL: c.vmixl = value; return;
@@ -265,7 +275,7 @@ void Spu2::set_addr(uint16_t id, uint32_t a) {
     a &= kRamBytes - 1;
     const unsigned which = id >> 8;
     if (which >= kSsa) {
-        Voice& v = c.voices[((id >> 1) & 31) % kVoices];
+        Voice& v = c.voices[voice_of(id, "sceSdSetAddr")];
         switch (which) {
         case kSsa: v.ssa = a & ~15u; return;
         case kLsax: v.lsa = a & ~15u, v.lsa_written = true; return;
@@ -274,7 +284,7 @@ void Spu2::set_addr(uint16_t id, uint32_t a) {
         }
     }
     switch (which) {
-    case kEsa: c.esa = a & ~1u; c.reverb_pos = 0; return;
+    case kEsa: c.esa = a & ~1u; c.reverb_pos = 0; return;  // (past EEA: no work area, reverb_words)
     case kEea: c.eea = a | 0x1ffff; return;  // the end is a 128 KiB boundary's last byte
     case kTsa: c.tsa = a; return;
     case kIrqa: c.irqa = a; return;
@@ -286,7 +296,7 @@ uint32_t Spu2::get_addr(uint16_t id) const {
     const Core& c = cores_[id & 1];
     const unsigned which = id >> 8;
     if (which >= kSsa) {
-        const Voice& v = c.voices[((id >> 1) & 31) % kVoices];
+        const Voice& v = c.voices[voice_of(id, "sceSdGetAddr")];
         switch (which) {
         case kSsa: return v.ssa;
         case kLsax: return v.lsa;
@@ -374,6 +384,7 @@ void Spu2::set_effect_attr(unsigned core, unsigned mode, int16_t depth_l, int16_
     c.esa = (c.eea + 1 - std::min(bytes, c.eea + 1)) & ~1u;
     c.reverb_pos = 0;
     c.reverb_in_l = c.reverb_in_r = c.reverb_out_l = c.reverb_out_r = c.reverb_prev_l = c.reverb_prev_r = 0;
+    c.reverb_cur_l = c.reverb_cur_r = 0;
     if (mode & 0x100)
         for (uint32_t a = c.esa; a <= c.eea; ++a) ram_[a & (kRamBytes - 1)] = 0;
 }
@@ -388,7 +399,7 @@ bool find_effect_presets(std::span<const uint8_t> img, Spu2::EffectPresets& out)
         if (!ok) continue;
         for (size_t m = 0; m < 10 && ok; ++m) {
             const uint32_t size = w(t - kSizes + 4 * m);
-            ok = size != 0 && size * 8 <= Spu2::kRamBytes;
+            ok = size != 0 && uint64_t{size} * 8 <= Spu2::kRamBytes;  // (in 64 bits: 0x20000000 x 8 wraps to 0)
             // Every offset of the preset lies inside its work area.
             for (size_t i = 0; i < 32 && ok && m; ++i)
                 if (i != 2 && !(i >= 3 && i <= 9) && i < 30) ok = h(t + m * kRec + 4 + 2 * i) < size;
@@ -468,9 +479,8 @@ void Spu2::core_tick(unsigned index, int32_t ext_l, int32_t ext_r, int32_t& out_
                 v.adsr.key_on();
                 c.endx &= ~(1u << i);
                 v.fetch_block(*this, index);
-            } else if (c.koff_pending & (1u << i)) {
-                v.adsr.key_off();
             }
+            if (c.koff_pending & (1u << i)) v.adsr.key_off();
         }
         c.kon_pending = c.koff_pending = 0;
     }
@@ -559,15 +569,19 @@ void Spu2::core_tick(unsigned index, int32_t ext_l, int32_t ext_r, int32_t& out_
 }
 
 // ---- Reverb: the PS1/PS2 algorithm (public description), run at half the rate (24 kHz) ----
+// The work area's size in 16-bit words: 0 when ESA is past EEA (EEA + 1 - ESA wrapped to almost 4 Gi, and the reverb
+// wrote all over sound memory, the voices' samples with it).
+uint32_t Spu2::reverb_words(const Core& c) { return c.esa > c.eea ? 0 : (c.eea + 1 - c.esa) / 2; }
+
 int16_t Spu2::reverb_read(const Core& c, uint32_t off) const {
-    const uint32_t size = (c.eea + 1 - c.esa) / 2;  // words
+    const uint32_t size = reverb_words(c);
     if (!size) return 0;
     const uint32_t a = c.esa + 2 * ((c.reverb_pos + off) % size);
     return static_cast<int16_t>(ram_[a & (kRamBytes - 1)] | (ram_[(a + 1) & (kRamBytes - 1)] << 8));
 }
 
 void Spu2::reverb_write(Core& c, uint32_t off, int32_t value) {
-    const uint32_t size = (c.eea + 1 - c.esa) / 2;
+    const uint32_t size = reverb_words(c);
     if (!size) return;
     const uint32_t a = c.esa + 2 * ((c.reverb_pos + off) % size);
     const uint16_t v = static_cast<uint16_t>(clamp16(value));
@@ -581,15 +595,15 @@ void Spu2::reverb_tick(Core& c, int32_t in_l, int32_t in_r) {
     c.reverb_in_r += in_r;
     c.reverb_phase = !c.reverb_phase;
     if (c.reverb_phase) {
-        c.reverb_out_l = (c.reverb_prev_l + c.reverb_out_l) / 2;
-        c.reverb_out_r = (c.reverb_prev_r + c.reverb_out_r) / 2;
+        c.reverb_out_l = (c.reverb_prev_l + c.reverb_cur_l) / 2;
+        c.reverb_out_r = (c.reverb_prev_r + c.reverb_cur_r) / 2;
         return;
     }
     const Reverb& r = c.reverb;
     auto mul = [](int32_t a, int32_t b) { return (a * b) >> 15; };
     const int32_t lin = mul(c.reverb_in_l / 2, r.vLIN), rin = mul(c.reverb_in_r / 2, r.vRIN);
     c.reverb_in_l = c.reverb_in_r = 0;
-    const uint32_t size = (c.eea + 1 - c.esa) / 2;
+    const uint32_t size = reverb_words(c);
     if (!size) return;
     auto prev = [size](uint32_t a) { return (a + size - 1) % size; };
 
@@ -614,10 +628,11 @@ void Spu2::reverb_tick(Core& c, int32_t in_l, int32_t in_r) {
     rout = apf(clamp16(rout), r.mRAPF1, r.dAPF1, r.vAPF1);
     lout = apf(lout, r.mLAPF2, r.dAPF2, r.vAPF2);
     rout = apf(rout, r.mRAPF2, r.dAPF2, r.vAPF2);
-    c.reverb_prev_l = c.reverb_out_l;
-    c.reverb_prev_r = c.reverb_out_r;
-    c.reverb_out_l = lout;
-    c.reverb_out_r = rout;
+    // The two last computed outputs (not the in-between one shown last: averaging that in again smeared the tail).
+    c.reverb_prev_l = c.reverb_cur_l;
+    c.reverb_prev_r = c.reverb_cur_r;
+    c.reverb_cur_l = c.reverb_out_l = lout;
+    c.reverb_cur_r = c.reverb_out_r = rout;
     c.reverb_pos = (c.reverb_pos + 1) % size;
 }
 

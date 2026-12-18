@@ -47,7 +47,8 @@ if(BUILD_TESTING OR NOT DEFINED BUILD_TESTING)
             "chain-past-end|past the image's 30 sectors"
             "fileio-cut-short|the disc image can't be read at sector 22"
             "lgdev-short-receive|lgdev function 0x6 with 576 bytes sent and 32 to receive"
-            "lgdev-short-effect|lgdev function 0x7 with 116 bytes sent")
+            "lgdev-short-effect|lgdev function 0x7 with 116 bytes sent"
+            "rpc-huge-receive|answers into EE 0x00120000")
         string(REPLACE "|" ";" fatal_parts "${fatal_case}")
         list(GET fatal_parts 0 fatal_name)
         list(GET fatal_parts 1 fatal_message)

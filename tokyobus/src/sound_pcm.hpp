@@ -52,9 +52,9 @@ private:
     const Stream* find(uint32_t handle) const;
     int32_t open(std::string name, uint32_t lba, uint32_t size, uint32_t offset, bool paused, std::shared_ptr<const std::vector<uint8_t>> mem);
     void tick();
-    void refill(Stream& s, unsigned channel, unsigned segment);
+    void refill(Stream& s, unsigned segment);
     void request(std::shared_ptr<Stream> s);
-    void read_ahead(std::shared_ptr<Stream> s);
+    static void read_ahead(SoundDisc& disc, std::shared_ptr<Stream> s);
     void start_voices(Stream& s);
     void apply_volume(Stream& s);
     void write_status(Stream& s);

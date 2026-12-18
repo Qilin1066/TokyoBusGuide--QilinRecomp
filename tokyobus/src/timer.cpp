@@ -108,7 +108,11 @@ uint32_t read(uint32_t address) {
     Timer& t = g_t[n];
     switch (address & 0x7FFu) {
         case 0x00: return count(t, now_ns());
-        case 0x10: return t.mode;
+        case 0x10:
+            // EQUF and OVFF as of now: a game polling them (its interrupts off) saw them only once the clock thread had
+            // looked, up to a vertical blank later, or never with no clock thread running.
+            events(n, t, ticks(t, now_ns()));
+            return t.mode;
         case 0x20: return t.comp;
         default: return t.hold;
     }

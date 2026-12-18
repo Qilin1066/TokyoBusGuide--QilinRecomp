@@ -228,7 +228,9 @@ LockAttempt attempt_lock(const std::filesystem::path& path) {
         return LockAttempt::acquired;
     }
     const DWORD error = GetLastError();
-    if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION) return LockAttempt::busy;
+    // (ERROR_DELETE_PENDING: the last copy's .lock, still held open by another program, an
+    // antivirus, as it closed. Busy and asked again, not run unlocked beside the next copy.)
+    if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || error == ERROR_DELETE_PENDING) return LockAttempt::busy;
     std::fprintf(stderr, QILIN_APP ": %s can't be opened (error %lu): another copy of the game on this folder won't be noticed\n",
                  utf8(path).c_str(), static_cast<unsigned long>(error));
 #else

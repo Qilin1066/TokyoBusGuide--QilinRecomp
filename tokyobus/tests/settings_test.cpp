@@ -317,6 +317,42 @@ int main() {
               "names with a #, a quote or a space at an end read back as they were");
         check(!parse_settings("[display]\nanisotropy = 3\n", t, error) && t.gpu == named.gpu, "a file that doesn't read leaves the settings given untouched");
     }
+    // ---- Keys named ',' or '#', the [controls] settings set twice, the MOZA SDK's path, frame_rate = display ----
+    {
+        // The menu binds a key by SDL's name: the comma key is ",", a UK keyboard's # key "#". Written as such, the list
+        // split at the comma and the # began a comment: the control didn't read at the next start.
+        Settings keyed = d;
+        keyed.controls[kCtlCross] = {{Binding::kKey, 0, ","}, {Binding::kKey, 0, "Keypad #"}, {Binding::kPad, host::kPadA, {}}};
+        keyed.controls[kCtlCircle] = {{Binding::kKey, 0, "#"}, {Binding::kKey, 0, "Keypad ,"}};
+        Settings t;
+        check(parse_settings(settings_text(keyed), t, error) && t.controls[kCtlCross] == keyed.controls[kCtlCross] &&
+                  t.controls[kCtlCircle] == keyed.controls[kCtlCircle],
+              "keys named ',' or '#' read back as they were bound");
+        check(settings_text(keyed).find("\ncross = key:Comma, key:Keypad Hash, pad:A\n") != std::string::npos, "and are spelt out in the file");
+        check(parse_settings("[controls]\ncross = key:comma\n", t, error) && t.controls[kCtlCross] == std::vector<Binding>{{Binding::kKey, 0, ","}},
+              "a spelt-out key in any case");
+        check(binding_label({Binding::kKey, 0, ","}) == ",", "the menu shows the key as SDL names it");
+        check(refused("[controls]\nrumble = true\nrumble = false\n", "line 3: 'rumble' is set twice"), "rumble set twice");
+        check(refused("[controls]\nstick_deadzone = 10\nstick_deadzone = 20\n", "line 3:"), "stick_deadzone set twice");
+        check(refused("[controls]\nrumble_strength = 10\nrumble_strength = 20\n", "line 3:"), "rumble_strength set twice");
+        // A path keeps its case (Linux and macOS tell them apart) and a # in it.
+        check(parse_settings("[wheel]\nmoza_sdk = /opt/MOZA/libMOZA_SDK.so\n", t, error) && t.wheel.moza_sdk == "/opt/MOZA/libMOZA_SDK.so",
+              "moza_sdk keeps its case");
+        Settings moza = d;
+        moza.wheel.moza_sdk = "C:\\Games #1\\MOZA\\MOZA_SDK.dll";
+        check(parse_settings(settings_text(moza), t, error) && t.wheel.moza_sdk == moza.wheel.moza_sdk, "a moza_sdk path with a # reads back");
+        check(parse_settings("[wheel]\nangle_source = MOZA\n", t, error) && t.wheel.angle_source == "moza", "the wheel's words still in any case");
+        // frame_rate = display: the vertical blanks paced by a display near 60 Hz; otherwise the console's own (0).
+        check(display_paced_hz(kFrameRateOriginal, 60.0) == 0.0, "original: the console's pace");
+        check(display_paced_hz(kFrameRateDisplay, 60.0) == 60.0 && display_paced_hz(kFrameRateDisplay, 59.94) == 59.94,
+              "display: a 60 Hz display's pace");
+        check(display_paced_hz(kFrameRateDisplay, 120.0) == 60.0 && display_paced_hz(kFrameRateDisplay, 239.76) == 59.94,
+              "display: a multiple of 60 Hz paces at its 60");
+        check(display_paced_hz(kFrameRateDisplay, 144.0) == 0.0 && display_paced_hz(kFrameRateDisplay, 75.0) == 0.0 &&
+                  display_paced_hz(kFrameRateDisplay, 50.0) == 0.0 && display_paced_hz(kFrameRateDisplay, 0.0) == 0.0 &&
+                  display_paced_hz(kFrameRateDisplay, std::numeric_limits<double>::quiet_NaN()) == 0.0,
+              "display: one not near 60 Hz (or not known) leaves the console's pace");
+    }
     // ---- The file in the data folder ----
     {
         // (Named outside the code page, as a Japanese or accented user name makes the data folder's.)

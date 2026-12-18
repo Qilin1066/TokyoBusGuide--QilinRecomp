@@ -29,7 +29,8 @@ VuUnits::VuUnits(std::span<const ProgramEntry> programs) : programs_(programs) {
         std::string path = spec;
         unsigned long long every = 100, most = 1000;
         if (const size_t comma = path.find(','); comma != std::string::npos) {
-            if (std::sscanf(path.c_str() + comma + 1, "%llu,%llu", &every, &most) < 1 || every == 0)
+            // (<max> 0 would never close the file: every n-th run recorded until the disk is full.)
+            if (std::sscanf(path.c_str() + comma + 1, "%llu,%llu", &every, &most) < 1 || every == 0 || most == 0)
                 qilin::rt::fatal("TOKYOBUS_VU_RECORD=<file>,<every>,<max>: \"%s\"", spec);
             path.resize(comma);
         }
@@ -101,10 +102,20 @@ void VuUnits::record(unsigned unit, uint32_t pc, const ProgramEntry& p) {
     std::fwrite(data_[unit].data(), 1, data_[unit].size(), record_);
     std::fwrite(&kicks, 4, 1, record_);
     for (const Kick& k : kicks_) std::fwrite(&k.qword, 4, 1, record_), std::fwrite(&k.hash, 8, 1, record_);
-    if (++recorded_ == record_max_) {
+    // A failed write (a full disk) ends the recording with a message rather than leaving a file that only replay finds
+    // cut short.
+    if (std::ferror(record_)) {
         std::fclose(record_);
         record_ = nullptr;
-        qilin::rt::log("VU: recorded %llu runs", static_cast<unsigned long long>(recorded_));
+        qilin::rt::log("VU: recording stopped after %llu runs: the file can't be written (is the disk full?)",
+                       static_cast<unsigned long long>(recorded_));
+        return;
+    }
+    if (++recorded_ == record_max_) {
+        const bool closed = std::fclose(record_) == 0;
+        record_ = nullptr;
+        if (closed) qilin::rt::log("VU: recorded %llu runs", static_cast<unsigned long long>(recorded_));
+        else qilin::rt::log("VU: the recording of %llu runs couldn't be finished (is the disk full?)", static_cast<unsigned long long>(recorded_));
     }
 }
 
@@ -130,8 +141,13 @@ int VuUnits::replay(const char* path) {
                   std::fread(want_mem.data(), 1, want_mem.size(), f) == want_mem.size();
         uint32_t n = 0;
         ok = ok && std::fread(&n, 4, 1, f) == 1;
-        std::vector<Kick> want(n);
-        for (Kick& k : want) ok = ok && std::fread(&k.qword, 4, 1, f) == 1 && std::fread(&k.hash, 8, 1, f) == 1;
+        // The kicks read one by one: a damaged count (up to 4 Gi) ends at the file's end, not in a huge allocation.
+        std::vector<Kick> want;
+        for (uint32_t k = 0; ok && k < n; ++k) {
+            Kick kick{};
+            ok = std::fread(&kick.qword, 4, 1, f) == 1 && std::fread(&kick.hash, 8, 1, f) == 1;
+            if (ok) want.push_back(kick);
+        }
         if (!ok) {
             qilin::rt::log("VU replay: %s is cut short or not a recording (after %llu runs)", path, static_cast<unsigned long long>(runs));
             ++bad;
@@ -278,6 +294,20 @@ void VuUnits::run_hash(unsigned unit, uint64_t hash, uint32_t pc) {
     qilin::rt::fatal("VU%u: no translated program %016llx", unit, static_cast<unsigned long long>(hash));
 }
 
+// The quadwords of the GIF packet at `start` in VU1 data memory (`n` quadwords, an address past the end wrapping to
+// 0 as the hardware's does): every tag up to the one with EOP, with its data. 0 when no tag in the memory's length
+// has EOP (or the packet would be longer than the memory).
+size_t VuUnits::packet_qwords(const qilin::rt::ee::U128* mem, size_t n, size_t start) {
+    size_t len = 0;
+    while (len < n) {
+        const uint64_t lo = mem[(start + len) % n].d[0];
+        const uint64_t nloop = lo & 0x7fff, flg = (lo >> 58) & 3, nreg = (lo >> 60) ? (lo >> 60) : 16;
+        len += 1 + static_cast<size_t>(flg == 0 ? nloop * nreg : flg == 1 ? (nloop * nreg + 1) / 2 : nloop);
+        if ((lo >> 15) & 1) return len <= n ? len : 0;
+    }
+    return 0;
+}
+
 void VuUnits::xgkick(Vu& v, uint32_t qword) {
     auto* self = static_cast<VuUnits*>(v.user);
     if (v.unit != 1) qilin::rt::fatal("XGKICK on VU0");
@@ -287,7 +317,15 @@ void VuUnits::xgkick(Vu& v, uint32_t qword) {
     }
     if (!self->gif) qilin::rt::fatal("VU1 XGKICK at 0x%03x: no GIF path (the machine sets VuUnits::gif)", qword);
     const auto* q = reinterpret_cast<const qilin::rt::ee::U128*>(v.mem);
-    self->gif(std::span(q + qword, v.mem_qwords - qword));
+    // The packet alone (the GS thread copies what it is given: the whole rest of the memory, up to 16 KiB a kick,
+    // was copied before), and one that runs past the memory's end goes on from its start, as on the console (it was
+    // cut at the end, the rest of the packet lost and the GIF left in the middle of it).
+    const size_t len = packet_qwords(q, v.mem_qwords, qword);
+    if (len == 0) return self->gif(std::span(q + qword, v.mem_qwords - qword));  // no end: as far as the memory goes
+    if (qword + len <= v.mem_qwords) return self->gif(std::span(q + qword, len));
+    self->wrapped_.assign(q + qword, q + v.mem_qwords);
+    self->wrapped_.insert(self->wrapped_.end(), q, q + (qword + len - v.mem_qwords));
+    self->gif(self->wrapped_);
 }
 
 }  // namespace tokyobus
