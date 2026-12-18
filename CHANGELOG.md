@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-18
+
 ### Changed
 
 - Android: the app checks there is room before copying a disc, says when a copy stopped early or the device's storage
