@@ -5,6 +5,8 @@ import org.libsdl.app.SDLActivity;
 public final class GameActivity extends SDLActivity {
     // The game to start (DeviceRecipe.GAMES), from LauncherActivity.
     static final String GAME = "io.github.qilin1066.tokyobus.game";
+    // The game library this process has loaded: one only, never a second game's beside it.
+    private static String loaded;
 
     private String game() {
         String game = getIntent().getStringExtra(GAME);
@@ -12,7 +14,14 @@ public final class GameActivity extends SDLActivity {
     }
 
     @Override public void loadLibraries() {
-        System.load(getMainSharedObject());
+        String library = getMainSharedObject();
+        // LauncherActivity starts a game only once the last game's process has ended; should this
+        // process still hold another game's library, SDL shows this and the screen closes (and,
+        // finishing, ends the process) instead of loading a second game into it.
+        if (loaded != null && !loaded.equals(library))
+            throw new UnsatisfiedLinkError("The last game was still closing. Start this one again.");
+        System.load(library);
+        loaded = library;
         nativeSetenv("XDG_DATA_HOME", getFilesDir().getAbsolutePath());
     }
 

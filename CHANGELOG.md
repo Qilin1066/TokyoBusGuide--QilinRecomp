@@ -15,6 +15,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
   Tokyo Bus Guide 2 app (`io.github.qilin1066.tokyobus2.device`) is a separate app and is not replaced: Android keeps
   its saves private to it, so keep it installed for as long as you want them (uninstalling it deletes them); Tokyo Bus
   Guide 2 in the new app starts fresh. README "Android" says so.
+- Android: starting a game first ends the last game's process if it is still closing (the game runs in a process of
+  its own), so a game's library is never loaded beside the other game's.
 
 ## [0.2.1] - 2026-12-17
 

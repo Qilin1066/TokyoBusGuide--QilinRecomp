@@ -70,7 +70,7 @@ public final class LauncherActivity extends Activity {
         for (String game : DeviceRecipe.GAMES) {
             Button play = new Button(this); play.setAllCaps(false); view.addView(play); games.add(play);
             play.setOnClickListener(v -> {
-                if (DeviceBuild.ready(this, game)) startActivity(new Intent(this, GameActivity.class).putExtra(GameActivity.GAME, game));
+                if (DeviceBuild.ready(this, game)) startGame(game);
                 else buildGame(game);
             });
         }
@@ -150,6 +150,28 @@ public final class LauncherActivity extends Activity {
                 });
             }
         }, "device-build").start();
+    }
+    // The game in a new :game process: the last game's, should it still be ending, ends first
+    // (DeviceBuild.endGameProcess), so that no process ever holds two games' libraries.
+    private void startGame(String game) {
+        copying = true;
+        update();
+        status.setText("Starting " + DeviceRecipe.title(game) + "…");
+        new Thread(() -> {
+            boolean ended;
+            try {
+                ended = DeviceBuild.endGameProcess(this);
+            } catch (InterruptedException e) {
+                ended = false;
+            }
+            boolean start = ended;
+            runOnUiThread(() -> {
+                copying = false;
+                update();
+                if (start) startActivity(new Intent(this, GameActivity.class).putExtra(GameActivity.GAME, game));
+                else message("Could not start the game", "The last game is still closing. Try again in a moment.");
+            });
+        }, "game-start").start();
     }
     private void message(String title, String text) {
         new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();

@@ -1,6 +1,8 @@
 package io.github.qilin1066.tokyobus;
 
+import android.app.ActivityManager;
 import android.content.Context;
+import android.os.SystemClock;
 import android.util.Log;
 import java.io.BufferedInputStream;
 import java.io.File;
@@ -41,6 +43,32 @@ final class DeviceBuild {
     }
 
     static boolean installed(Context context) { return context.getPackageName().endsWith(".device"); }
+
+    // A game runs in a process of its own (GameActivity's, ":game"), which ends itself when the
+    // game's screen closes. Before a game starts, the last game's process, should it still be
+    // ending, is waited for, and ended if it lingers: a game's library is only ever loaded into a
+    // new process, never beside another game's. False if it would not end.
+    static boolean endGameProcess(Context context) throws InterruptedException {
+        ActivityManager manager = context.getSystemService(ActivityManager.class);
+        String name = context.getPackageName() + ":game";
+        long deadline = SystemClock.uptimeMillis() + 5000;
+        boolean ended = false;
+        for (;;) {
+            int pid = 0;
+            List<ActivityManager.RunningAppProcessInfo> processes = manager.getRunningAppProcesses();
+            if (processes != null)
+                for (ActivityManager.RunningAppProcessInfo process : processes)
+                    if (name.equals(process.processName)) pid = process.pid;
+            if (pid == 0) return true;
+            if (SystemClock.uptimeMillis() >= deadline) {
+                if (ended) return false;
+                android.os.Process.killProcess(pid);
+                ended = true;
+                deadline = SystemClock.uptimeMillis() + 3000;
+            }
+            Thread.sleep(50);
+        }
+    }
 
     static File log(Context context) { return new File(context.getFilesDir(), "device-build.log"); }
 
