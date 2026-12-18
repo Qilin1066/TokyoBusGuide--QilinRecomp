@@ -248,12 +248,8 @@ void syscall(Cpu& c, uint32_t pc) {
             return;
         case 0x04:  // Exit(code)
             qilin::rt::log("kernel: the game called Exit(%d)", static_cast<int32_t>(a0));
-            if (const char* path = std::getenv("TOKYOBUS_RAM_AT_EXIT")) {  // a development aid: RDRAM to a file
-                if (std::FILE* f = std::fopen(path, "wb")) {
-                    std::fwrite(m.ram(), 1, qilin::rt::ee::kRamSize, f);
-                    std::fclose(f);
-                }
-            }
+            // (TOKYOBUS_RAM_AT_EXIT is written once, at the end of the run in main.cpp: here it was written a first
+            // time too, unchecked and through a narrow path that fails for non-ASCII names on Windows.)
             end_game(s, self, static_cast<int32_t>(a0));
         case 0x06:  // LoadExecPS2(file, argc, argv)
             qilin::rt::fatal("LoadExecPS2(\"%s\"): running another executable is not implemented", m.guest_string(a0));
@@ -437,6 +433,16 @@ void syscall(Cpu& c, uint32_t pc) {
             const uint32_t func = rd32(a0 + 4), stack = rd32(a0 + 8), size = rd32(a0 + 12), gp = rd32(a0 + 16);
             const int32_t prio = static_cast<int32_t>(rd32(a0 + 20));
             const uint32_t attr = rd32(a0 + 28), option = rd32(a0 + 32);
+            // A priority outside 0-127 is refused, as ChangeThreadPriority refuses it (one past 127 made a thread no
+            // other could ever preempt or one that never ran). The kernel keeps a thread's context at the top of its
+            // stack: a stack smaller than that, or not in memory, would have it written somewhere else at the start.
+            if (prio < 0 || prio > 127) {
+                ret32(c, -1);
+                return;
+            }
+            if (size < kThreadContextBytes || !m.host(stack, size))
+                qilin::rt::fatal("CreateThread(entry %08x): its stack %08x of %08x bytes is %s", func, stack, size,
+                                 size < kThreadContextBytes ? "smaller than the thread's context (0x2a0 bytes)" : "not in RDRAM or the scratchpad");
             const std::lock_guard lk(s.m);
             Thread* t = s.new_thread();
             if (!t) {

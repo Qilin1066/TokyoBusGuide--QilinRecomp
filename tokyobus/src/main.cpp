@@ -699,6 +699,14 @@ int run(int argc, char** argv) {
     }
     if (const char* end = std::getenv("TOKYOBUS_PICTURES"); end && !frame_tools::number(end, g_end_picture))
         qilin::rt::fatal("TOKYOBUS_PICTURES: a picture number");
+    // A mistyped switch stops the run (it was taken silently: TOKYOBUS_SHOT_EVERY=60x as 120, TOKYOBUS_CLOCK=Frames as the
+    // host's clock, a run timed or shot differently from what was asked).
+    if (const char* every = std::getenv("TOKYOBUS_SHOT_EVERY")) {
+        uint64_t v = 0;
+        if (!frame_tools::number(every, v) || v == 0) qilin::rt::fatal("TOKYOBUS_SHOT_EVERY=%s: a number of pictures, 1 or more", every);
+    }
+    if (const char* clock = std::getenv("TOKYOBUS_CLOCK"); clock && *clock && std::strcmp(clock, "frames") != 0)
+        qilin::rt::fatal("TOKYOBUS_CLOCK=%s: frames is its one value (unset: the host's clock)", clock);
     kernel::boot(m.boot, {m.boot.name});
 
     // The window, and the end.

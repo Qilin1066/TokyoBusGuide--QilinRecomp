@@ -42,7 +42,13 @@ bool asked() {
         const char* const v = std::getenv("TOKYOBUS_PROFILE");
         if (!v) return false;
         unsigned long long a = 0, b = 0;
-        if (std::sscanf(v, "%llu-%llu", &a, &b) == 2 && b > a) g_first = a, g_last = b;
+        char end = 0;
+        // 1: the whole run; <first>-<last>: those vertical blanks. Anything else stops with the forms (a mistyped
+        // range was taken silently as the whole run, a profile of the wrong scene).
+        if (std::string_view(v) == "1") return true;
+        if (std::sscanf(v, "%llu-%llu%c", &a, &b, &end) != 2 || b <= a)
+            qilin::rt::fatal("TOKYOBUS_PROFILE=%s: give 1 (the whole run) or <first>-<last> vertical blanks, first < last", v);
+        g_first = a, g_last = b;
         return true;
     }();
     return on;

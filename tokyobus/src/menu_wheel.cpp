@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <string>
 
 namespace tokyobus {
@@ -221,12 +222,16 @@ bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
                            "left stick and the pedals press two pressure-sensitive buttons.");
     }
     if (!tbg2 || s.tbg2_mode == "pad") {
-        static const char* kFaces[] = {"Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2"};
-        int acc = std::min<int>(s.pad.accelerator, 7), brk = std::min<int>(s.pad.brake, 7);
+        // The 16 buttons tokyobus.ini accepts for pad_accelerator/pad_brake (one set there to a D-pad direction or
+        // Start showed here as R2, the list's last, and a look at the menu could change it).
+        static const char* kButtons[] = {"Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "L3", "R3",
+                                         "Start", "Select", "Up", "Down", "Left", "Right"};
+        constexpr int kCount = static_cast<int>(std::size(kButtons));
+        int acc = std::min<int>(s.pad.accelerator, kCount - 1), brk = std::min<int>(s.pad.brake, kCount - 1);
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
-        if (ImGui::Combo("Accelerator presses", &acc, kFaces, 8)) { s.pad.accelerator = static_cast<Control>(acc); changed = true; }
+        if (ImGui::Combo("Accelerator presses", &acc, kButtons, kCount)) { s.pad.accelerator = static_cast<Control>(acc); changed = true; }
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
-        if (ImGui::Combo("Brake presses", &brk, kFaces, 8)) { s.pad.brake = static_cast<Control>(brk); changed = true; }
+        if (ImGui::Combo("Brake presses", &brk, kButtons, kCount)) { s.pad.brake = static_cast<Control>(brk); changed = true; }
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
         changed |= ImGui::SliderFloat("Stick for the wheel's turn", &s.pad.steering_gain, 0.25f, 4.0f, "%.2fx",
                                       ImGuiSliderFlags_AlwaysClamp);
