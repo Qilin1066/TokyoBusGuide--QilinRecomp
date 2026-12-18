@@ -68,7 +68,7 @@ void Gs::write_privileged(uint32_t addr, uint64_t v) {
         if (v & (1u << 9)) {  // RESET
             for (auto& p : paths_) p.reset();
             queued_ = 0;
-            xfer_active_ = false;
+            xfer_active_ = xfer_started_ = false;
         }
         return;
     case 0x1010: imr_ = v & 0x7F00; return;
@@ -113,7 +113,14 @@ size_t Gs::gif_path(int path, std::span<const U128> q) {
 }
 
 void Gs::gif_image(std::span<const U128> q) {
-    if (!xfer_active_) qilin::rt::fatal("GS: IMAGE data with no host->local transfer started (TRXDIR)");
+    if (!xfer_active_) {
+        // More data than TRXREG's area, in a later IMAGE tag (or call): ignored, as the excess within one is. It
+        // stopped the game with "no transfer started", which wasn't so.
+        if (!xfer_started_) qilin::rt::fatal("GS: IMAGE data with no host->local transfer started (TRXDIR)");
+        if (!xfer_excess_said_) qilin::rt::log("GS: IMAGE data past the end of a transfer's area (TRXREG): ignored");
+        xfer_excess_said_ = true;
+        return;
+    }
     host_to_local(reinterpret_cast<const uint8_t*>(q.data()), q.size() * 16);
 }
 
@@ -184,7 +191,8 @@ void Gs::write_register(uint32_t reg, uint64_t v) {
     case 0x52: trxreg_ = v; return;
     case 0x53: trxdir_ = v & 3; start_transfer(); return;
     case 0x54: {
-        if (!xfer_active_) qilin::rt::fatal("GS: HWREG write with no host->local transfer started");
+        if (!xfer_active_ && !xfer_started_) qilin::rt::fatal("GS: HWREG write with no host->local transfer started");
+        if (!xfer_active_) return;  // past the area's end: ignored, as IMAGE data is
         uint8_t b[8];
         std::memcpy(b, &v, 8);
         host_to_local(b, 8);
@@ -368,6 +376,7 @@ void Gs::start_transfer() {
     ++mem_->stamp;
     ++stats.transfers;
     xfer_active_ = false;
+    xfer_started_ = trxdir_ == 0;
     xfer_carry_.clear();
     xfer_x_ = 0;
     xfer_y_ = 0;

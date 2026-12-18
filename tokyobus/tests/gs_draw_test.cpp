@@ -108,6 +108,15 @@ int main() {
         }
         gs.gif_path(3, q);
         CHECK(gs.local_memory().read(PSMCT32, 0x2000, 1, 3, 2) == 0x8000000Bu, "upload");
+        // A further IMAGE tag past the area's end (the transfer done): ignored, as the excess within one tag is (it
+        // stopped the program with "no host->local transfer started").
+        {
+            std::vector<U128> more(2);
+            more[0].d[0] = 1 | uint64_t(1) << 15 | uint64_t(2) << 58;
+            more[1].w[0] = more[1].w[1] = more[1].w[2] = more[1].w[3] = 0x12345678u;
+            gs.gif_path(3, more);
+            CHECK(gs.local_memory().read(PSMCT32, 0x2000, 1, 0, 0) == 0x80000000u, "IMAGE past a transfer's end ignored");
+        }
         // TEX0_1: TBP 0x2000, TBW 1, CT32, TW=TH=2 (4x4), TCC, decal.
         gs.write_register(0x06, uint64_t(0x2000) | uint64_t(1) << 14 | uint64_t(PSMCT32) << 20 | uint64_t(2) << 26 |
                                     uint64_t(2) << 30 | uint64_t(1) << 34 | uint64_t(1) << 35);

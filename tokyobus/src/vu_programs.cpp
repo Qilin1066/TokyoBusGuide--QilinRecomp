@@ -294,6 +294,20 @@ void VuUnits::run_hash(unsigned unit, uint64_t hash, uint32_t pc) {
     qilin::rt::fatal("VU%u: no translated program %016llx", unit, static_cast<unsigned long long>(hash));
 }
 
+// The quadwords of the GIF packet at `start` in VU1 data memory (`n` quadwords, an address past the end wrapping to
+// 0 as the hardware's does): every tag up to the one with EOP, with its data. 0 when no tag in the memory's length
+// has EOP (or the packet would be longer than the memory).
+size_t VuUnits::packet_qwords(const qilin::rt::ee::U128* mem, size_t n, size_t start) {
+    size_t len = 0;
+    while (len < n) {
+        const uint64_t lo = mem[(start + len) % n].d[0];
+        const uint64_t nloop = lo & 0x7fff, flg = (lo >> 58) & 3, nreg = (lo >> 60) ? (lo >> 60) : 16;
+        len += 1 + static_cast<size_t>(flg == 0 ? nloop * nreg : flg == 1 ? (nloop * nreg + 1) / 2 : nloop);
+        if ((lo >> 15) & 1) return len <= n ? len : 0;
+    }
+    return 0;
+}
+
 void VuUnits::xgkick(Vu& v, uint32_t qword) {
     auto* self = static_cast<VuUnits*>(v.user);
     if (v.unit != 1) qilin::rt::fatal("XGKICK on VU0");
@@ -303,7 +317,15 @@ void VuUnits::xgkick(Vu& v, uint32_t qword) {
     }
     if (!self->gif) qilin::rt::fatal("VU1 XGKICK at 0x%03x: no GIF path (the machine sets VuUnits::gif)", qword);
     const auto* q = reinterpret_cast<const qilin::rt::ee::U128*>(v.mem);
-    self->gif(std::span(q + qword, v.mem_qwords - qword));
+    // The packet alone (the GS thread copies what it is given: the whole rest of the memory, up to 16 KiB a kick,
+    // was copied before), and one that runs past the memory's end goes on from its start, as on the console (it was
+    // cut at the end, the rest of the packet lost and the GIF left in the middle of it).
+    const size_t len = packet_qwords(q, v.mem_qwords, qword);
+    if (len == 0) return self->gif(std::span(q + qword, v.mem_qwords - qword));  // no end: as far as the memory goes
+    if (qword + len <= v.mem_qwords) return self->gif(std::span(q + qword, len));
+    self->wrapped_.assign(q + qword, q + v.mem_qwords);
+    self->wrapped_.insert(self->wrapped_.end(), q, q + (qword + len - v.mem_qwords));
+    self->gif(self->wrapped_);
 }
 
 }  // namespace tokyobus
