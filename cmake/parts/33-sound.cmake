@@ -38,3 +38,14 @@ endif()
 add_executable(tokyobus_sound_test tokyobus/tests/sound_test.cpp)
 target_link_libraries(tokyobus_sound_test PRIVATE tokyobus_sound qilin_warnings)
 add_test(NAME tokyobus_sound_test COMMAND tokyobus_sound_test)
+# Damaged sound data stops with a clear message (rt::fatal), not garbage or an out-of-memory end.
+foreach(fatal_case IN ITEMS
+        "hd-wrapped-offset|HD bank: Vagi entry 0 at 0x100000010 is past the end"
+        "voice-24|SPU2: sceSdSetParam with voice 25"
+        "huge-vac|is 0xf0000000 bytes, more than a VAC bank can be")
+    string(REPLACE "|" ";" fatal_parts "${fatal_case}")
+    list(GET fatal_parts 0 fatal_name)
+    list(GET fatal_parts 1 fatal_message)
+    add_test(NAME tokyobus_sound_test_fatal_${fatal_name} COMMAND tokyobus_sound_test --fatal ${fatal_name})
+    set_tests_properties(tokyobus_sound_test_fatal_${fatal_name} PROPERTIES PASS_REGULAR_EXPRESSION "${fatal_message}")
+endforeach()

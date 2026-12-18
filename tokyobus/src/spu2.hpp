@@ -194,6 +194,7 @@ private:
     };
     void core_tick(unsigned index, int32_t ext_l, int32_t ext_r, int32_t& out_l, int32_t& out_r);
     void reverb_tick(Core& core, int32_t in_l, int32_t in_r);
+    static uint32_t reverb_words(const Core& core);
     int16_t reverb_read(const Core& core, uint32_t word_offset) const;
     void reverb_write(Core& core, uint32_t word_offset, int32_t value);
     static int32_t noise_tick(Core& core);

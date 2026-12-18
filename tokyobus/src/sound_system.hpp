@@ -77,8 +77,9 @@ public:
     // Something to run before each mixed block (lock held), e.g. moving streamed PCM into the SPU2's input. Call
     // with lock() held, as add_timer.
     void add_feeder(std::function<void(size_t frames)> fn);
-    // Disc work for the stream worker (runs without the lock; it takes it itself to hand data over).
-    void post(std::function<void()> job);
+    // Disc work for the stream worker (runs without the lock; it takes it itself to hand data over). False when the
+    // worker has stopped: the job was dropped and will never run.
+    bool post(std::function<void()> job);
     // Runs what was posted, then ends the worker (posts after it are dropped): call it before the modules whose jobs
     // those are go away, as a job runs on its module (sound_iop.cpp). The destructor only ends the worker after the
     // job it is running, dropping the rest.

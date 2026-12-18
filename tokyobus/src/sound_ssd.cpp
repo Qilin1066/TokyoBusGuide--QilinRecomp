@@ -16,6 +16,10 @@ constexpr uint32_t kHeapStart = 0x5050, kHeapSize = 0x1bfffe;  // SSD's sound-me
 constexpr uint32_t kTimerPeriod = 200;                         // 4167 us hard timer: 240 Hz at 48 kHz
 constexpr uint32_t kHalfBytes = 0x2000;                        // a voice stream's ring half in sound memory
 constexpr size_t kBgmQueueFrames = 48000;                      // BGM read ahead (1 s)
+// The most read whole into memory: a VAC must fit sound memory (2 MiB) with its headers; a voice stream's VAG is read
+// whole (32 MiB is minutes of ADPCM). A size past these, from a damaged disc or a bad request's size, asked for up to
+// 4 GiB and ended the program with an out-of-memory error.
+constexpr uint32_t kMaxVacBytes = 4u << 20, kMaxVagBytes = 32u << 20;
 
 uint32_t be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
 uint32_t le32(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
@@ -146,6 +150,7 @@ uint32_t SsdServer::load_vac(const std::string& name, uint32_t lba_in, uint32_t 
         qilin::rt::log("SSD: can't load file %s", name.c_str());
         return 0;
     }
+    if (size > kMaxVacBytes) qilin::rt::fatal("SSD: %s is 0x%x bytes, more than a VAC bank can be", name.c_str(), size);
     std::vector<uint8_t> file(size);
     if (!sys_.disc().read(lba, 0, file)) qilin::rt::fatal("SSD: read error on %s", name.c_str());
     // 'VACp' u32 header bytes after the first 16, u32 data bytes, u32 count; count x 0x50: a VAGp header (BE size at
@@ -207,8 +212,11 @@ void SsdServer::call(uint32_t fn, std::span<const uint8_t> s, std::span<uint8_t>
         auto f = std::make_unique<Fade>();
         f->core = id & 1, f->voice = ((id >> 1) & 31) % 24;
         const uint16_t vid = static_cast<uint16_t>(f->core | f->voice << 1);
-        f->l = spu.get_param(vid | 0x600) & 0x3fff;
-        f->r = spu.get_param(vid | 0x700) & 0x3fff;
+        // VOLX is the level now, in 15 bits (a fixed volume v reads as v * 2): back to the register's 14-bit units.
+        // (Masking it with 0x3fff started a fade of a voice at 0x2000 from silence.)
+        auto level = [&](uint16_t param) { return std::clamp(static_cast<int16_t>(spu.get_param(param)) / 2, 0, 0x3fff); };
+        f->l = level(vid | 0x600);
+        f->r = level(vid | 0x700);
         f->target_l = static_cast<uint16_t>(target), f->target_r = static_cast<uint16_t>(target >> 16);
         if (ticks > 0) {
             f->count = ticks;
@@ -334,6 +342,12 @@ uint32_t SsdServer::bstream_open(unsigned core, bool autoplay, const std::string
 }
 
 void SsdServer::bstream_play(Bstream& b) {
+    {
+        // A stream that played to its end (not looping) starts again from the top: it kept "ended" with an empty
+        // queue, so a later play stopped at once and the BGM could never be heard again.
+        std::lock_guard bg(b.m);
+        if (b.ended && b.pcm.empty() && !b.reading) b.ended = false, b.file_pos = 0;
+    }
     b.state = 3;
     sys_.spu().set_param(static_cast<uint16_t>(0x0f80 | b.core), b.vol_l);
     sys_.spu().set_param(static_cast<uint16_t>(0x1080 | b.core), b.vol_r);
@@ -423,6 +437,11 @@ uint32_t SsdServer::vstream_open(unsigned core, unsigned voice, bool autoplay, c
         vstreams_[v->handle] = v;
     }
     sys_.post([this, v] {
+        if (v->size > kMaxVagBytes) {
+            qilin::rt::log("SSD: vstrm: the VAG at LBA %u is 0x%x bytes, more than a voice stream reads", v->lba, v->size);
+            v->state = -1;
+            return;
+        }
         std::vector<uint8_t> file(v->size);
         if (!sys_.disc().read(v->lba, 0, file) || file.size() < 0x30 || std::memcmp(file.data(), "VAGp", 4) != 0) {
             v->state = -1;
@@ -519,11 +538,12 @@ void SsdServer::wait_idle() {
     std::mutex m;
     std::condition_variable cv;
     bool done = false;
-    sys_.post([&] {
+    const bool posted = sys_.post([&] {
         std::lock_guard g(m);
         done = true;
         cv.notify_one();
     });
+    if (!posted) return;  // the worker has stopped: nothing is left to run (waiting would never end)
     std::unique_lock g(m);
     cv.wait(g, [&] { return done; });
 }

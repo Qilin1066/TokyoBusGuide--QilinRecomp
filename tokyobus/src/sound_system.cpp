@@ -53,13 +53,14 @@ void SoundSystem::worker_main() {
     }
 }
 
-void SoundSystem::post(std::function<void()> job) {
+bool SoundSystem::post(std::function<void()> job) {
     {
         std::lock_guard g(jobs_mutex_);
-        if (stopping_) return;  // the worker is gone (or going): nothing would run it
+        if (stopping_) return false;  // the worker is gone (or going): nothing would run it
         jobs_.push_back(std::move(job));
     }
     jobs_cv_.notify_one();
+    return true;
 }
 
 void SoundSystem::add_timer(uint32_t period, std::function<void()> fn) {

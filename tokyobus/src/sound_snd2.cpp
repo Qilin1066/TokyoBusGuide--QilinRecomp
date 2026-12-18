@@ -85,8 +85,11 @@ Snd2Server::Snd2Server(SoundSystem& system, PcmServer* pcm) : sys_(system), pcm_
 
 Snd2Server::~Snd2Server() { wait_idle(); }
 
+// Until the bank loads posted have run. No time limit: a load still running when the server goes would use it freed
+// (after the 10 s limit there was, a slow disc's load finished on a destroyed server). A load the worker refused is never
+// counted (load_bank), so this can't wait for one that will never run.
 void Snd2Server::wait_idle() {
-    for (int i = 0; i < 10000 && loads_.load() != 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    while (loads_.load() != 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
 
 void Snd2Server::start() {
@@ -351,7 +354,7 @@ void Snd2Server::load_bank(unsigned slot, bool toggle, uint32_t lsn) {
     wr32(status_, 0x100, (toggle ? 2u : 0u) | 1u);
     dirty_ = true;
     ++loads_;
-    sys_.post([this, slot, toggle, lsn] {
+    const bool posted = sys_.post([this, slot, toggle, lsn] {
         auto bank = std::make_unique<Bank>();
         int32_t result = 0;
         uint64_t off = 0;
@@ -387,6 +390,7 @@ void Snd2Server::load_bank(unsigned slot, bool toggle, uint32_t lsn) {
         }
         --loads_;
     });
+    if (!posted) --loads_;  // the worker has stopped (the program is ending): the load never runs
 }
 
 void Snd2Server::finish_load(unsigned slot, bool toggle, std::unique_ptr<Bank> bank, int32_t result) {

@@ -145,6 +145,51 @@ static void test_voice() {
     CHECK(!spu.voice_on(0, 0));
 }
 
+static std::vector<uint8_t> fake_libsd();
+
+// Key on and key off latched for the same sample: a key off written after the key on still releases the voice
+// (it was dropped: the note held for ever); a key on after a key off restarts it.
+static void test_key_order() {
+    uint8_t blk[16] = {0x04, kLoopStart | kLoopEnd | kLoopRepeat, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77};
+    std::vector<int16_t> out(2 * 960);
+    {
+        Spu2 spu;
+        spu.write_ram(0x1000, blk);
+        spu.set_param(0x200, 0x1000), spu.set_param(0x400, 0x1fc0);  // sustain held, release at the fastest
+        spu.set_addr(0x2040, 0x1000);
+        spu.set_switch(0x1500, 1), spu.set_switch(0x1600, 1);
+        spu.render(out.data(), 960);
+        CHECK(!spu.voice_on(0, 0));
+    }
+    {
+        Spu2 spu;
+        spu.write_ram(0x1000, blk);
+        spu.set_param(0x200, 0x1000), spu.set_param(0x400, 0x1fc0);
+        spu.set_addr(0x2040, 0x1000);
+        spu.set_switch(0x1600, 1), spu.set_switch(0x1500, 1);
+        spu.render(out.data(), 960);
+        CHECK(spu.voice_on(0, 0));
+    }
+}
+
+// ESA set past EEA: no work area. EEA + 1 - ESA wrapped to almost 4 Gi words and the reverb wrote over sound memory.
+static void test_reverb_area() {
+    Spu2 spu;
+    const auto img = fake_libsd();
+    Spu2::EffectPresets p;
+    CHECK(find_effect_presets(img, p));
+    spu.set_effect_presets(p);
+    spu.set_addr(Spu2::kEea << 8 | 0, 0x1ffff);
+    spu.set_effect_attr(0, 5, 0x3fff, 0x3fff, 0, 0);
+    spu.set_core_attr(Spu2::kEffectEnable << 1 | 0, 1);
+    spu.set_addr(Spu2::kEsa << 8 | 0, 0x30000);
+    const std::vector<uint8_t> pattern(Spu2::kRamBytes, 0x55);
+    spu.write_ram(0, pattern);
+    std::vector<int16_t> out(2 * 2000);
+    spu.render(out.data(), 2000);
+    CHECK(std::equal(spu.ram().begin(), spu.ram().end(), pattern.begin()));
+}
+
 static void test_input() {
     Spu2 spu;
     spu.set_param(0x0980 | 1, 0x3fff);
@@ -275,6 +320,22 @@ static void test_ssd() {
         std::lock_guard g(sys.lock());
         CHECK(sys.spu().get_param(3 << 1) == 0x1000 && sys.spu().get_param((3 << 1) | 0x100) == 0x2000);
     }
+    // A fade starts from the voice's volume now: voice 4 at 0x2000 (VOLX 0x4000) towards 0x2000 stays near 0x2000
+    // (masking VOLX with 0x3fff started it from 0: a drop to silence, then a climb).
+    std::fill(send.begin(), send.end(), uint8_t{0});
+    put16(send, 2, 4), put16(send, 4, 0x2000), put16(send, 6, 0x2000);
+    rpc(0x60);
+    sys.render(out.data(), 8);
+    std::fill(send.begin(), send.end(), uint8_t{0});
+    put_le(send, 0, 4 << 1), put_le(send, 4, 8), put_le(send, 8, 0x2000u << 16 | 0x2000);
+    rpc(0x80);
+    sys.render(out.data(), 230);
+    {
+        std::lock_guard g(sys.lock());
+        const uint16_t l = sys.spu().get_param(4 << 1);
+        if (l < 0x1f00) std::printf("fade from 0x2000: 0x%x after a tick\n", l);
+        CHECK(l >= 0x1f00 && l <= 0x2000);
+    }
     // ENDX of voice 3 (its sample ended), and of a voice number past 23 (0, not a shift by 40).
     std::fill(send.begin(), send.end(), uint8_t{0});
     put16(send, 2, 3);
@@ -295,6 +356,29 @@ static void test_ssd() {
     put_le(send, 0, bh);
     rpc(0x5000);
     CHECK(ssd.bstream_state(bh) == 0);
+    rpc(0x4000);
+    // A BGM that doesn't loop plays to its end, and plays again when asked (it stayed "ended", silent, for good).
+    std::fill(send.begin(), send.end(), uint8_t{0});
+    put_le(send, 0, 1), put_le(send, 4, 0), put_le(send, 8, 0xffffffff);
+    std::strcpy(reinterpret_cast<char*>(&send[0x10]), "\\SOUND\\BGM\\BGM01.INF");
+    const uint32_t once = rpc(0x2000);
+    std::fill(send.begin(), send.end(), uint8_t{0});
+    put_le(send, 0, once), put_le(send, 4, 0);
+    rpc(0x7000);
+    for (int round = 0; round < 2; ++round) {
+        put_le(send, 4, 0);
+        rpc(0x3000);
+        CHECK(ssd.bstream_state(once) == 3);
+        int loud = 0;
+        for (int i = 0; i < 40 && ssd.bstream_state(once) == 3; ++i) {
+            ssd.wait_idle();
+            sys.render(out.data(), 256);
+            for (size_t k = 0; k < 256; ++k) loud = std::max(loud, std::abs(int(out[2 * k])));
+        }
+        if (loud <= 400) std::printf("BGM play %d: peak %d\n", round + 1, loud);
+        CHECK(loud > 400);                          // heard, the second time too
+        CHECK(ssd.bstream_state(once) == 0);        // and stopped at its end
+    }
     rpc(0x4000);
     // A voice stream of an empty VAG, with autoplay: an error (-1), not "loading" (2) for ever.
     std::fill(send.begin(), send.end(), uint8_t{0});
@@ -661,12 +745,54 @@ static void test_worker() {
         });
     sys.stop_worker();
     CHECK(ran == 3);
-    sys.post([&ran] { ++ran; });
+    CHECK(!sys.post([&ran] { ++ran; }));  // refused, and said so (a module would wait for it for ever)
     sys.stop_worker();
     CHECK(ran == 3);
 }
 
 // ---- LIBSTM ----
+// LIBSTM reads the disc without the sound lock: the mixer (which takes it for every block) isn't held up by a read.
+struct ProbeDisc : FakeDisc {
+    SoundSystem* sys = nullptr;
+    int reads = 0, lock_free = 0;
+    bool read(uint32_t lba, uint64_t offset, std::span<uint8_t> bytes) override {
+        if (sys) {
+            ++reads;
+            bool got = false;
+            std::thread([&] {  // (another thread: the mixer's view)
+                got = sys->lock().try_lock();
+                if (got) sys->lock().unlock();
+            }).join();
+            lock_free += got;
+        }
+        return FakeDisc::read(lba, offset, bytes);
+    }
+};
+
+static void test_stm_unlocked_reads() {
+    ProbeDisc disc;
+    disc.add("\\DATA\\X.BIN", std::vector<uint8_t>(4096, 1));
+    SoundSystem sys(disc);
+    FakeIop iop;
+    sys.set_iop(&iop);
+    StmServer stm(sys);
+    stm.start();
+    std::vector<uint8_t> send(0x100, 0), recv(0x40, 0);
+    auto rpc = [&](uint32_t fn) { sys.call(kLibStmRpcId, fn, send, recv); return get_le(recv, 0); };
+    std::strcpy(reinterpret_cast<char*>(&send[8]), "cdrom0:\\DATA\\X.BIN;1");
+    const uint32_t h = rpc(0x40);
+    disc.sys = &sys;
+    std::fill(send.begin(), send.end(), uint8_t{0});
+    put_le(send, 0, h), put_le(send, 4, 0x200000), put_le(send, 8, 1000), put_le(send, 20, 2);
+    CHECK(rpc(0x70) == 1000);
+    put_le(send, 4, 4), put_le(send, 8, 2);
+    put_le(send, 0x10, 0x200000), put_le(send, 0x14, 64), put_le(send, 0x18, 0);
+    put_le(send, 0x20, 0x200400), put_le(send, 0x24, 64), put_le(send, 0x28, 0xffffffff);
+    rpc(0xd0);
+    if (disc.lock_free != disc.reads) std::printf("LIBSTM: %d of %d reads with the sound lock free\n", disc.lock_free, disc.reads);
+    CHECK(disc.reads == 3 && disc.lock_free == 3);
+}
+
 static void test_stm() {
     FakeDisc disc;
     std::vector<uint8_t> f(5000);
@@ -768,11 +894,40 @@ static void test_output() {
     CHECK(settles([&] { return out.blocks() > held; }));
 }
 
-int main() {
+// Damaged data stops with a message (run as `tokyobus_sound_test --fatal <case>`; ctest matches the message).
+static int fatal_case(const std::string& name) {
+    if (name == "hd-wrapped-offset") {
+        auto hd = make_hd();
+        put_le(hd, 0x60, 0xffffffc0);  // Vagi at 0x50: 0x50 + this wraps 32 bits to 0x10, inside the bank
+        (void)HdBank::parse(hd);
+    } else if (name == "voice-24") {
+        Spu2 spu;
+        spu.set_param(static_cast<uint16_t>(25 << 1), 0x3fff);  // voice 25: was voice 1's volume
+    } else if (name == "huge-vac") {
+        FakeDisc disc;
+        disc.add("\\SE.VAC", std::vector<uint8_t>(16, 0));
+        SoundSystem sys(disc);
+        SsdServer ssd(sys);
+        ssd.start();
+        std::vector<uint8_t> send(0x80, 0), recv(16, 0);
+        put_le(send, 0, 0), put_le(send, 4, 0xf0000000);  // a given LBA with a size of 3.75 GiB
+        sys.call(kSsdRpcId, 0x300, send, recv);
+    } else {
+        std::printf("no fatal case \"%s\"\n", name.c_str());
+        return 2;
+    }
+    std::printf("fatal case \"%s\" did not stop\n", name.c_str());
+    return 1;
+}
+
+int main(int argc, char** argv) {
+    if (argc > 2 && std::string(argv[1]) == "--fatal") return fatal_case(argv[2]);
     std::printf("%s\n", "adpcm"), std::fflush(stdout), test_adpcm();
     std::printf("%s\n", "gauss"), std::fflush(stdout), test_gauss();
     std::printf("%s\n", "envelope"), std::fflush(stdout), test_envelope();
     std::printf("%s\n", "voice"), std::fflush(stdout), test_voice();
+    std::printf("%s\n", "key order"), std::fflush(stdout), test_key_order();
+    std::printf("%s\n", "reverb area"), std::fflush(stdout), test_reverb_area();
     std::printf("%s\n", "input"), std::fflush(stdout), test_input();
     std::printf("%s\n", "noise"), std::fflush(stdout), test_noise();
     std::printf("%s\n", "ssd"), std::fflush(stdout), test_ssd();
@@ -782,6 +937,7 @@ int main() {
     std::printf("%s\n", "libpcm"), std::fflush(stdout), test_pcm();
     std::printf("%s\n", "libpcm stereo"), std::fflush(stdout), test_pcm_stereo();
     std::printf("%s\n", "libstm"), std::fflush(stdout), test_stm();
+    std::printf("%s\n", "libstm unlocked reads"), std::fflush(stdout), test_stm_unlocked_reads();
     std::printf("%s\n", "worker"), std::fflush(stdout), test_worker();
     std::printf("%s\n", "output"), std::fflush(stdout), test_output();
     std::printf(failures ? "%d failures\n" : "sound tests passed\n", failures);

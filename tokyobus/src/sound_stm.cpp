@@ -58,12 +58,18 @@ int32_t StmServer::open(uint32_t hint, const std::string& name, uint32_t lba, ui
     return static_cast<int32_t>(s->handle);
 }
 
-int32_t StmServer::read_to_ee(Stream& s, uint32_t ee, uint32_t size) {
+int32_t StmServer::read_to_ee(std::unique_lock<std::mutex>& lock, Stream& s, uint32_t ee, uint32_t size) {
     const uint64_t left = s.pos < s.size ? s.size - s.pos : 0;
     const auto n = static_cast<uint32_t>(std::min<uint64_t>(size, left));
     if (n) {
         std::vector<uint8_t> buf(n);
-        if (!sys_.disc().read(s.lba, s.pos, buf)) qilin::rt::fatal("LIBSTM: reading %u bytes at %llu of LBA %u failed", n, static_cast<unsigned long long>(s.pos), s.lba);
+        // The disc is read without the sound lock (as the stream worker reads it): the mixer takes the lock for each
+        // block it mixes, and a read held under it (a stream's chunk, a scatter read's many) left it waiting, the
+        // sound card's queue running dry. The stream itself is only this RPC caller's.
+        lock.unlock();
+        const bool ok = sys_.disc().read(s.lba, s.pos, buf);
+        lock.lock();
+        if (!ok) qilin::rt::fatal("LIBSTM: reading %u bytes at %llu of LBA %u failed", n, static_cast<unsigned long long>(s.pos), s.lba);
         sys_.iop().ee_write(ee, buf);
         s.pos += n;
     }
@@ -73,7 +79,7 @@ int32_t StmServer::read_to_ee(Stream& s, uint32_t ee, uint32_t size) {
 void StmServer::call(uint32_t fn, std::span<const uint8_t> send, std::span<uint8_t> receive) {
     auto arg = [&](size_t i) { return rd32(send, 4 * i); };
     auto ret = [&](int32_t v) { wr32(receive, 0, static_cast<uint32_t>(v)); };
-    std::lock_guard g(sys_.lock());
+    std::unique_lock g(sys_.lock());
     const uint32_t cmd = fn & ~0xfu;
     switch (cmd) {
     case 0x10: status_ee_ = arg(0); return ret(0);
@@ -109,7 +115,7 @@ void StmServer::call(uint32_t fn, std::span<const uint8_t> send, std::span<uint8
             const int64_t base = arg(7) == 0 ? 0 : arg(7) == 1 ? int64_t(s->pos) : int64_t(s->size);
             s->pos = static_cast<uint64_t>(std::clamp<int64_t>(base + off, 0, s->size));
         }
-        const int32_t n = read_to_ee(*s, arg(1), arg(2));
+        const int32_t n = read_to_ee(g, *s, arg(1), arg(2));
         s->request = arg(5);
         write_status(*s, true);
         std::fill(receive.begin(), receive.end(), uint8_t{0});
@@ -132,7 +138,7 @@ void StmServer::call(uint32_t fn, std::span<const uint8_t> send, std::span<uint8
             // the entries by offset and checks all three are 64-byte aligned.
             const uint32_t ee = arg(4 + 4 * i), size = arg(5 + 4 * i), offset = arg(6 + 4 * i);
             if (offset != 0xffffffffu) s->pos = std::min<uint64_t>(offset, s->size);
-            read_to_ee(*s, ee, size);
+            read_to_ee(g, *s, ee, size);
         }
         s->request = arg(1);
         write_status(*s, true);
