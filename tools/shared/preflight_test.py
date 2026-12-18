@@ -259,6 +259,52 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(len(jobs), 1)
             self.assertFalse(any(f.startswith("-std=c++") for f in jobs[0].flags), jobs[0].flags)
 
+    def test_cmake_commands(self):
+        text = ('# a comment (with a paren\nset_source_files_properties(a.cpp "b c.cpp" PROPERTIES COMPILE_OPTIONS '
+                '"-w;-x" # trailing\n  COMPILE_DEFINITIONS X=1)\n#[[ add_executable(hidden x.cpp) ]]\n'
+                'if(NOT MSVC)\n  target_compile_options(t PRIVATE $<$<CONFIG:Debug>:-g> -Wno-y)\nendif()\n')
+        commands = preflight.cmake_commands(text)
+        self.assertEqual(commands[0], ("set_source_files_properties",
+                                       ["a.cpp", "b c.cpp", "PROPERTIES", "COMPILE_OPTIONS", "-w;-x",
+                                        "COMPILE_DEFINITIONS", "X=1"]))
+        self.assertNotIn("add_executable", [c[0] for c in commands])
+        self.assertIn(("target_compile_options", ["t", "PRIVATE", "$<$<CONFIG:Debug>:-g>", "-Wno-y"]), commands)
+
+    def test_borrowed_file_keeps_its_own_cmake_options(self):
+        # Ridge Racer 7's shader_check.cpp: built only with the generated game code (not configured
+        # here), with -Wno-missing-field-initializers of its own; the neighbour's flags lacked it.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            files = {
+                "game/src/main.cpp": "",
+                "game/src/shader_check.cpp": "",
+                "CMakeLists.txt": (
+                    "if(QILIN_GEN_DIR)\n"
+                    "  add_executable(game_shader_check game/src/shader_check.cpp \"${QILIN_GEN_DIR}/shaders.cpp\")\n"
+                    "  target_compile_definitions(game_shader_check PRIVATE CHECKING)\n"
+                    "  if(MSVC)\n    set_source_files_properties(game/src/shader_check.cpp PROPERTIES COMPILE_OPTIONS /w)\n"
+                    "  else()\n    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/game/src/shader_check.cpp"
+                    " PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)\n  endif()\nendif()\n"
+                    "set_source_files_properties(game/src/main.cpp PROPERTIES COMPILE_OPTIONS -Wno-other)\n"),
+                "host/host.cmake": "set_source_files_properties(${dir}/src/shader_check.cpp PROPERTIES COMPILE_OPTIONS -Wno-z)\n",
+            }
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            path = str(root / "game/src/main.cpp")
+            db = {preflight.norm(path): [preflight.Entry(path, str(root), ["zig", "c++", "-Wall", "-c", path])]}
+            tracked = {preflight.norm(rel) for rel in files}
+            jobs, _ = preflight.plan(root, ["game/src/shader_check.cpp"], db, (LINUX,), 1,
+                                     preflight.IncludeScanner(), tracked)
+            self.assertEqual(len(jobs), 1)
+            flags = jobs[0].flags
+            self.assertIn("-Wno-missing-field-initializers", flags)
+            self.assertIn("-DCHECKING", flags)
+            self.assertIn("-Wno-z", flags)  # (a folder variable: matched by the rest of the path)
+            self.assertNotIn("-Wno-other", flags)
+            self.assertNotIn("/w", flags)
+            self.assertIn("its own", jobs[0].note)
+
     def test_scanner_names(self):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "menu.hpp").write_text('#include <cmath>\n#include "imgui.h"\n')
