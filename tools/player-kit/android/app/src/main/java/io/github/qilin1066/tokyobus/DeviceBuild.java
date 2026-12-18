@@ -322,7 +322,15 @@ final class DeviceBuild {
     private static void importLocked(Context context, String game, File original, String stagingName, ImportCopy copy)
             throws IOException, InterruptedException {
         Path root = work(context, game);
-        String selection = imageSelection(context, game);
+        String selection;
+        try {
+            selection = imageSelection(context, game);
+        } catch (IOException e) {
+            // A damaged selection hides the game's disc (importedImage); a new disc replaces it whichever
+            // copy was meant, instead of this game never taking a disc again.
+            Log.w("QilinImport", "Replacing an unreadable imported game selection", e);
+            selection = "";
+        }
         Path active = imagePath(original, selection);
         String nextSelection = (selection.startsWith("1:") ? "0:" : "1:") + UUID.randomUUID();
         Path next = imagePath(original, nextSelection);

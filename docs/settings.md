@@ -118,11 +118,4 @@ and the request kept (said in the log). Checked by `tokyobus_save_history_test`.
   projects' code and hasn't been clicked through here (the scripted `restore=<n>` stops short of it).
 - `TexturePacks` isn't used by the GPU renderer yet; when it is, the renderer gives it its device's
   `maxImageDimension2D` (`set_device_limit`).
-
-- `qilin identify <iso> --json --build <name>` (part B) for the launcher: the build names are "Tokyo Bus Guide
-  (Japan)" and "Tokyo Bus Guide 2 (Japan)" (`games.sh`).
-- The packaging scripts and the player-kit workflows have not run (they run on CI's Linux and macOS runners).
-- `tools/build-tokyobus.ps1` and `tools/analyse-game.ps1` are syntax-checked only: they need `qilin identify`,
-  `lift`, `vu` and the game targets to run end to end.
-- `COMPILE_MEMORY_MB` and the build script's per-file memory are RR7's/Toy Commander's, to be measured.
 - The default key bindings are RR7's layout mapped to the DualShock 2; to be tried in the games.

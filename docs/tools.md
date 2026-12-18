@@ -11,8 +11,11 @@ disc's files (`SYSTEM.CNF`, the boot ELF, `MODULES/`...). `qilin help` lists the
 | `irx <game>` | B | each `MODULES/*.IRX`: module name, version, text/data/bss sizes; each `IOPRP*.IMG`: its ROMDIR with EXTINFO versions, dates, comments and the embedded modules' names. |
 | `extract <game> <path> [--out <file>]` | B | copies one file off the disc (path case-insensitive, `;1` and `cdrom0:` optional). |
 | `identify <game> [--json] [--build <name>]` | B | the players' launcher's identify contract (below). |
-| `insns`, `cfg`, `lift` | C | (to be added) |
-| `vu` | E | (to be added) |
+| `insns <game>` | C | the EE code's instruction profile: count per mnemonic, words that don't decode. |
+| `cfg <game> [--functions] [--disasm]` | C | the EE control flow: functions, switches, every word accounted for. |
+| `lift <game> --out <dir> [--per-file N] [--unchecked]` | C | lifts the EE program to C++ (`ee_*.cpp`, `ee_functions.cpp`, the game key); `--unchecked` below. |
+| `disasm <game>` or `disasm <words.bin> --base <hex>` | C | R5900 disassembly (objdump's `mips:5900` text): the code areas, or raw words. |
+| `vu <game> [--out <dir>] [--disasm] [--scan-disc] [--all-entries] [--unchecked]` | E | the VU microprograms: find, list, translate (`docs/vu.md`). |
 
 **Unchecked builds** (`lift <game> --out <dir> --unchecked`, `vu <game> --out <dir> --unchecked`; the Windows build
 script's `-Unchecked`): another version of either disc (its BOOT2 file is `SLPM_650.32` or `SLPM_659.82`, its ELF's

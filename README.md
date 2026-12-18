@@ -39,7 +39,7 @@ SHA-256) is refused (exit 3) with a message that says the game can't play it yet
 you to report it at [the project's issues](https://github.com/Qilin1066/TokyoBusGuide--QilinRecomp/issues), so that it
 can be added; `SYSTEM.CNF`'s and the program's SHA-256 also go to standard error. The game is made from one program,
 its size and its addresses (`tokyobus/src/main.cpp`, `frame_rate.cpp`), so it can't start another one yet. The
-recompiler can already be tried on such a disc (`tools\build-tokyobus.ps1 -Unchecked`, or
+recompiler can already be tried on such a disc (`"Play Tokyo Bus Guide.bat" -ChooseDisc -Unchecked`, or
 `qilin lift <iso> --out <gen> --unchecked` and `qilin vu <iso> --out <gen> --unchecked`): it finds tbg2's frame-rate
 functions by their shape and stops at the first thing it can't handle, naming the disc, its version and its hashes,
 and the game built from it stops at start with "not the version this program was made from". Either message is worth
@@ -79,7 +79,11 @@ device itself from your disc's `.iso`; no PC is needed.
 2. Open the app and choose your disc's `.iso` (it's copied into the app, which tells which game it is), tap
    **Build Tokyo Bus Guide** (or **Build Tokyo Bus Guide 2**; it takes a while), then **Play Tokyo Bus Guide**.
    Connect a game controller to play. If you have both discs, choose the other `.iso` too: each game keeps its own
-   build and saves.
+   build and saves. Keep the app open while it copies or builds (the screen stays on meanwhile): Android may end an
+   app left in the background, and the build with it. The copy needs as much free storage as the `.iso`, and the build
+   more room besides.
+3. If something goes wrong, **Save troubleshooting log** saves the last build's log or the last game's
+   `tokyobus.log`, whichever is newer, for a problem report.
 
 **If you had the earlier per-game apps** (releases up to 0.2.1 had a Tokyo Bus Guide app and a Tokyo Bus Guide 2 app):
 the new app installs over the Tokyo Bus Guide app and keeps its saves and its disc (tap **Build Tokyo Bus Guide** once,
@@ -97,7 +101,9 @@ Install Visual Studio 2022 (17.10 or newer) with "Desktop development with C++".
 
 - **`Play Tokyo Bus Guide.bat`**: asks for your `.iso` the first time, recompiles it (`qilin lift`, `qilin vu`), builds
   the game (`tokyobus_tbg1` or `tokyobus_tbg2`, chosen from the disc) and starts it. After that it starts the game
-  played last. Run `tools\build-tokyobus.ps1 -ChooseDisc` to set up the other game.
+  played last. To set up the other game, run `"Play Tokyo Bus Guide.bat" -ChooseDisc` in a Command Prompt in the
+  project folder (the `.bat` starts the script past Windows' script policy, which stops `tools\build-tokyobus.ps1`
+  run on its own).
 - **`Update Tokyo Bus Guide.bat`**: gets the latest code, rebuilds what changed and starts the game.
 - **`Analyse game.bat`**: builds the `qilin` tool and writes what it reads from your disc to `analysis-out\`.
 

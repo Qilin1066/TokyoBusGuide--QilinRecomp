@@ -70,6 +70,10 @@ if ($onWindows) {
 
 if ($Pull) {
     Write-Host "== Getting the latest code" -ForegroundColor Cyan
+    # (A project downloaded as a ZIP has no Git history to update from: git's own "not a git repository" says less.)
+    if (-not (Test-Path -LiteralPath (Join-Path $root ".git"))) {
+        throw "this project folder wasn't made with 'git clone', so it can't be updated in place: download the latest code again (or clone it with Git)."
+    }
     & git -C $root pull --ff-only
     if ($LASTEXITCODE -ne 0) { throw "git pull failed (exit code $LASTEXITCODE). If you changed files in the project folder, that's why." }
 }

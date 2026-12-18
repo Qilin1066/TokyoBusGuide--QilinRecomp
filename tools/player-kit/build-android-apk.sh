@@ -36,8 +36,13 @@ kit_targets="tokyobus_kit qilin"
 . "$here/licenses.sh"
 case $version in
     *[!0-9.]*|"") code=1 ;;  # a development build
-    *) IFS=. read -r major minor patch <<< "$version"
-       code=$(( major * 1000000 + minor * 1000 + ${patch:-0} )) ;;
+    *) IFS=. read -r major minor patch extra <<< "$version"
+       # (10#: a part such as 08 is decimal, not an octal number bash refuses.)
+       case $major.$minor.${patch:-0}.${extra:-x} in
+           ?*.?*.?*.x) ;;
+           *) echo "version $version: expected MAJOR.MINOR[.PATCH]" >&2; exit 2 ;;
+       esac
+       code=$(( 10#$major * 1000000 + 10#$minor * 1000 + 10#${patch:-0} )) ;;
 esac
 
 stage=$(mktemp -d)

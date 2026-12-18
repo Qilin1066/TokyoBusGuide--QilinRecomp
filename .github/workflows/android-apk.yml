@@ -93,7 +93,8 @@ jobs:
 
   # The toolchain the APK carries, run as the phone runs it, on a program that
   # isn't the game (DeviceBuild.selfTest): no game data goes to GitHub. The
-  # emulator is x86_64 and runs the ARM64 app and its tools translated.
+  # emulator is x86_64 and runs the self-test APK, the same app built for
+  # x86_64 (build-android-apk.sh), natively: no ARM translation.
   emulator:
     needs: apk
     timeout-minutes: 120

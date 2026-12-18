@@ -17,6 +17,34 @@ All notable changes to this project are recorded here. The format follows [Keep 
   Guide 2 in the new app starts fresh. README "Android" says so.
 - Android: starting a game first ends the last game's process if it is still closing (the game runs in a process of
   its own), so a game's library is never loaded beside the other game's.
+- Android: the app checks there is room before copying a disc, says when a copy stopped early or the device's storage
+  is full (never an empty message), keeps the screen on while it copies or builds, and after adding a disc says which
+  game it is.
+
+### Fixed
+
+- Android: leaving the app while a game was copying or building, then having it fail, no longer crashes the app;
+  opening the app again shows the work still running instead of offering to start it twice, and a game start that
+  finishes after you left no longer opens the game.
+- Android: "Save troubleshooting log" saves the game's own log (`tokyobus.log`) when it is newer than the build log; it
+  looked for a file the game never writes, so it only ever saved the build log.
+- Android: a game reopened from Recents after an update or a disc change asks for a new build instead of starting an
+  outdated one (or failing with a library loader's message).
+- Android: a game whose saved disc selection was damaged can take a new disc again.
+- Windows: a disc that isn't the right version shows the build script's explanation and the `-Unchecked` hint, instead
+  of stopping on a developer message from `qilin identify` (Windows PowerShell 5.1 stopped at any line on standard
+  error); `-Unchecked` works on other versions again.
+- Windows: `Update Tokyo Bus Guide.bat` finds Git where Git for Windows or Visual Studio put it, and says what to do in a
+  project folder downloaded as a ZIP, instead of "'git' is not recognized" or "not a git repository".
+- Windows: a game that stops with an error after `Play Tokyo Bus Guide.bat` or `Update Tokyo Bus Guide.bat` built it is
+  reported as the game's error, no longer as "The build stopped".
+- The shader build shows glslangValidator's errors when a shader doesn't compile (they were thrown away), and the
+  packaging scripts print their usage when arguments are missing.
+- The Android APK's build accepts a version part with a leading zero (`0.2.08` was read as octal and failed) and
+  refuses a version that isn't MAJOR.MINOR[.PATCH] instead of building with a wrong version code.
+- README: the `-ChooseDisc` and `-Unchecked` instructions run `Play Tokyo Bus Guide.bat` (running the script directly
+  fails where script running is disabled, Windows' default); the Android steps say to keep the app open while it copies
+  or builds and that the copy needs the `.iso`'s size free.
 
 ## [0.2.1] - 2026-12-17
 
