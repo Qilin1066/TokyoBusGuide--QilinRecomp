@@ -117,6 +117,45 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - README: the `-ChooseDisc` and `-Unchecked` instructions run `Play Tokyo Bus Guide.bat` (running the script directly
   fails where script running is disabled, Windows' default); the Android steps say to keep the app open while it copies
   or builds and that the copy needs the `.iso`'s size free.
+- Sound: a fade (SSD's volume ramp) starts from the voice's current level; it read the level register's raw bits, so
+  a voice at half volume fell silent before fading. A key-off and a key-on of the same voice in one sample now
+  end with the voice playing (the later key-on cancels the earlier key-off) instead of silenced.
+- Sound: a background tune that played to its end without looping plays again when the game asks for it again (it
+  stayed silent until a different tune was started).
+- Sound: a reverb work area set with its start past its end no longer reads and writes the whole of sound memory; the
+  reverb is silent until the game sets a proper area.
+- Sound: a voice number of 24-31 in a libsd id (a core has 24 voices) stops the game saying so, instead of changing
+  another voice's registers. A VAC bank over 4 MiB stops the game naming the file; a VAG stream over 32 MiB is refused
+  with a log line instead of being read whole into memory. An HD bank's table entry pointing past the end of the file
+  is caught even when the offset wraps 32 bits.
+- Sound: waiting for the sound modules' work while the sound thread is stopping no longer hangs or waits ten seconds
+  (the refused request was counted as pending); LIBSND2's load wait no longer gives up after ten seconds on a slow disc.
+- Sound: LIBSTM's streams read the disc with the sound lock free, so a slow disc read no longer stalls the mixer
+  (crackles and gaps on a spinning drive or a network folder).
+- VU1: a GS packet kicked near the end of VU1's memory that wraps to its start is sent whole (its end was lost), and an
+  XGKICK copies only the packet (to its end-of-packet tag) instead of all of VU1's memory after it.
+- GS: image data sent past the end of a host-to-GS transfer is ignored with one log line, as the GS ignores it,
+  instead of stopping the game; a transfer that was never started is still an error.
+- Memory card: a file being written shows its new size in the directory listing and the card's free space counts the
+  copy being written, so a save no longer reads back the old size or finds more room than there is. Renaming a file to
+  the same name in other letter case works (it failed as "file exists" on Windows and macOS).
+- Kernel: a thread created with a priority outside 0-127 is refused as the PS2's kernel refuses it, and a thread whose
+  stack is too small or outside memory stops the game saying so. The RAM dump at exit (`TOKYOBUS_RAM_AT_EXIT`) is
+  written once instead of twice.
+- `TOKYOBUS_PROFILE`, `TOKYOBUS_SHOT_EVERY` and `TOKYOBUS_CLOCK` with a value they don't take stop the run naming it,
+  instead of running with no profile, shots every 0th picture or the host's clock.
+- The wheel page's accelerator and brake lists offer all sixteen pad buttons; with the D-pad or Start chosen in
+  `tokyobus.ini` the list showed R2.
+- A game asking the pad for its actuator alignment with too short a buffer stops saying so, instead of reading past
+  it.
+- `qilin vu` removes translations left from an earlier run that the disc no longer has (they were compiled into the
+  game for nothing), and `qilin vu --unchecked` reports the error when the disc can't be
+  opened instead of carrying on.
+- `Play Tokyo Bus Guide.bat` finds an existing build in a folder whose path has `[` or `]` in it (it was read as a
+  wildcard and the build was configured again from scratch).
+- Android: copying a disc and building a game go on with the app in the background (a notification shows the
+  progress), instead of Android being free to end them once you leave the app. README "Android" says so.
+- README: the hotkeys (F3, F9 and where its captures go, F11, Alt+Enter) and the wheel's settings page are listed.
 
 ## [0.2.1] - 2026-12-17
 
