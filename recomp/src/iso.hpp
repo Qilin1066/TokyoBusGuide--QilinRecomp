@@ -55,6 +55,9 @@ public:
     // The file whose sectors hold `lba` (image only), or null.
     const Entry* file_at(uint32_t lba) const;
 
+    // A folder's file as the host names it (empty for an image's, or for an Entry that isn't this disc's).
+    std::filesystem::path host_path(const Entry& file) const;
+
     void read(const Entry& file, uint64_t offset, std::span<uint8_t> out) const;
     std::vector<uint8_t> read_file(std::string_view path) const;
     // Raw sectors by LBA (image only): what the drive returns.

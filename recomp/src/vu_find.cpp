@@ -14,6 +14,7 @@
 
 #include "bytes.hpp"
 #include "identify.hpp"
+#include "out_file.hpp"
 #include "qilin/path.hpp"
 #include "unchecked.hpp"
 #include "vu.hpp"
@@ -344,11 +345,8 @@ std::vector<FoundVu> vu_find(std::span<const uint8_t> bytes, uint32_t base, std:
 
 namespace {
 
-void write_text(const std::filesystem::path& p, const std::string& text) {
-    std::ofstream f(p, std::ios::binary);
-    f << text;
-    if (!f) throw std::runtime_error("can't write " + utf8_path(p));
-}
+// Whole or not at all, and an unchanged file left alone (out_file.hpp).
+void write_text(const std::filesystem::path& p, const std::string& text) { write_file_if_changed(p, text); }
 
 }  // namespace
 
@@ -360,6 +358,7 @@ int vu_command(const cli::Args& a);
 
 // An unchecked build's translation that stops says so with the disc's hashes (unchecked.hpp).
 int cmd_vu(const cli::Args& a) {
+    if (const auto out = a.option("out"); out && out->empty()) throw cli::UsageError("--out needs a folder");
     if (!a.has("unchecked")) return vu_command(a);
     try {
         return vu_command(a);

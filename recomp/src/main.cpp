@@ -1,5 +1,6 @@
 // qilin: the build-time tools. `qilin <command> <game> ...`, where <game> is a disc image (.iso) or a folder holding
 // the disc's files. The commands are listed in kCommands below (docs/tools.md says how to add one).
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -11,6 +12,7 @@
 #include "command.hpp"
 #include "identify.hpp"
 #include "irx.hpp"
+#include "out_file.hpp"
 #include "qilin/command_line.hpp"
 #include "qilin/path.hpp"
 // Parts C and E: include the header declaring your command here.
@@ -118,8 +120,15 @@ int cmd_extract(const Args& a) {
     const disc::Entry& e = disc->get(a.at(1));
     if (!disc->readable(e)) throw std::runtime_error(e.path + " lies past the end of the trimmed image");
     const std::filesystem::path out = native_path(a.option("out").value_or(e.path.substr(e.path.rfind('/') + 1)));
+    // Opening the output empties it: never the disc image being read (nor, from a folder, the file itself).
+    {
+        std::error_code ec;
+        const std::filesystem::path source = disc->is_image() ? native_path(a.at(0)) : disc->host_path(e);
+        if (std::filesystem::equivalent(out, source, ec))
+            throw std::runtime_error("won't write " + utf8_path(out) + ": it is what " + e.path + " is read from (give another --out)");
+    }
     std::FILE* f = open_file(out, "wb");
-    if (!f) throw std::runtime_error("can't create " + utf8_path(out));
+    if (!f) throw std::runtime_error("can't create " + utf8_path(out) + ": " + errno_text(errno));
     std::vector<uint8_t> chunk(1u << 20);
     bool ok = true;
     for (uint64_t at = 0; at < e.size && ok; at += chunk.size()) {
@@ -134,11 +143,15 @@ int cmd_extract(const Args& a) {
         }
         ok = std::fwrite(chunk.data(), 1, n, f) == n;
     }
-    ok = std::fclose(f) == 0 && ok;
+    int error = ok ? 0 : errno;
+    if (std::fclose(f) != 0 && ok) {
+        ok = false;
+        error = errno;
+    }
     if (!ok) {
         std::error_code ec;
         std::filesystem::remove(out, ec);
-        throw std::runtime_error("can't write " + utf8_path(out));
+        throw std::runtime_error("can't write " + utf8_path(out) + ": " + errno_text(error));
     }
     std::println("{} -> {} ({} bytes)", e.path, utf8_path(out), e.size);
     return 0;
@@ -197,20 +210,22 @@ int main(int argc, char** argv) {
             return 2;
         }
         const std::string_view name = line.values()[1];
+        if (name == "--help" || name == "-h" || name == "/?") return cmd_help({});
         if (name == "--version") {  // (the player kit's checks and the launcher's updater compare it with the release)
             std::println("qilin {}", QILIN_VERSION);
             return 0;
         }
         for (const cli::Command& c : kCommands) {
             if (c.name != name) continue;
-            Args args;
+            // A command line the command can't take, also one it finds so itself (a number that isn't one,
+            // cli::parse_number): said with its usage, exit 2.
             try {
-                args = Args::parse(line.count() - 2, line.values() + 2, c.options, c.positional);
+                const Args args = Args::parse(line.count() - 2, line.values() + 2, c.options, c.positional);
+                return c.run(args);
             } catch (const cli::UsageError& e) {
                 std::println(stderr, "qilin {}: {} (usage: qilin {} {})", name, e.what(), name, c.usage);
                 return 2;
             }
-            return c.run(args);
         }
         std::println(stderr, "qilin: unknown command \"{}\" (qilin help lists them)", name);
         return 2;

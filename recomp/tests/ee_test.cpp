@@ -289,6 +289,40 @@ void test_game_key() {
     std::filesystem::remove_all(dir, ec);
 }
 
+// lift_program's files: an unchanged one left alone (no rebuild), an earlier lift's extra ee_NNN.cpp removed (it would
+// define the functions twice), and no temporary left behind.
+void test_lift_files() {
+    const ps2::LoadedImage img = program();
+    const ee::Cfg cfg(img);
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "qilin_ee_test_lift_files";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "ee_other.cpp") << "// not the lifter's\n";
+    std::ofstream(dir / "ee_0001.cpp") << "// not a name the lifter writes\n";
+    const ee::LiftStats one = ee::lift_program(cfg, dir, 1);  // a file per function
+    CHECK(one.files == 2);
+    CHECK(std::filesystem::exists(dir / "ee_000.cpp") && std::filesystem::exists(dir / "ee_001.cpp"));
+    const auto when = std::filesystem::last_write_time(dir / "ee_functions.cpp");
+    const ee::LiftStats all = ee::lift_program(cfg, dir, 400);  // one file
+    CHECK(all.files == 1);
+    CHECK(std::filesystem::exists(dir / "ee_000.cpp") && !std::filesystem::exists(dir / "ee_001.cpp"));
+    CHECK(!std::filesystem::exists(dir / "ee_0001.cpp"));
+    CHECK(std::filesystem::exists(dir / "ee_other.cpp"));
+    CHECK(std::filesystem::last_write_time(dir / "ee_functions.cpp") == when);
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) CHECK(entry.path().extension() != ".tmp");
+    // A folder that can't be written (a file in its place): an error saying so.
+    std::ofstream(dir / "blocked") << "x";
+    std::string message;
+    try {
+        (void)ee::lift_program(cfg, dir / "blocked", 400);
+    } catch (const std::exception& e) {
+        message = e.what();
+    }
+    CHECK(!message.empty());
+    std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -297,6 +331,7 @@ int main() {
     test_port_entries();
     test_nonlocal_shapes();
     test_game_key();
+    test_lift_files();
     if (failures) {
         std::println(stderr, "{} check(s) failed", failures);
         return 1;

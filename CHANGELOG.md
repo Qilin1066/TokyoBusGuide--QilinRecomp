@@ -21,6 +21,13 @@ All notable changes to this project are recorded here. The format follows [Keep 
   is full (never an empty message), keeps the screen on while it copies or builds, and after adding a disc says which
   game it is.
 
+- Re-running `qilin lift` or `qilin vu` leaves unchanged files alone, so the game's rebuild after an update compiles
+  only what changed. Opening Tokyo Bus Guide's disc (3,736 files) takes 2-3 ms instead of 24-96 ms (each `qilin` command
+  and the disc check opens it).
+- Clearer `qilin` messages: a file too small to be a disc image says so; a number option that isn't a number
+  (`--per-file abc`, `--per-file -1`) is a usage error naming the option; an output file that can't be written gives the
+  reason; `qilin --help` prints the help.
+
 ### Fixed
 
 - Android: leaving the app while a game was copying or building, then having it fail, no longer crashes the app;
@@ -50,6 +57,15 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Tokyo Bus Guide: a voice clip with no sound data reports an error to the game instead of leaving it waiting for
   ever; very high sample rates no longer wrap to a slow pitch.
 - Headless runs (the scripted checks) no longer stall their sound after about four days.
+- `qilin extract` no longer empties the disc image when `--out` names the image itself.
+- Re-running `qilin lift` into a folder that held an earlier lift (another `--per-file`, or the other game) no longer
+  leaves old `ee_NNN.cpp` files behind, which broke the game's link with functions defined twice.
+- A disk that fills up while `qilin lift` or `qilin vu` writes no longer leaves a cut-short source file and reports
+  success: each file is written whole or not at all, and the error says why.
+- The disc check's JSON answer stays valid when a disc's file names aren't UTF-8 (the launcher could not read it).
+- A damaged ELF whose section-name table is an empty section no longer crashes `qilin`, and a segment ending at 4 GiB
+  is refused instead of being skipped silently. Interleaved or nameless ISO 9660 records, and a folder holding two
+  files whose names differ only in case, are refused with a message instead of giving wrong bytes.
 - The shader build shows glslangValidator's errors when a shader doesn't compile (they were thrown away), and the
   packaging scripts print their usage when arguments are missing.
 - The Android APK's build accepts a version part with a leading zero (`0.2.08` was read as octal and failed) and
