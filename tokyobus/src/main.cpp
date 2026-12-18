@@ -939,7 +939,8 @@ int run(int argc, char** argv) {
             sound_out->set_focused(display.focused());
             sound_out->set_settings(sound::output_settings(settings));  // (the menu's volume, stereo: at once)
             HostInput in;
-            in.buttons = display.buttons();
+            // (Back and Start as the game may see them: not while they may be the menu's shortcut, nor once it fired.)
+            in.buttons = menu.ok() ? menu.game_pad_buttons(display.buttons()) : display.buttons();
             in.key_down = [&](int code) { return display.key_down(code); };
             display.left_stick(in.left_x, in.left_y);
             display.right_stick(in.right_x, in.right_y);

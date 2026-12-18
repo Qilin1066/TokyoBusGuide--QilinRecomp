@@ -33,6 +33,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Controllers: Back+Start, the settings menu's shortcut, no longer reaches the game: the first of the two is held back for 150 ms (a lone press reaches the game that much later, a quick tap is still delivered), and once the menu opens neither is seen by the game until let go, so closing the menu with Start doesn't press Start in the game.
 - Android: leaving the app while a game was copying or building, then having it fail, no longer crashes the app;
   opening the app again shows the work still running instead of offering to start it twice, and a game start that
   finishes after you left no longer opens the game.

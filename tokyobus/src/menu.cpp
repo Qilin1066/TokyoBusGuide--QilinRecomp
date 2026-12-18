@@ -208,6 +208,24 @@ void Menu::render_changed() {
         hooks_.render_changed(render_settings_of(s_, window_aspect(static_cast<SDL_Window*>(display_.sdl_window()))));
 }
 
+uint32_t Menu::game_pad_buttons(uint32_t buttons) {
+    using qilin::MenuShortcut;
+    constexpr uint32_t back = qilin::host::kPadBack, start = qilin::host::kPadStart;
+    const uint64_t now = SDL_GetTicks();
+    // Each player's controller by its own Back and Start (the shortcut is one controller's chord); a controller
+    // without a place yet passes its own through as before.
+    uint32_t placed = 0, shown_bits = 0;
+    for (unsigned player = 0; player < 4; ++player) {
+        const qilin::host::Display::PadState p = display_.pad_state(player);
+        if (!p.connected) continue;
+        placed |= p.buttons & (back | start);
+        const unsigned physical = ((p.buttons & back) ? MenuShortcut::kBack : 0u) | ((p.buttons & start) ? MenuShortcut::kStart : 0u);
+        const unsigned shown = menu_shortcut_.game_buttons(p.controller_instance, physical, now);
+        shown_bits |= ((shown & MenuShortcut::kBack) ? back : 0u) | ((shown & MenuShortcut::kStart) ? start : 0u);
+    }
+    return (buttons & ~placed) | shown_bits;
+}
+
 bool Menu::take_controls_changed() {
     const bool was = controls_changed_;
     controls_changed_ = false;
@@ -245,7 +263,8 @@ bool Menu::handle(const void* event) {
         (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK || e.gbutton.button == SDL_GAMEPAD_BUTTON_START)) {
         pad_shortcut = menu_shortcut_.button(e.gbutton.which, e.gbutton.button == SDL_GAMEPAD_BUTTON_START,
                                              e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, open_,
-                                             display_.focused() && !peek_ && !preview_input_.waiting() && capture_ < 0 && !wait_release_);
+                                             display_.focused() && !peek_ && !preview_input_.waiting() && capture_ < 0 && !wait_release_,
+                                             SDL_GetTicks());
     }
     if (capture_ >= 0 && lost_focus) {
         end_capture(0);
