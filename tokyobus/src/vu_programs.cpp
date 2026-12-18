@@ -29,7 +29,8 @@ VuUnits::VuUnits(std::span<const ProgramEntry> programs) : programs_(programs) {
         std::string path = spec;
         unsigned long long every = 100, most = 1000;
         if (const size_t comma = path.find(','); comma != std::string::npos) {
-            if (std::sscanf(path.c_str() + comma + 1, "%llu,%llu", &every, &most) < 1 || every == 0)
+            // (<max> 0 would never close the file: every n-th run recorded until the disk is full.)
+            if (std::sscanf(path.c_str() + comma + 1, "%llu,%llu", &every, &most) < 1 || every == 0 || most == 0)
                 qilin::rt::fatal("TOKYOBUS_VU_RECORD=<file>,<every>,<max>: \"%s\"", spec);
             path.resize(comma);
         }
@@ -101,10 +102,20 @@ void VuUnits::record(unsigned unit, uint32_t pc, const ProgramEntry& p) {
     std::fwrite(data_[unit].data(), 1, data_[unit].size(), record_);
     std::fwrite(&kicks, 4, 1, record_);
     for (const Kick& k : kicks_) std::fwrite(&k.qword, 4, 1, record_), std::fwrite(&k.hash, 8, 1, record_);
-    if (++recorded_ == record_max_) {
+    // A failed write (a full disk) ends the recording with a message rather than leaving a file that only replay finds
+    // cut short.
+    if (std::ferror(record_)) {
         std::fclose(record_);
         record_ = nullptr;
-        qilin::rt::log("VU: recorded %llu runs", static_cast<unsigned long long>(recorded_));
+        qilin::rt::log("VU: recording stopped after %llu runs: the file can't be written (is the disk full?)",
+                       static_cast<unsigned long long>(recorded_));
+        return;
+    }
+    if (++recorded_ == record_max_) {
+        const bool closed = std::fclose(record_) == 0;
+        record_ = nullptr;
+        if (closed) qilin::rt::log("VU: recorded %llu runs", static_cast<unsigned long long>(recorded_));
+        else qilin::rt::log("VU: the recording of %llu runs couldn't be finished (is the disk full?)", static_cast<unsigned long long>(recorded_));
     }
 }
 
@@ -130,8 +141,13 @@ int VuUnits::replay(const char* path) {
                   std::fread(want_mem.data(), 1, want_mem.size(), f) == want_mem.size();
         uint32_t n = 0;
         ok = ok && std::fread(&n, 4, 1, f) == 1;
-        std::vector<Kick> want(n);
-        for (Kick& k : want) ok = ok && std::fread(&k.qword, 4, 1, f) == 1 && std::fread(&k.hash, 8, 1, f) == 1;
+        // The kicks read one by one: a damaged count (up to 4 Gi) ends at the file's end, not in a huge allocation.
+        std::vector<Kick> want;
+        for (uint32_t k = 0; ok && k < n; ++k) {
+            Kick kick{};
+            ok = std::fread(&kick.qword, 4, 1, f) == 1 && std::fread(&kick.hash, 8, 1, f) == 1;
+            if (ok) want.push_back(kick);
+        }
         if (!ok) {
             qilin::rt::log("VU replay: %s is cut short or not a recording (after %llu runs)", path, static_cast<unsigned long long>(runs));
             ++bad;

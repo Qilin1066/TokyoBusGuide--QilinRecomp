@@ -95,6 +95,15 @@ All notable changes to this project are recorded here. The format follows [Keep 
   constant force: the centring spring no longer pushes the wheel to full lock, and the game's forces go the right way.
 - A steering wheel still steers when the computer's force feedback support can't start.
 - A damaged RPC request asking for a huge answer stops with a message instead of a failed allocation.
+- Glows and other additive effects drawn with a vertex alpha above 0x80 are as bright as on the console in the Vulkan
+  renderer; they were capped (dual-source blending clamps its factor to 1).
+- Textures set to filter "linear, nearest mipmap" are drawn smoothed, and "nearest, linear mipmap" ones sharp, as the GS
+  draws them; they were the wrong way round (both renderers).
+- Copies within the GS's memory that go bottom to top or right to left no longer smear where the source and
+  destination overlap (TRXPOS's direction bits were swapped).
+- Texture packs: a dump folder that can't be created, or a load folder that can't be read, is said once in the log
+  instead of each texture failing silently. `TOKYOBUS_VU_RECORD` with a count of 0 is refused (it recorded until the
+  disk was full), a failed recording write is reported, and a damaged recording can't ask for billions of entries.
 - The shader build shows glslangValidator's errors when a shader doesn't compile (they were thrown away), and the
   packaging scripts print their usage when arguments are missing.
 - The Android APK's build accepts a version part with a leading zero (`0.2.08` was read as octal and failed) and
