@@ -54,8 +54,8 @@ write_game_txt() {
         printf 'games=%s\n' "$(echo "$GAMES" | sed 's/ /; /g')"
         printf 'release=%s\n' "$RELEASE"
         printf 'package=%s\nrepo=%s\nrelease_tag_prefix=v\nrelease_asset_prefix=%s-\n' "$PACKAGE" "$REPO" "$PACKAGE"
-        printf 'input=file\ninput_extensions=iso\ninput_noun=disc\n'
-        printf "input_hint=Choose your disc's .iso file (a copy of your Tokyo Bus Guide or Tokyo Bus Guide 2 disc).\n"
+        printf 'input=file\ninput_extensions=iso,bin,cue\ninput_noun=disc\n'
+        printf "input_hint=Choose the .iso, raw .bin or single-track .cue of your Tokyo Bus Guide or Tokyo Bus Guide 2 disc.\n"
         printf 'identify={qilin} identify {input} --json --build {game:build}\n'
         printf 'step.1={qilin} lift {input} --out {gen}\n'
         printf 'step.2={qilin} vu {input} --out {gen}\n'

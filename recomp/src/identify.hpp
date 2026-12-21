@@ -13,6 +13,9 @@
 
 namespace qilin {
 
+inline constexpr const char kTbg1ProgramSha256[] = "28e9a95f45bc670f176e73215541ed2b8ab12088c32fd12145d285aa588e6cba";
+inline constexpr const char kTbg2ProgramSha256[] = "0d4640f3131ad1b778d944bd11bd68bfc9371d195a786363691498f3ef61c834";
+
 struct GameInfo {
     std::string_view key;     // "tbg1", "tbg2"
     std::string_view title;

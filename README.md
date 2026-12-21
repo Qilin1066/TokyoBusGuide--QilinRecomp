@@ -12,6 +12,8 @@ time, for any of the PS2's processors.
 
 ## Your disc
 
+A reissue with the same boot executable can use the existing build even if its disc ID or boot filename changed. The port checks the executable's SHA-256 before running it.
+
 **Supported releases** (the Japanese discs; the recompiler's known games, `recomp/src/identify.cpp`):
 
 | Release | Disc | Version | Program checked: SHA-256 |
@@ -19,10 +21,10 @@ time, for any of the PS2's processors.
 | Tokyo Bus Guide (Japan) | `SLPM-65032` | 1.04 | `SLPM_650.32`: `28e9a95f45bc670f176e73215541ed2b8ab12088c32fd12145d285aa588e6cba` |
 | Tokyo Bus Guide 2 (Japan) | `SLPM-65982` | 1.02 | `SLPM_659.82`: `0d4640f3131ad1b778d944bd11bd68bfc9371d195a786363691498f3ef61c834` |
 
-**Files:** an `.iso` of your own disc (2048-byte sectors), read where it is: nothing else is needed (no PS2 BIOS, no
-emulator, no keys), and nothing is uploaded. No game data is in this repository or in its downloads. Other kinds (a
-`.bin`/`.cue`, a `.chd`, a `.zip`) are not read; an image trimmed of more than the disc's padding is refused as
-incomplete.
+**Files:** select an `.iso` of your own disc (2048-byte sectors) or a raw 2352-byte `.bin` with one ISO 9660
+data track in Mode 1 or Mode 2 Form 1, starting at the first sector. You can also select its `.cue` if it names one binary track. The reader starts at the track's `INDEX 01` and skips any stored pregap. Keep the sheet and data file together.
+Images trimmed beyond the disc's padding are refused as incomplete. The game reads your image where it is. No PS2
+BIOS, emulator or keys are needed, and nothing is uploaded. No game data is included in the repository or downloads.
 
 **Make one from your own console:** copy the disc with any disc-copying program on a computer with a DVD drive (on
 Windows, ImgBurn's "Create image file from disc"; on Linux, `dd` from the drive), as the download's `README.txt` says.

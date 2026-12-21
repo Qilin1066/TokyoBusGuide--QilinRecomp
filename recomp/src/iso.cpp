@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "qilin/disc_image_path.hpp"
 #include "qilin/path.hpp"
 
 namespace qilin::disc {
@@ -89,13 +90,15 @@ std::unique_ptr<Disc> Disc::open(const fs::path& path) {
         if (d->files_.empty()) fail("the folder " + utf8_path(path) + " holds no files");
         return d;
     }
-    d->file_ = open_file(path, "rb");
-    if (!d->file_) fail("can't open " + utf8_path(path));
-    d->image_size_ = static_cast<uint64_t>(fs::file_size(path, ec));
-    if (ec) fail("can't size " + utf8_path(path) + ": " + ec.message());
+    const auto image = disc_sectors::image_file(path);
+    if (!image) fail(utf8_path(path) + ": " + image.error());
+    d->file_ = open_file(image->path, "rb");
+    if (!d->file_) fail("can't open " + utf8_path(image->path));
+    d->image_size_ = static_cast<uint64_t>(fs::file_size(image->path, ec));
+    if (ec) fail("can't size " + utf8_path(image->path) + ": " + ec.message());
     d->image_ = true;
     try {
-        d->parse_image();
+        d->parse_image(image->track_offset, image->declared_layout);
     } catch (const DiscError& e) {
         throw DiscError(utf8_path(path) + ": " + e.what());
     }
@@ -114,16 +117,30 @@ std::unique_ptr<Disc> Disc::from_memory(std::vector<uint8_t> image) {
 void Disc::read_raw(uint64_t offset, std::span<uint8_t> out) const {
     if (offset > image_size_ || out.size() > image_size_ - offset)
         fail("read past the end of the image (" + number(out.size()) + " bytes at " + number(offset) + ", image " + number(image_size_) + ")");
-    if (out.empty()) return;
-    if (!file_) {
-        std::memcpy(out.data(), memory_.data() + offset, out.size());
-        return;
-    }
-    if (seek(file_, offset) != 0 || std::fread(out.data(), 1, out.size(), file_) != out.size())
+    if (!disc_sectors::read_payload(layout_, offset, out, [this](uint64_t at, std::span<uint8_t> bytes) {
+            return read_physical(at, bytes);
+        }))
         fail("can't read " + number(out.size()) + " bytes at " + number(offset));
 }
 
-void Disc::parse_image() {
+bool Disc::read_physical(uint64_t offset, std::span<uint8_t> out) const {
+    if (!file_) {
+        std::memcpy(out.data(), memory_.data() + offset, out.size());
+        return true;
+    }
+    return seek(file_, offset) == 0 && std::fread(out.data(), 1, out.size(), file_) == out.size();
+}
+
+void Disc::parse_image(uint64_t track_offset, std::optional<disc_sectors::Layout> declared) {
+    const auto layout = disc_sectors::detect(image_size_, [this](uint64_t at, std::span<uint8_t> bytes) {
+        return read_physical(at, bytes);
+    }, track_offset);
+    if (declared && (!layout || !disc_sectors::same_layout(*layout, *declared)))
+        fail("the image has no matching ISO9660 data at the CUE track's INDEX 01");
+    if (layout) {
+        layout_ = *layout;
+        image_size_ = layout_.logical_size(image_size_);
+    }
     // The volume descriptors start at sector 16 (32 KiB): anything shorter is no disc image (an empty or cut-off file).
     if (image_size_ < 18 * kSectorSize)
         fail("the file holds only " + number(image_size_) + " bytes, too few for a disc image (its first volume descriptor is at byte 32768)");

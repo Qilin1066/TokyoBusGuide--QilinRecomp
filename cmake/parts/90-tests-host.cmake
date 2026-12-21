@@ -21,8 +21,8 @@ include(${qilin_src}/tools/shared/shared.cmake)
 
 # ---- The settings, the pause, the texture packs (tokyobus/src: part A's) ----
 add_executable(tokyobus_settings_test ${qilin_src}/tokyobus/tests/settings_test.cpp ${qilin_src}/tokyobus/src/settings.cpp
-               ${qilin_src}/tokyobus/src/pause.cpp)
-target_include_directories(tokyobus_settings_test PRIVATE ${qilin_src}/tokyobus/src ${qilin_src}/host/include)
+               ${qilin_src}/tokyobus/src/pause.cpp ${qilin_src}/tokyobus/src/widescreen.cpp)
+target_include_directories(tokyobus_settings_test PRIVATE ${qilin_src}/tokyobus/src ${qilin_src}/host/include ${qilin_src}/runtime/include)
 target_link_libraries(tokyobus_settings_test PRIVATE qilin_report qilin_paths qilin_file_store qilin_warnings Threads::Threads tokyobus_wheel_core)
 add_test(NAME tokyobus_settings_test COMMAND tokyobus_settings_test)
 set_tests_properties(tokyobus_settings_test PROPERTIES TIMEOUT 20)

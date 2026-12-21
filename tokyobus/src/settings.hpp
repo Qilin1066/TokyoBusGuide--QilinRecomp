@@ -79,6 +79,7 @@ struct Settings {
     // bottom by hud_inset_y percent of its height (0-25 each); original: where the game puts it.
     std::string hud_placement = "original";
     unsigned hud_inset_x = 0, hud_inset_y = 0;
+    unsigned draw_distance = 1;       // world projection's far plane, 1 to 16
     unsigned anisotropy = 1;          // texture filtering at least: 1 (the game's own), 2, 4, 8 or 16
     bool texture_packs = true;        // replacements from textures/load in the data folder (texture_packs.hpp)
     bool dump_textures = false;       // every texture drawn saved to textures/dump, once
@@ -160,6 +161,7 @@ struct RenderSettings {
     // picture's width and height, 0-0.25 each; 0, 0 for the original placement).
     HudMode hud = HudMode::middle;
     float hud_inset_x = 0.0f, hud_inset_y = 0.0f;
+    unsigned draw_distance = 1;
     unsigned anisotropy = 1;     // 1, 2, 4, 8 or 16: the least anisotropic filtering of filtered textures
     bool texture_packs = true;   // texture_packs.hpp's load folder in use
     bool dump_textures = false;  // and its dump folder

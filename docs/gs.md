@@ -152,6 +152,10 @@ narrowed x, so the wider view is clipped at the new edges, not the old ones.
     (`path1_flat`): the mirror showed a black part inside its frame and the boarding view's panels were offset. Not
     enabled until the panels are understood.
 
+### Draw distance
+
+**Draw distance** scales the perspective far plane from 1x to 16x. Tokyo Bus Guide adjusts the clip matrix before the VU draws. Tokyo Bus Guide 2 also updates the matching screen-depth row, so the depth buffer and its clip tests use the same range.
+
 ## Settings mapping (part A)
 
 `settings.hpp` has `aspect_ratio`, `render_resolution` and `anisotropy`. Map them to `RendererOptions` as follows:

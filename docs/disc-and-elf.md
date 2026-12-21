@@ -5,7 +5,7 @@ Files: `recomp/src/{iso,cnf,ps2elf,identify,irx,command,main}.*`, `recomp/tests/
 
 ## Design
 
-- **iso.hpp/.cpp** (`qilin::disc::Disc`): ISO9660 on 2048-byte sectors, or a folder of extracted files. Reads the
+- **iso.hpp/.cpp** (`qilin::disc::Disc`): ISO9660 on cooked 2048-byte sectors or raw 2352-byte Mode 1/Mode 2 Form 1 sectors, or a folder of extracted files. Reads the
   volume descriptors from sector 16 to the terminator, the primary one's block size (must be 2048), volume id and
   size, then walks the directory tree into a flat list of files (`Entry{path, lba, size}`, sorted by LBA). Lookup is
   case-insensitive and accepts `cdrom0:\X;1`, backslashes, a missing leading slash; ISO9660's trailing `.` of

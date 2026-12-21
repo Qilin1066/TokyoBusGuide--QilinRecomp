@@ -38,6 +38,9 @@
 #include <vector>
 
 #include "cnf.hpp"
+#include "identify.hpp"
+#include "sha256.hpp"
+#include "sound_output.hpp"
 #include "dmac.hpp"
 #include "fault.hpp"
 #include "frame_rate.hpp"
@@ -52,6 +55,7 @@
 #include "memcard.hpp"
 #include "pad.hpp"
 #include "qilin/command_line.hpp"
+#include "qilin/disc_image_path.hpp"
 #include "qilin/host/file_store.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
@@ -82,7 +86,6 @@
 #include "pad_wheel_sdl.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/display.hpp"
-#include "sound_output.hpp"
 #include <SDL3/SDL_messagebox.h>
 #include <SDL3/SDL_video.h>
 #endif
@@ -108,13 +111,14 @@ struct GameInfo {
     const char* key;
     const char* elf;  // as SYSTEM.CNF names it, without the device and ";1"
     size_t elf_size;
+    const char* elf_sha256;
     iop::Game game;
     const char* title;
     const char* release;  // the disc's serial and the version the translation is of (README.md's table)
 };
 constexpr GameInfo kGames[] = {
-    {"tbg1", "SLPM_650.32", 1364528, iop::Game::kTbg1, "Tokyo Bus Guide", "SLPM-65032, VER 1.04"},
-    {"tbg2", "SLPM_659.82", 1074224, iop::Game::kTbg2, "Tokyo Bus Guide 2", "SLPM-65982, VER 1.02"},
+    {"tbg1", "SLPM_650.32", 1364528, qilin::kTbg1ProgramSha256, iop::Game::kTbg1, "Tokyo Bus Guide", "SLPM-65032, VER 1.04"},
+    {"tbg2", "SLPM_659.82", 1074224, qilin::kTbg2ProgramSha256, iop::Game::kTbg2, "Tokyo Bus Guide 2", "SLPM-65982, VER 1.02"},
 };
 
 const GameInfo& this_game() {
@@ -444,7 +448,7 @@ int run(int argc, char** argv) {
     qilin::host::set_fatal_handler([](const char* message) { qilin::rt::fatal("%s", message); });
 #endif
     if (argc < 2) {
-        std::fprintf(stderr, "usage: %s <disc image (.iso)>\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <disc image (.iso, .bin or .cue)>\n", argv[0]);
         return 2;
     }
     set_command_line(argc, argv);  // (the menu's "Restore and restart")
@@ -503,13 +507,14 @@ int run(int argc, char** argv) {
             if (elf_name == other.elf)
                 qilin::rt::fatal("%s is %s's disc (%s): this is tokyobus_%s, for %s. Start tokyobus_%s with it instead.",
                                  disc.c_str(), other.title, other.release, game.key, game.title, other.key);
-        qilin::rt::fatal("%s boots %s: it isn't %s (%s, boot file %s), which this program, tokyobus_%s, is made for",
-                         disc.c_str(), elf_name.c_str(), game.title, game.release, game.elf, game.key);
     }
     const std::vector<uint8_t> elf = read_disc_file(disc, elf_name, found);
     if (!found || elf.size() != game.elf_size)
         qilin::rt::fatal("%s's %s is not the version this program was made from (%zu bytes, expected %zu): it needs %s %s",
                          disc.c_str(), elf_name.c_str(), elf.size(), game.elf_size, game.title, game.release);
+    if (const std::string hash = qilin::sha256_hex(elf); hash != game.elf_sha256)
+        qilin::rt::fatal("%s's %s has SHA-256 %s. The executable expected by this build of %s has SHA-256 %s.",
+                         disc.c_str(), elf_name.c_str(), hash.c_str(), game.title, game.elf_sha256);
 
     Machine& m = machine();
     m.boot = m.load_elf(elf);
@@ -538,6 +543,7 @@ int run(int argc, char** argv) {
     // Widescreen (widescreen.hpp): the game's projection widened, and the GS told, only where the game has a patch.
     Widescreen wide(game.key);
     wide.set_factor(rs.widescreen);
+    wide.set_draw_distance(rs.draw_distance);
     gs.options.widescreen = wide.factor();
     set_hud(gs.options, rs);
     gs.options.flat_paths = wide.supported();  // (tbg1: all of its 3D through VU1)
@@ -782,6 +788,7 @@ int run(int argc, char** argv) {
             gs.options.anisotropy = r.anisotropy;
             gs.options.resolution = r.scale;  // GsVk rescales its targets at the next vsync
             wide.set_factor(r.widescreen);
+            wide.set_draw_distance(r.draw_distance);
             gs.options.widescreen = wide.factor();
             set_hud(gs.options, r);
         };
@@ -1098,20 +1105,32 @@ namespace {
 std::string disc_in_documents() {
     const std::filesystem::path folder = qilin::host::ios::documents();
     for (;;) {
-        std::vector<std::filesystem::path> found;
+        std::vector<std::filesystem::path> found, sheets;
         std::error_code ec;
         for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
             const std::string name = qilin::utf8_path(it->path().filename());
             std::string ext = qilin::utf8_path(it->path().extension());
             for (char& c : ext) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
             // (Not "._" files: the Mac's resource forks, made by some copies.)
-            if (!name.empty() && name[0] != '.' && ext == ".iso" && it->is_regular_file(ec)) found.push_back(it->path());
+            if (name.empty() || name[0] == '.' || !it->is_regular_file(ec)) continue;
+            if (ext == ".iso" || ext == ".bin") found.push_back(it->path());
+            if (ext == ".cue") sheets.push_back(it->path());
         }
+        // The sheet and the data file it names are one disc.
+        for (const auto& sheet : sheets) {
+            if (const auto source = qilin::disc_sectors::image_file(sheet)) {
+                std::erase_if(found, [&](const auto& data) {
+                    std::error_code ignored;
+                    return std::filesystem::equivalent(data, source->path, ignored);
+                });
+            }
+        }
+        found.insert(found.end(), sheets.begin(), sheets.end());
         std::sort(found.begin(), found.end());
         if (found.size() == 1) return qilin::utf8_path(found[0]);
         std::string text;
         if (found.empty()) {
-            text = "No disc image here yet. Tokyo Bus Guide is built from your own disc: put its image (.iso) in this app's "
+            text = "No disc image here yet. Tokyo Bus Guide is built from your own disc: put its image (.iso or .bin, with its .cue if it has one) in this app's "
                    "folder. The Mac app's \"Play on iPad\" copies it there; or use the Files app (On My iPad, Tokyo Bus Guide). "
                    "Then press Check again.";
         } else {

@@ -48,8 +48,8 @@ exe=$(setting "$kit/games/tokyobus1.txt" exe)
 case $exe in *.exe) fail "game.txt's exe is $exe: no .exe on Linux" ;; esac
 [ "$(setting "$kit/game.txt" compiler)" = toolchain/zig/zig ] && [ "$(setting "$kit/game.txt" compiler_args)" = c++ ] ||
     fail "game.txt doesn't name zig as the compiler"
-[ "$(setting "$kit/game.txt" input)" = file ] && [ "$(setting "$kit/game.txt" input_extensions)" = iso ] ||
-    fail "game.txt's input isn't an .iso file"
+[ "$(setting "$kit/game.txt" input)" = file ] && [ "$(setting "$kit/game.txt" input_extensions)" = iso,bin,cue ] ||
+    fail "game.txt's input doesn't allow .iso, .bin and .cue files"
 for f in "Play $title" README.txt kit/qilin kit/build-flags.txt kit/files.txt kit/VERSION kit/icon.png kit/toolchain/zig/zig \
          kit/include/qilin/rt/ee.hpp kit/include/qilin/rt/vu.hpp kit/lib/libtokyobus_libs.a; do
     [ -f "$top/$f" ] || fail "no $f"

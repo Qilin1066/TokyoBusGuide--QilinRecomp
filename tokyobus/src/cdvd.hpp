@@ -16,6 +16,8 @@
 #include <utility>
 #include <vector>
 
+#include "qilin/disc_sectors.hpp"
+
 namespace tokyobus::iop {
 
 class Iop;
@@ -49,6 +51,7 @@ public:
 
 private:
     std::ifstream file_;
+    qilin::disc_sectors::Layout layout_;
     uint32_t sectors_ = 0;
     DiscFile root_;
     std::map<std::pair<uint32_t, uint32_t>, std::vector<DiscFile>> dirs_;  // by directory extent

@@ -17,6 +17,9 @@
 #include "pause.hpp"
 #include "qilin/host/pad.hpp"
 #include "settings.hpp"
+#include "widescreen.hpp"
+#include <array>
+#include <cstring>
 
 using namespace tokyobus;
 namespace host = qilin::host;
@@ -67,6 +70,53 @@ HostInput keys(std::initializer_list<const char*> held) {
 }  // namespace
 
 int main() {
+    {
+        using qilin::rt::vu::Vu;
+        constexpr float near_w = 1.0f, stock_far = 101.0f;
+        constexpr float slope = (stock_far + near_w) / (stock_far - near_w);
+        constexpr float intercept = -2.0f * stock_far * near_w / (stock_far - near_w);
+        auto perspective = [](Vu& vu, int at, float direction) {
+            vu.vf[at + 2].f[2] = direction * slope;
+            vu.vf[at + 2].f[3] = 1.0f;
+            vu.vf[at + 3].f[2] = direction * intercept;
+        };
+        auto depth = [](const Vu& vu, unsigned at, float eye_w) {
+            return vu.vf[at + 2].f[2] + vu.vf[at + 3].f[2] / eye_w;
+        };
+        Vu first;
+        perspective(first, 1, 1.0f);
+        Widescreen original("tbg1");
+        original.set_draw_distance(16);
+        original.after_vu_run(first, 1, 0x0720 / 8);
+        check(std::fabs(depth(first, 1, near_w) + 1.0f) < 1e-6f, "the first game's near plane stays at the same depth");
+        check(std::fabs(depth(first, 1, 16.0f * stock_far) - 1.0f) < 1e-6f, "the first game clips at 16 times the original far plane");
+
+        Vu second;
+        perspective(second, 13, -1.0f);
+        for (int i = 0; i < 4; ++i) {
+            second.vf[1 + i].f[2] = second.vf[13 + i].f[2] * 50.0f + second.vf[13 + i].f[3] * 60.0f;
+            second.vf[1 + i].f[3] = second.vf[13 + i].f[3];
+        }
+        std::array<uint8_t, 4 * sizeof(second.vf[0])> screen{};
+        second.mem = screen.data();
+        second.mem_qwords = 4;
+        std::memcpy(screen.data(), second.vf + 1, screen.size());
+        Widescreen sequel("tbg2");
+        sequel.set_draw_distance(8);
+        sequel.after_vu_run(second, 1, 0);
+        check(std::fabs(depth(second, 13, 8.0f * stock_far) + 1.0f) < 1e-6f, "the sequel extends a reversed depth clip plane");
+        check(std::fabs(depth(second, 1, near_w) - 110.0f) < 1e-4f &&
+                  std::fabs(depth(second, 1, 8.0f * stock_far) - 10.0f) < 1e-4f,
+              "the sequel's screen depth follows both clip planes");
+        check(std::memcmp(screen.data(), second.vf + 1, screen.size()) == 0, "the sequel keeps the saved screen matrix in sync");
+
+        Settings parsed, back;
+        std::string error;
+        check(parse_settings("[display]\ndraw_distance = 16\n", parsed, error) &&
+                  parse_settings(settings_text(parsed), back, error) &&
+                  render_settings_of(back, 0).draw_distance == 16,
+              "the draw distance is saved and supplied to the renderer");
+    }
     {
         tokyobus::Settings display;
         display.render_resolution = 3;

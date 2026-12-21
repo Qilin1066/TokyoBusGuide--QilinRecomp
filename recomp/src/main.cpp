@@ -165,7 +165,7 @@ int cmd_identify(const Args& a) {
     Identity id;
     if (a.at(0).empty() || a.positional.size() > 1) {
         id.exit = 2;
-        id.message = "Choose your disc's .iso file.";
+        id.message = "Choose a disc image (.iso, raw .bin or single-track .cue).";
         id.detail = "usage: qilin identify <iso-or-folder> [--json] [--build <name>]";
     } else {
         id = identify(native_path(a.at(0)), a.option("build").value_or(""));

@@ -189,7 +189,7 @@ void dir_record(std::vector<uint8_t>& sec, size_t& off, uint32_t lsn, uint32_t s
     off += len;
 }
 
-fs::path make_iso(const fs::path& dir) {
+fs::path make_iso(const fs::path& dir, bool raw_mode2 = false) {
     std::vector<uint8_t> img(30 * kSectorSize);
     auto sec = [&](uint32_t n) { return img.data() + n * kSectorSize; };
     std::memcpy(sec(16) + 1, "CD001", 5);
@@ -223,8 +223,19 @@ fs::path make_iso(const fs::path& dir) {
     std::memcpy(sec(20), root.data(), kSectorSize);
     std::memcpy(sec(21), mods.data(), kSectorSize);
     for (uint32_t i = 0; i < 5000; ++i) sec(22)[i] = static_cast<uint8_t>(i * 7);
-    const fs::path p = dir / "disc.iso";
-    std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(img.data()), static_cast<std::streamsize>(img.size()));
+    const fs::path p = dir / (raw_mode2 ? "disc.bin" : "disc.iso");
+    std::ofstream file(p, std::ios::binary);
+    if (raw_mode2) {
+        std::array<uint8_t, 2352> sector{};
+        std::fill_n(sector.begin() + 1, 10, 0xff);
+        sector[15] = 2;
+        for (std::size_t offset = 0; offset < img.size(); offset += kSectorSize) {
+            std::copy_n(img.data() + offset, kSectorSize, sector.data() + 24);
+            file.write(reinterpret_cast<const char*>(sector.data()), static_cast<std::streamsize>(sector.size()));
+        }
+    } else {
+        file.write(reinterpret_cast<const char*>(img.data()), static_cast<std::streamsize>(img.size()));
+    }
     return p;
 }
 
@@ -1378,11 +1389,34 @@ int main(int argc, char** argv) {
     CHECK(module_name_of("cdrom0:\\MODULES\\PADMAN.IRX;1") == "PADMAN");
     CHECK(module_name_of("rom0:SIO2MAN") == "SIO2MAN");
     test_disc(iso);
+    const fs::path raw_mode2 = make_iso(work, true);
+    Disc cooked, raw;
+    CHECK(cooked.open(iso) && raw.open(raw_mode2));
+    CHECK(cooked.sectors() == 30 && raw.sectors() == cooked.sectors());
+    std::vector<uint8_t> cooked_bytes(30 * kSectorSize), raw_bytes(cooked_bytes.size());
+    CHECK(cooked.try_read(0, 30, cooked_bytes.data()) && raw.try_read(0, 30, raw_bytes.data()));
+    CHECK(cooked_bytes == raw_bytes);
     test_protocol(iso, work);
     test_memcard(work);
     test_memcard_pending(work);
     test_lgdev();
     test_fileio_3000(iso);
+    test_fileio_3000(raw_mode2);
+    const fs::path cue = work / "disc.cue";
+    std::ofstream(cue) << "FILE \"disc.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n";
+    CHECK(raw.open(cue) && raw.try_read(0, 30, raw_bytes.data()) && raw_bytes == cooked_bytes);
+    test_fileio_3000(cue);
+    {
+        std::ifstream original(raw_mode2, std::ios::binary);
+        std::ofstream prefixed(work / "pregap.bin", std::ios::binary);
+        const std::array<char, 2352> gap{};
+        prefixed.write(gap.data(), static_cast<std::streamsize>(gap.size()));
+        prefixed << original.rdbuf();
+    }
+    std::ofstream(cue) << "FILE \"pregap.bin\" BINARY\n  TRACK 01 MODE2/2352\n"
+                          "    INDEX 00 00:00:00\n    INDEX 01 00:00:01\n";
+    CHECK(raw.open(cue) && raw.try_read(0, 30, raw_bytes.data()) && raw_bytes == cooked_bytes);
+    test_fileio_3000(cue);
     test_cdvd_extras(iso);
     test_console_clock(iso, work);
     test_late_media(iso);

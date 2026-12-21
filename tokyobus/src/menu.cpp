@@ -831,6 +831,9 @@ void Menu::picture_page() {
     ImGui::RadioButton("Fill the window", &mode, int(host::Scaling::stretch));
     s_.scaling = host::Scaling(mode);
     {
+        static const char* const kDistances[] = {"1x (original)", "2x", "4x", "8x", "16x"};
+        int distance = std::countr_zero(s_.draw_distance);
+        if (ImGui::Combo("Draw distance", &distance, kDistances, 5)) s_.draw_distance = 1u << distance, render_changed();
         static const char* const kAniso[] = {"Off (the game's own)", "2x", "4x", "8x", "16x"};
         int at = std::countr_zero(s_.anisotropy);
         if (ImGui::Combo("Anisotropic filtering", &at, kAniso, 5)) s_.anisotropy = 1u << at, render_changed();

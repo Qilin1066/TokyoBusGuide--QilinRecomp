@@ -446,7 +446,7 @@ int vu_command(const cli::Args& a) {
         size_t scanned = 0;
         for (const disc::Entry& e : g.disc->files()) {
             if (e.size == 0 || e.size > (512ull << 20)) continue;  // the padding files (NULL.*, DUMMY.DAT)
-            if (g.info && disc::Disc::normalize(e.path) == disc::Disc::normalize("/" + std::string(g.info->elf))) continue;
+            if (disc::Disc::normalize(e.path) == g.cnf.elf) continue;
             std::vector<uint8_t> bytes(static_cast<size_t>(e.size));
             try {
                 g.disc->read(e, 0, bytes);

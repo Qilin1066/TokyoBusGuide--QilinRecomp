@@ -10,6 +10,8 @@
 #include <optional>
 #include <span>
 
+#include "qilin/disc_sectors.hpp"
+
 namespace tokyobus::iso9660 {
 
 inline constexpr uint32_t sector_size = 2048;
@@ -45,11 +47,13 @@ inline std::optional<Extent> record_extent(std::span<const uint8_t> directory, s
     return Extent{static_cast<uint32_t>(sector), size};
 }
 
-inline bool read_primary(std::istream& image, uint64_t sectors, Sector& out) {
+inline bool read_primary(std::istream& image, qilin::disc_sectors::Layout layout, uint64_t sectors, Sector& out) {
     constexpr uint32_t first_descriptor = 16;
-    image.seekg(first_descriptor * sector_size);
+    const auto read = [&](uint64_t offset, std::span<uint8_t> bytes) {
+        return qilin::disc_sectors::read_stream(image, offset, bytes);
+    };
     for (uint64_t at = first_descriptor; at < sectors; ++at) {
-        if (!image.read(reinterpret_cast<char*>(out.data()), sector_size) ||
+        if (!qilin::disc_sectors::read_payload(layout, at * sector_size, out, read) ||
             std::memcmp(out.data() + 1, "CD001", 5) != 0)
             return false;
         if (out[0] == 255) break;

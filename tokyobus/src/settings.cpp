@@ -393,6 +393,11 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!number(s.hud_inset_x, 0, 25)) return false;
             } else if (name == "hud_inset_y") {
                 if (!number(s.hud_inset_y, 0, 25)) return false;
+            } else if (name == "draw_distance") {
+                unsigned multiplier = 1;
+                if (!number(multiplier, 1, 16)) return false;
+                if (multiplier & (multiplier - 1)) return fail("draw_distance is 1, 2, 4, 8 or 16");
+                s.draw_distance = multiplier;
             } else if (name == "anisotropy") {
                 unsigned a = 0;  // (not stored until it is known good: a refused 3 mustn't stay)
                 if (!number(a, 1, 16)) return false;
@@ -413,7 +418,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
             } else {
                 return fail("[display] has no '" + name +
                             "' (fullscreen monitor scaling smooth look scanlines mask render_resolution aspect_ratio hud "
-                            "hud_placement hud_inset_x hud_inset_y anisotropy texture_packs dump_textures smaa fsr sharpness gpu)");
+                            "hud_placement hud_inset_x hud_inset_y draw_distance anisotropy texture_packs dump_textures smaa fsr sharpness gpu)");
             }
             return true;
         }
@@ -586,6 +591,8 @@ std::string settings_text(const Settings& s) {
         "hud_placement = " + s.hud_placement + "\n"
         "hud_inset_x = " + std::to_string(s.hud_inset_x) + "\n"
         "hud_inset_y = " + std::to_string(s.hud_inset_y) + "\n"
+        "# draw_distance: 1 (original), 2, 4, 8 or 16.\n"
+        "draw_distance = " + std::to_string(s.draw_distance) + "\n"
         "# anisotropy: texture filtering at least 1 (the game's own), 2, 4, 8 or 16: sharper roads at a slant.\n"
         "anisotropy = " + std::to_string(s.anisotropy) + "\n"
         "# texture_packs, dump_textures: not used yet (the renderer doesn't take texture packs or save its textures).\n"
@@ -686,6 +693,7 @@ RenderSettings render_settings_of(const Settings& s, float screen_aspect) {
     const bool custom = s.hud_placement == "custom";
     r.hud_inset_x = custom ? static_cast<float>(std::min(s.hud_inset_x, 25u)) / 100.0f : 0.0f;
     r.hud_inset_y = custom ? static_cast<float>(std::min(s.hud_inset_y, 25u)) / 100.0f : 0.0f;
+    r.draw_distance = s.draw_distance;
     r.anisotropy = s.anisotropy;
     r.texture_packs = s.texture_packs;
     r.dump_textures = s.dump_textures;

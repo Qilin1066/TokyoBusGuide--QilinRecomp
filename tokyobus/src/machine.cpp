@@ -8,6 +8,7 @@
 #include <fstream>
 
 #include "iso9660.hpp"
+#include "qilin/disc_image_path.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 
@@ -293,24 +294,31 @@ BootImage Machine::load_elf(std::span<const uint8_t> elf) {
 
 std::vector<uint8_t> read_disc_file(const std::string& image, const std::string& path, bool& found) {
     found = false;
-    std::ifstream file(qilin::native_path(image), std::ios::binary | std::ios::ate);
+    const auto source = qilin::disc_sectors::image_file(qilin::native_path(image));
+    if (!source) qilin::rt::fatal("%s: %s", image.c_str(), source.error().c_str());
+    std::ifstream file(source->path, std::ios::binary | std::ios::ate);
     if (!file) qilin::rt::fatal("can't open the disc image %s", image.c_str());
     const std::streamoff bytes = file.tellg();
     if (bytes < 0) qilin::rt::fatal("can't determine the size of the disc image %s", image.c_str());
-    const uint64_t image_sectors = uint64_t(bytes) / iso9660::sector_size;
+    const auto read = [&](uint64_t offset, std::span<uint8_t> out) {
+        return qilin::disc_sectors::read_stream(file, offset, out);
+    };
+    const auto layout = qilin::disc_sectors::detect(static_cast<uint64_t>(bytes), read, source->track_offset);
+    if (!layout) qilin::rt::fatal("%s is not a supported ISO 9660 image", image.c_str());
+    if (source->declared_layout && !qilin::disc_sectors::same_layout(*source->declared_layout, *layout))
+        qilin::rt::fatal("%s: the image's data sectors don't match the CUE track mode", image.c_str());
+    const uint64_t image_sectors = layout->logical_size(static_cast<uint64_t>(bytes)) / iso9660::sector_size;
     const auto check_extent = [&](uint32_t lba, uint32_t count) {
         if (uint64_t(lba) + count > image_sectors)
             qilin::rt::fatal("the disc image %s ends before the extent at sector %u", image.c_str(), lba);
     };
     const auto read_at = [&](uint64_t lba, std::span<uint8_t> buf) {
-        if (buf.empty()) return;
-        file.seekg(static_cast<std::streamoff>(lba * iso9660::sector_size));
-        if (!file.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size())))
+        if (!qilin::disc_sectors::read_payload(*layout, lba * iso9660::sector_size, buf, read))
             qilin::rt::fatal("the disc image %s can't be read at sector %llu", image.c_str(),
                              static_cast<unsigned long long>(lba));
     };
     iso9660::Sector pvd;
-    if (!iso9660::read_primary(file, image_sectors, pvd) || !(pvd[181] & 2u))
+    if (!iso9660::read_primary(file, *layout, image_sectors, pvd) || !(pvd[181] & 2u))
         qilin::rt::fatal("%s is not an ISO 9660 image with a valid root directory", image.c_str());
     const auto root = iso9660::record_extent(pvd, 156);
     if (!root || root->size == 0)

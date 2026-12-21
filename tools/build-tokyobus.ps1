@@ -196,8 +196,8 @@ if (-not $Disc -or -not (Test-Path -LiteralPath $Disc)) {
     if (-not $onWindows) { throw "give your disc image with -Disc <path.iso>" }
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.OpenFileDialog
-    $dialog.Title = "Choose your disc image of Tokyo Bus Guide or Tokyo Bus Guide 2 (.iso)"
-    $dialog.Filter = "PlayStation 2 disc images (*.iso)|*.iso|All files (*.*)|*.*"
+    $dialog.Title = "Choose your disc image of Tokyo Bus Guide or Tokyo Bus Guide 2 (.iso, .bin or .cue)"
+    $dialog.Filter = "PlayStation 2 disc images (*.iso;*.bin;*.cue)|*.iso;*.bin;*.cue|All files (*.*)|*.*"
     if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { throw "no disc chosen" }
     $Disc = $dialog.FileName
 }

@@ -183,7 +183,7 @@ private:
 // The one machine (made by the first call).
 Machine& machine();
 
-// Reads a file from an ISO 9660 disc image (2048-byte sectors) by its path ("SYSTEM.CNF", "MODULES/SIO2MAN.IRX";
+// Reads a file from an ISO 9660 disc image (cooked or raw data sectors) by its path ("SYSTEM.CNF", "MODULES/SIO2MAN.IRX";
 // case-insensitive, ";1" optional). Empty and `found` false when it isn't there; stops the game if the image can't be read.
 std::vector<uint8_t> read_disc_file(const std::string& image, const std::string& path, bool& found);
 

@@ -9,6 +9,7 @@
 
 #include "iop.hpp"
 #include "iso9660.hpp"
+#include "qilin/disc_image_path.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 
@@ -72,16 +73,24 @@ bool Disc::open(const std::filesystem::path& path) {
     sectors_ = 0;
     root_ = {};
     dirs_.clear();
-    file_.open(path, std::ios::binary);
+    const auto image = qilin::disc_sectors::image_file(path);
+    if (!image) return false;
+    file_.open(image->path, std::ios::binary);
     if (!file_) return false;
     file_.seekg(0, std::ios::end);
-    const std::streamoff sectors = std::streamoff(file_.tellg()) / kSectorSize;
-    if (sectors < 17 || sectors > std::numeric_limits<uint32_t>::max()) {
+    const std::streamoff bytes = file_.tellg();
+    const auto read = [&](uint64_t offset, std::span<uint8_t> out) {
+        return qilin::disc_sectors::read_stream(file_, offset, out);
+    };
+    const auto layout = bytes < 0 ? std::nullopt : qilin::disc_sectors::detect(static_cast<uint64_t>(bytes), read, image->track_offset);
+    const uint64_t sectors = layout ? layout->logical_size(static_cast<uint64_t>(bytes)) / kSectorSize : 0;
+    if (!layout || sectors > std::numeric_limits<uint32_t>::max() ||
+        (image->declared_layout && !qilin::disc_sectors::same_layout(*image->declared_layout, *layout))) {
         file_.close();
         return false;
     }
     iso9660::Sector pvd;
-    if (!iso9660::read_primary(file_, static_cast<uint64_t>(sectors), pvd)) {
+    if (!iso9660::read_primary(file_, *layout, sectors, pvd)) {
         file_.close();
         return false;
     }
@@ -97,6 +106,7 @@ bool Disc::open(const std::filesystem::path& path) {
     }
     root.name.clear();
     root_ = std::move(root);
+    layout_ = *layout;
     sectors_ = static_cast<uint32_t>(sectors);
     return true;
 }
@@ -110,10 +120,11 @@ bool Disc::try_read(uint32_t lsn, uint32_t count, uint8_t* out) {
     if (!file_.is_open() || uint64_t{lsn} + count > sectors_) return false;
     if (!count) return true;
     if (!out) return false;
-    file_.clear();
-    file_.seekg(static_cast<std::streamoff>(uint64_t{lsn} * kSectorSize));
-    file_.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(uint64_t{count} * kSectorSize));
-    return static_cast<bool>(file_);
+    return qilin::disc_sectors::read_payload(layout_, uint64_t{lsn} * kSectorSize,
+                                             {out, static_cast<size_t>(count) * kSectorSize},
+                                             [&](uint64_t offset, std::span<uint8_t> bytes) {
+                                                 return qilin::disc_sectors::read_stream(file_, offset, bytes);
+                                             });
 }
 
 const std::vector<DiscFile>& Disc::list(const DiscFile& directory) {

@@ -20,9 +20,9 @@ constexpr std::string_view kTbg2Required[] = {"/SOUND.FPD", "/CDROM.FPD"};
 constexpr uint32_t kTbg2PortEntries[] = {0x00194fe0, 0x001c3990};
 constexpr GameInfo kGames[] = {
     {"tbg1", "Tokyo Bus Guide: Kyou kara Kimi mo Untenshu (SuperLite 2000 Vol. 5)", "SLPM-65032", "1.04", "SLPM_650.32",
-     "28e9a95f45bc670f176e73215541ed2b8ab12088c32fd12145d285aa588e6cba", "Tokyo Bus Guide (Japan)", {}, {}, {}},
+     kTbg1ProgramSha256, "Tokyo Bus Guide (Japan)", {}, {}, {}},
     {"tbg2", "Tokyo Bus Guide 2 (SuperLite 2000 Vol. 41)", "SLPM-65982", "1.02", "SLPM_659.82",
-     "0d4640f3131ad1b778d944bd11bd68bfc9371d195a786363691498f3ef61c834", "Tokyo Bus Guide 2 (Japan)", kTbg2Padding, kTbg2Required,
+     kTbg2ProgramSha256, "Tokyo Bus Guide 2 (Japan)", kTbg2Padding, kTbg2Required,
      kTbg2PortEntries},
 };
 }  // namespace
@@ -126,7 +126,7 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
     std::error_code ec;
     const bool folder = std::filesystem::is_directory(input, ec);
     if (!folder && !std::filesystem::is_regular_file(input, ec)) {
-        r.message = "There is no file there. Choose your disc's .iso file." + for_what;
+        r.message = "There is no file there. Choose your disc image (.iso, raw .bin or single-track .cue)." + for_what;
         return r;
     }
 
@@ -136,11 +136,11 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
     } catch (const std::exception& e) {
         r.detail = e.what();
         r.message = folder ? "This folder can't be read as a PlayStation 2 disc's files." + for_what
-                           : "This file isn't a PlayStation 2 disc image that can be read (an .iso of the disc, 2048-byte sectors)." + for_what;
+                           : "This file isn't a PlayStation 2 disc image that can be read (ISO 9660 with 2048-byte sectors or raw 2352-byte data sectors)." + for_what;
         return r;
     }
     r.truncated = d->truncated();
-    const char* const copy_again = " Copy your disc again, the whole disc (not trimmed), and choose the new .iso file.";
+    const char* const copy_again = " Copy your disc again, the whole disc (not trimmed), and choose the new image.";
 
     // SYSTEM.CNF names the program, and so the game.
     const disc::Entry* cnf_file = d->find("/SYSTEM.CNF");
@@ -166,17 +166,20 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
     const GameInfo* g = nullptr;
     for (const GameInfo& known : games)
         if (cnf.elf == "/" + std::string(known.elf)) g = &known;
-    if (!g) {
-        r.exit = 3;
-        r.message = "This is another PlayStation 2 game, " + r.id + (r.version.empty() ? "" : " version " + r.version) +
-                    what_kind(input, folder, cnf.vmode) + "." + for_what;
-        return r;
-    }
-    r.game = g;
+    const auto another_game = [&] {
+        Identity other = r;
+        other.exit = 3;
+        other.message = "This is another PlayStation 2 game, " + r.id + (r.version.empty() ? "" : " version " + r.version) +
+                        what_kind(input, folder, cnf.vmode) + "." + for_what;
+        return other;
+    };
 
-    // The program: there and readable, and the build this port supports.
+    // The boot name identifies known releases for diagnostics. A reissue can use a new boot name
+    // while retaining a known program, so also check its executable.
     const disc::Entry* elf = d->find(cnf.elf);
     if (!elf || !d->readable(*elf)) {
+        if (!g) return another_game();
+        r.game = g;
         if (elf) r.missing.push_back(elf->path);
         r.message = std::format("This looks like {} ({}), but its program {} is {}.{}", g->build, g->serial, g->elf,
                                 elf ? "past the end of the image: the copy is incomplete" : "missing", copy_again);
@@ -186,9 +189,22 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
     // checked whole, so that an incomplete copy of it is reported as one (and `missing` filled for build-tokyobus.ps1).
     std::string other_version;
     try {
-        if (elf->size > (32u << 20)) throw std::runtime_error(std::string(g->elf) + " is too large for an EE program");
+        if (elf->size > (32u << 20)) {
+            if (!g) return another_game();
+            throw std::runtime_error(std::string(g->elf) + " is too large for an EE program");
+        }
+        const std::string sha = sha256_hex(d->read_file(elf->path));
+        if (!g) {
+            for (const GameInfo& known : games)
+                if (sha == known.sha256) {
+                    g = &known;
+                    break;
+                }
+            if (!g) return another_game();
+        }
+        r.game = g;
         r.title = g->build;
-        if (const std::string sha = sha256_hex(d->read_file(elf->path)); sha != g->sha256) {
+        if (sha != g->sha256) {
             // The game (tokyobus/src/main.cpp) is made from one program, its size and its addresses (the frame rate's,
             // frame_rate.cpp), so it can't start another version, even one `qilin lift --unchecked` lifts: the player
             // is told so, and what to report (also on standard error).
@@ -200,7 +216,9 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
                 for_what);
         }
     } catch (const std::exception& e) {
+        if (!g) return another_game();
         r.title.clear();
+        r.game = g;
         r.detail = e.what();
         r.message = std::format("This looks like {}, but its program {} can't be read.{}", g->build, g->elf, copy_again);
         return r;
@@ -248,7 +266,10 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
         return r;
     }
     r.exit = 0;
-    r.message = "This is " + describe(*g) + ": the right disc.";
+    r.message = r.id == g->serial && r.version == g->version
+        ? "This is " + describe(*g) + ": the right disc."
+        : std::format("This is {}, {} version {}. Its boot program matches {} exactly. This release's disc data is untested.",
+                      g->build, r.id, r.version.empty() ? "unknown" : r.version, describe(*g));
     if (r.truncated) r.message += " The image is trimmed, but only of padding the game never reads.";
     return r;
 }

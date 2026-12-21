@@ -1,6 +1,6 @@
 # The `qilin` command-line tool
 
-`qilin <command> <game> ...`, where `<game>` is a PS2 disc image (`.iso`, 2048-byte sectors) or a folder holding the
+`qilin <command> <game> ...`, where `<game>` is a PS2 disc image (`.iso` with 2048-byte sectors or `.bin` with raw 2352-byte data sectors) or a folder holding the
 disc's files (`SYSTEM.CNF`, the boot ELF, `MODULES/`...). `qilin help` lists the commands. Exit codes: 0 done,
 1 error (the message names the file and the problem), 2 bad usage.
 

@@ -198,6 +198,38 @@ void test_iso() {
     CHECK(throws([&] { d->read(*d->find("/MODULES/TEST.IRX"), 2, two); }));
     CHECK(disc::Disc::normalize("cdrom0:\\SLPM_650.32;1") == "/SLPM_650.32");
     CHECK(disc::Disc::normalize("/a//b/") == "/A/B");
+    for (const unsigned mode : {1u, 2u}) {
+        Bytes raw(iso.b.size() / 2048 * 2352);
+        const std::size_t data = mode == 1 ? 16 : 24;
+        for (std::size_t index = 0; index < iso.b.size() / 2048; ++index) {
+            auto* start = raw.data() + index * 2352;
+            std::fill_n(start + 1, 10, 0xff);
+            start[15] = static_cast<uint8_t>(mode);
+            std::copy_n(iso.b.data() + index * 2048, 2048, start + data);
+        }
+        const auto bin = disc::Disc::from_memory(raw);
+        CHECK(bin->volume_id() == d->volume_id());
+        CHECK(bin->image_bytes() == d->image_bytes());
+        CHECK(bin->read_file("SLPM_123.45") == elf);
+        Bytes consecutive(4096);
+        bin->read_sectors(20, 2, consecutive);
+        CHECK(std::equal(consecutive.begin(), consecutive.end(), iso.b.begin() + 20 * 2048));
+        Bytes range(17 * 2048 + 11);
+        unsigned reads = 0;
+        const auto transfer = [&](uint64_t offset, std::span<uint8_t> out) {
+            if (offset > raw.size() || out.size() > raw.size() - offset) return false;
+            ++reads;
+            std::copy_n(raw.data() + offset, out.size(), out.data());
+            return true;
+        };
+        const auto layout = qilin::disc_sectors::Layout{2352, static_cast<uint8_t>(mode)};
+        CHECK(qilin::disc_sectors::read_payload(layout, 2048 - 5, range, transfer));
+        CHECK(reads == 2 && std::equal(range.begin(), range.end(), iso.b.begin() + 2048 - 5));
+        raw[16 * 2352 + 15] = 0;
+        CHECK(!qilin::disc_sectors::read_payload(layout, 2048 - 5, range, transfer));
+        raw.pop_back();
+        CHECK(throws([&] { disc::Disc::from_memory(raw); }));
+    }
 }
 
 void test_iso_malformed() {
@@ -431,6 +463,25 @@ void test_folder_and_identify() {
     const Iso image = make_iso(elf);
     write(iso, std::string_view(reinterpret_cast<const char*>(image.b.data()), image.b.size()));
     CHECK(open_game(iso, true).sha256 == g.sha256);
+    const fs::path cue = root / "test.cue";
+    const std::string prefix = "FILE \"test.iso\" BINARY\n";
+    write(cue, prefix + "  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n");
+    CHECK(open_game(cue, true).sha256 == g.sha256);
+    write(cue, prefix + "  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n");
+    CHECK(throws([&] { disc::Disc::open(cue); }));
+    std::string prefixed(2048, '\0');
+    prefixed.append(reinterpret_cast<const char*>(image.b.data()), image.b.size());
+    write(root / "offset.iso", prefixed);
+    write(cue, "FILE \"offset.iso\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 00 00:00:00\n    INDEX 01 00:00:01\n");
+    CHECK(open_game(cue, true).sha256 == g.sha256);
+    write(cue, prefix + "  TRACK 01 MODE1/2048\n    INDEX 01 00:00:01\n");
+    CHECK(throws([&] { disc::Disc::open(cue); }));
+    write(cue, prefix + "  TRACK 01 MODE1/2048\n    INDEX 01 00:00:75\n");
+    CHECK(throws([&] { disc::Disc::open(cue); }));
+    write(cue, prefix + "  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n");
+    CHECK(throws([&] { disc::Disc::open(cue); }));
+    write(cue, "FILE \"../outside.bin\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n");
+    CHECK(throws([&] { disc::Disc::open(cue); }));
     CHECK(throws([&] { disc::Disc::open(root / "missing.iso"); }));
     CHECK(disc::Disc::open(iso)->host_path(*d->find("/SYSTEM.CNF")).empty());
     // On a case-sensitive file system, two names for one disc file: refused (which one is meant?).
@@ -438,6 +489,11 @@ void test_folder_and_identify() {
     std::size_t irx_count = 0;
     for (const auto& entry : fs::directory_iterator(root / "MODULES")) irx_count += entry.path().extension() != ".iso";
     if (irx_count == 2) CHECK(throws([&] { disc::Disc::open(root); }));
+    fs::rename(iso, root / "track with spaces.iso");
+    write(cue, "file track with spaces.iso \"binary\"\n  track 01 mode1/2048\n    index 01 00:00:00\n");
+    CHECK(open_game(cue, true).sha256 == g.sha256);
+    write(cue, "FILE \"track with spaces.iso BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n");
+    CHECK(throws([&] { disc::Disc::open(cue); }));
     fs::remove_all(root, ec);
     CHECK(game_by_key("tbg1") && game_by_key("tbg1")->serial == "SLPM-65032");
     CHECK(game_by_sha256("0d4640f3131ad1b778d944bd11bd68bfc9371d195a786363691498f3ef61c834") == game_by_key("tbg2"));
@@ -472,6 +528,20 @@ void test_identify() {
                                      R"j("truncated": false, "missing": []})j";
     CHECK(identity_json(r) == expect1);
     CHECK(identify(iso, "Test Game (Japan)", games).exit == 0);
+
+    const fs::path reissue = root / "reissue";
+    fs::create_directories(reissue / "MODULES");
+    const auto write_text = [](const fs::path& path, std::string_view text) {
+        std::ofstream(path, std::ios::binary) << text;
+    };
+    write_text(reissue / "SYSTEM.CNF", "BOOT2 = cdrom0:\\SLPM_543.21;1\nVER = 2.00\nVMODE = NTSC\n");
+    write(reissue / "SLPM_543.21", elf);
+    write(reissue / "MODULES/TEST.IRX", Bytes{1});
+    const Identity reissue_id = identify(reissue, "Test Game (Japan)", games);
+    CHECK(reissue_id.exit == 0 && reissue_id.game == &games[0] && reissue_id.id == "SLPM-54321" && reissue_id.version == "2.00");
+    CHECK(reissue_id.message.find("Its boot program matches") != std::string::npos);
+    write(reissue / "SLPM_543.21", Bytes{1});
+    CHECK(identify(reissue, "Test Game (Japan)", games).exit == 3);
     // Another game wanted: readable, not it (3), and the message names both.
     r = identify(iso, "Other Game (Europe)", games);
     CHECK(r.exit == 3 && r.title == "Test Game (Japan)" &&
