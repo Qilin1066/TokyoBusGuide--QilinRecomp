@@ -203,7 +203,7 @@ void test_iso() {
         const std::size_t data = mode == 1 ? 16 : 24;
         for (std::size_t index = 0; index < iso.b.size() / 2048; ++index) {
             auto* start = raw.data() + index * 2352;
-            std::fill_n(start + 1, 10, 0xff);
+            std::fill_n(start + 1, 10, uint8_t{0xff});
             start[15] = static_cast<uint8_t>(mode);
             std::copy_n(iso.b.data() + index * 2048, 2048, start + data);
         }
