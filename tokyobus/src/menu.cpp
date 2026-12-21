@@ -640,8 +640,8 @@ void Menu::finish_capture(bool exiting) {
     qilin::host::TarWriter tar(file);
     for (size_t i = 0; i < frames_.size(); ++i) tar.add(name + "/frame_" + std::to_string(i + 1) + ".png", frames_[i].data(), frames_[i].size());
     const std::string settings = settings_text(s_);
-    tar.add(name + "/tokyobus.ini", settings.data(), settings.size());
-    tar.add_file(name + "/tokyobus.log", folder_ / "tokyobus.log");
+    tar.add_text(name + "/tokyobus.ini", settings);
+    tar.add_text_file(name + "/tokyobus.log", folder_ / "tokyobus.log");
     std::string info = title_ + " (Tokyo Bus Guide QilinRecomp " + TOKYOBUS_VERSION + ")\n";
     info += "graphics device: " + display_.device_name() + "\n";
     info += "render resolution: " + (s_.render_resolution ? std::to_string(s_.render_resolution) + "x" : std::string("the window's")) +
@@ -658,7 +658,7 @@ void Menu::finish_capture(bool exiting) {
              : capture_stuck_ ? " (the game stopped drawing before capture completed)\n"
                               : "\n");
     info += "frames shown so far: " + std::to_string(frames_shown_) + "\n";
-    tar.add(name + "/info.txt", info.data(), info.size());
+    tar.add_text(name + "/info.txt", info);
     const bool ok = tar.close();
     frames_.clear();
     banner_ = ok ? "Captured for a report: " + qilin::utf8_path(file) : "The capture couldn't be written to " + qilin::utf8_path(file);
