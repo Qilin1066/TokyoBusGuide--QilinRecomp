@@ -2,8 +2,12 @@
 // No game files needed. Run by ctest.
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <print>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -166,6 +170,29 @@ void test_cfg_and_lift() {
     if (failures) std::println(stderr, "{}", cfg.summary());
 }
 
+// A port entry (a function the port may run natively): lifted with the redirect check first; other functions without.
+void test_port_entries() {
+    const ps2::LoadedImage img = program();
+    ee::Cfg cfg(img);
+    const uint32_t entries[] = {0x00100050};
+    cfg.set_port_entries(entries);
+    CHECK(cfg.port_entries().contains(0x00100050));
+    const ee::Lifted leaf = ee::lift(cfg, cfg.functions().at(0x00100050));
+    CHECK(leaf.ok);
+    CHECK(leaf.code.find("c.bus->redirect(0x00100050u)") != std::string::npos);
+    const ee::Lifted main_fn = ee::lift(cfg, cfg.functions().at(0x00100000));
+    CHECK(main_fn.code.find("redirect") == std::string::npos);
+    bool threw = false;
+    try {
+        const uint32_t inside[] = {0x00100010};
+        cfg.set_port_entries(inside);
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    CHECK(threw);
+    if (failures) std::println(stderr, "{}", leaf.code);
+}
+
 // The shapes of non-local control and checked returns (their behaviour: qilin_ee_progtest):
 //   main: a frame pointer, a call to restore, an add that can overflow, and a landing pad after `b`;
 //   restore: s8 and sp from the buffer at a0, then `jr a1` (a longjmp's shape);
@@ -237,12 +264,74 @@ void test_nonlocal_shapes() {
     if (failures) std::println(stderr, "{}", cfg.summary());
 }
 
+// game_key.cpp (the player kit's link needs kTokyobusGameKey): its text, written once and left alone after.
+void test_game_key() {
+    const std::string text = ee::game_key_source("tbg2");
+    CHECK(text.find("extern const char kTokyobusGameKey[];") != std::string::npos);
+    CHECK(text.find("const char kTokyobusGameKey[] = \"tbg2\";") != std::string::npos);
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "qilin_ee_test_game_key";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir);
+    ee::write_game_key(dir, "tbg2");
+    const auto p = dir / "game_key.cpp";
+    CHECK(std::filesystem::exists(p));
+    std::ifstream in(p, std::ios::binary);
+    CHECK(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()) == text);
+    in.close();
+    const auto when = std::filesystem::last_write_time(p);
+    ee::write_game_key(dir, "tbg2");
+    CHECK(std::filesystem::last_write_time(p) == when);
+    ee::write_game_key(dir, "tbg1");
+    std::ifstream again(p, std::ios::binary);
+    CHECK(std::string(std::istreambuf_iterator<char>(again), std::istreambuf_iterator<char>()) == ee::game_key_source("tbg1"));
+    again.close();
+    std::filesystem::remove_all(dir, ec);
+}
+
+// lift_program's files: an unchanged one left alone (no rebuild), an earlier lift's extra ee_NNN.cpp removed (it would
+// define the functions twice), and no temporary left behind.
+void test_lift_files() {
+    const ps2::LoadedImage img = program();
+    const ee::Cfg cfg(img);
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "qilin_ee_test_lift_files";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "ee_other.cpp") << "// not the lifter's\n";
+    std::ofstream(dir / "ee_0001.cpp") << "// not a name the lifter writes\n";
+    const ee::LiftStats one = ee::lift_program(cfg, dir, 1);  // a file per function
+    CHECK(one.files == 2);
+    CHECK(std::filesystem::exists(dir / "ee_000.cpp") && std::filesystem::exists(dir / "ee_001.cpp"));
+    const auto when = std::filesystem::last_write_time(dir / "ee_functions.cpp");
+    const ee::LiftStats all = ee::lift_program(cfg, dir, 400);  // one file
+    CHECK(all.files == 1);
+    CHECK(std::filesystem::exists(dir / "ee_000.cpp") && !std::filesystem::exists(dir / "ee_001.cpp"));
+    CHECK(!std::filesystem::exists(dir / "ee_0001.cpp"));
+    CHECK(std::filesystem::exists(dir / "ee_other.cpp"));
+    CHECK(std::filesystem::last_write_time(dir / "ee_functions.cpp") == when);
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) CHECK(entry.path().extension() != ".tmp");
+    // A folder that can't be written (a file in its place): an error saying so.
+    std::ofstream(dir / "blocked") << "x";
+    std::string message;
+    try {
+        (void)ee::lift_program(cfg, dir / "blocked", 400);
+    } catch (const std::exception& e) {
+        message = e.what();
+    }
+    CHECK(!message.empty());
+    std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
     test_decoder();
     test_cfg_and_lift();
+    test_port_entries();
     test_nonlocal_shapes();
+    test_game_key();
+    test_lift_files();
     if (failures) {
         std::println(stderr, "{} check(s) failed", failures);
         return 1;

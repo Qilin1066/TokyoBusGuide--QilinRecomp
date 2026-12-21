@@ -1,6 +1,6 @@
 # The `qilin` command-line tool
 
-`qilin <command> <game> ...`, where `<game>` is a PS2 disc image (`.iso`, 2048-byte sectors) or a folder holding the
+`qilin <command> <game> ...`, where `<game>` is a PS2 disc image (`.iso` with 2048-byte sectors or `.bin` with raw 2352-byte data sectors) or a folder holding the
 disc's files (`SYSTEM.CNF`, the boot ELF, `MODULES/`...). `qilin help` lists the commands. Exit codes: 0 done,
 1 error (the message names the file and the problem), 2 bad usage.
 
@@ -11,8 +11,20 @@ disc's files (`SYSTEM.CNF`, the boot ELF, `MODULES/`...). `qilin help` lists the
 | `irx <game>` | B | each `MODULES/*.IRX`: module name, version, text/data/bss sizes; each `IOPRP*.IMG`: its ROMDIR with EXTINFO versions, dates, comments and the embedded modules' names. |
 | `extract <game> <path> [--out <file>]` | B | copies one file off the disc (path case-insensitive, `;1` and `cdrom0:` optional). |
 | `identify <game> [--json] [--build <name>]` | B | the players' launcher's identify contract (below). |
-| `insns`, `cfg`, `lift` | C | (to be added) |
-| `vu` | E | (to be added) |
+| `insns <game>` | C | the EE code's instruction profile: count per mnemonic, words that don't decode. |
+| `cfg <game> [--functions] [--disasm]` | C | the EE control flow: functions, switches, every word accounted for. |
+| `lift <game> --out <dir> [--per-file N] [--unchecked]` | C | lifts the EE program to C++ (`ee_*.cpp`, `ee_functions.cpp`, the game key); `--unchecked` below. |
+| `disasm <game>` or `disasm <words.bin> --base <hex>` | C | R5900 disassembly (objdump's `mips:5900` text): the code areas, or raw words. |
+| `vu <game> [--out <dir>] [--disasm] [--scan-disc] [--all-entries] [--unchecked]` | E | the VU microprograms: find, list, translate (`docs/vu.md`). |
+
+**Unchecked builds** (`lift <game> --out <dir> --unchecked`, `vu <game> --out <dir> --unchecked`; the Windows build
+script's `-Unchecked`): another version of either disc (its BOOT2 file is `SLPM_650.32` or `SLPM_659.82`, its ELF's
+SHA-256 isn't the pinned one), taken unchecked as Ridge Racer 7's recompiler takes other releases. The lift uses
+its automatic control flow only (nothing fixed per build: tbg2's frame-rate functions are found by their shape,
+`recomp/src/frame_rate_find.hpp`) and stops, exit 1, at the first thing it can't handle (a shape not found, a word
+in the code it can't account for, a function it can't lift) with a message naming the disc, its serial and version,
+and SYSTEM.CNF's and the program's SHA-256, for the player to report. A pinned build is lifted as without the flag.
+`--any` stays the developers' switch: an unknown build of anything, lifted as far as it goes, no game key written.
 
 ## `identify` (the launcher's contract, `tools/player-kit/launcher/ADOPTING.md`)
 

@@ -10,13 +10,15 @@
 //   (Menu::Hooks::render_changed).
 // - PadState (compose): the DualShock 2 as the game reads it, for the pad service (part G).
 // - rumble_strengths: the DualShock 2's two motors as the host's rumble (Display::rumble(low, high)).
-// - frame_rate, stereo, volume, time_zone: read by the machine (part I) and the sound (part H) from Settings itself.
+// - frame_rate, game_frame_rate, stereo, volume, time_zone: read by the machine (part I) and the sound (part H) from
+//   Settings itself.
 //
 // Runtime code: no std::format (macOS 10.15).
 #pragma once
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -47,13 +49,16 @@ bool key_reserved(const std::string& name);
 // frame_rate's choices: the console's own (an NTSC console's 59.94 vertical blanks a second), or the display's refresh
 // where it is near 60 Hz (the vertical blanks paced by the display: no judder on a 60 Hz screen, the game 0.1% faster).
 inline constexpr unsigned kFrameRateOriginal = 0, kFrameRateDisplay = 1;
+// game_frame_rate's choices: the game's own pictures a second (Tokyo Bus Guide 2: 30 while driving, 60 in the menus),
+// or 60 throughout (tbg2's driving too, its timing following its own frame-rate setting: frame_rate.hpp; tbg1 has no
+// such setting and keeps its own).
+inline constexpr unsigned kGameFrameRateOriginal = 0, kGameFrameRate60 = 1;
 
 struct Settings {
     // [wheel]: a steering wheel, its pedals and force feedback (settings_wheel.hpp, docs/wheels.md).
     WheelSettings wheel;
     // [display]
-    // A preset sets the enhancements (apply_preset): original, low-end or desktop. Keys after it in the file override it.
-    std::string preset = "original";
+    std::shared_ptr<const Settings> enhanced_display;  // set only during Original comparison
     bool fullscreen = false;          // borderless, at the desktop's mode (F11 or Alt+Enter switch it)
     std::string monitor;              // the display's name (empty: the main one)
     qilin::host::Scaling scaling = qilin::host::Scaling::fit;
@@ -74,6 +79,7 @@ struct Settings {
     // bottom by hud_inset_y percent of its height (0-25 each); original: where the game puts it.
     std::string hud_placement = "original";
     unsigned hud_inset_x = 0, hud_inset_y = 0;
+    unsigned draw_distance = 1;       // world projection's far plane, 1 to 16
     unsigned anisotropy = 1;          // texture filtering at least: 1 (the game's own), 2, 4, 8 or 16
     bool texture_packs = true;        // replacements from textures/load in the data folder (texture_packs.hpp)
     bool dump_textures = false;       // every texture drawn saved to textures/dump, once
@@ -83,6 +89,7 @@ struct Settings {
     std::string gpu;                  // the graphics device's name (empty: the best one); from the next start
     // [performance]
     unsigned frame_rate = kFrameRateOriginal;
+    unsigned game_frame_rate = kGameFrameRateOriginal;  // applies at once (the game's next frame)
     bool vsync = true;                // at the display's refresh (no tearing); off: the lowest latency
     bool low_latency = true;          // with vsync: at most one frame waiting for the display
     bool match_refresh = true;        // fullscreen: a refresh that's a multiple of 60 Hz when the desktop's isn't
@@ -100,6 +107,10 @@ struct Settings {
     std::string sound_device;         // the playback device by its name; empty: the system's default (from the next start)
     // [console]
     int time_zone = 540;              // minutes from UTC, -720 to 840, for the console's clock (540: Japan, the console's)
+
+    // Session state, never written to the INI. A failed recovery must not
+    // let a later menu save or autosave discard the original file.
+    bool save_allowed = true;
 };
 
 Settings default_settings();
@@ -111,18 +122,23 @@ bool parse_settings(const std::string& text, Settings& out, std::string& error);
 // The same, reading on past problems: each bad line said in `errors` and left out (its setting stays the default),
 // every good one kept.
 Settings parse_settings_keeping_going(const std::string& text, std::vector<std::string>& errors);
-// Sets a preset's enhancements, and its name: original (the game's own picture), low-end (the same: a Raspberry Pi
-// 4-class board), desktop (three times the game's resolution, 16x anisotropic filtering, SMAA). False for an unknown name.
-bool apply_preset(Settings& s, const std::string& name);
+void set_original_display(Settings& s, bool original);
 // The file's text for the given settings, with comments explaining each part.
 std::string settings_text(const Settings& s);
+// The vertical blanks' pace for frame_rate (Hz): with display, the display's refresh where it is near 60 Hz (59.5 to 60.5,
+// or a whole multiple of such: a 120 Hz display paces at 60); 0 for the console's own (original, or a display that
+// isn't near 60 Hz: 75, 144 Hz, or not known).
+double display_paced_hz(unsigned frame_rate, double display_hz);
 // frame_rate as the file writes it ("original", "display").
 const char* frame_rate_text(unsigned frame_rate);
+// game_frame_rate as the file writes it ("original", "60").
+const char* game_frame_rate_text(unsigned game_frame_rate);
 
 // tokyobus.ini in `folder`: read it, or write the defaults there if it's missing (a folder that can't be written: the
 // defaults, said in the log). Lines that don't read are left at their defaults: the file as it was is copied to
 // tokyobus.ini.bad, the rest written back, and what was wrong added to `problems` (for the screen) and the log. A file
-// that is there but can't be read at all stops the program, so that it isn't overwritten.
+// that is there but can't be read at all (another program has it, a failing disk): the defaults, with saving turned
+// off for the run (Settings::save_allowed) so that it isn't overwritten, and said in `problems` and the log.
 Settings load_settings(const std::filesystem::path& folder, std::vector<std::string>* problems = nullptr);
 // Write it back (through a temporary file, flushed to the disk before it takes the old one's place, so a failure leaves
 // the old one); false if it can't be written.
@@ -145,6 +161,7 @@ struct RenderSettings {
     // picture's width and height, 0-0.25 each; 0, 0 for the original placement).
     HudMode hud = HudMode::middle;
     float hud_inset_x = 0.0f, hud_inset_y = 0.0f;
+    unsigned draw_distance = 1;
     unsigned anisotropy = 1;     // 1, 2, 4, 8 or 16: the least anisotropic filtering of filtered textures
     bool texture_packs = true;   // texture_packs.hpp's load folder in use
     bool dump_textures = false;  // and its dump folder

@@ -1,5 +1,5 @@
 #version 450
-// SMAA 1x (MIT; SMAA.hlsl fetched at configure time, host/THIRD_PARTY.md) for the present pass, at the HIGH
+// SMAA 1x (MIT; SMAA.hlsl fetched at configure time, host/THIRD_PARTY.md) for the present pass, at the ULTRA
 // preset: luma edge detection, blending-weight calculation and neighbourhood
 // blending, each a full-screen triangle (PASS 1, 2, 3; VERTEX or FRAGMENT).
 // Built into smaa_spirv.inc by tools/smaa_spirv.sh; nothing compiles at
@@ -11,7 +11,7 @@ layout(push_constant) uniform Constants {
 } pc;
 
 #define SMAA_RT_METRICS pc.metrics
-#define SMAA_PRESET_HIGH 1
+#define SMAA_PRESET_ULTRA 1
 #define SMAA_CUSTOM_SL 1
 #define SMAATexture2D(tex) sampler2D tex
 #define SMAATexturePass2D(tex) tex

@@ -20,6 +20,7 @@
 // Runtime code: no std::format.
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -30,13 +31,19 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
 
+#include "cnf.hpp"
+#include "identify.hpp"
+#include "sha256.hpp"
+#include "sound_output.hpp"
 #include "dmac.hpp"
 #include "fault.hpp"
+#include "frame_rate.hpp"
 #include "frame_tools.hpp"
 #include "gs.hpp"
 #include "host_profile.hpp"
@@ -47,6 +54,9 @@
 #include "machine.hpp"
 #include "memcard.hpp"
 #include "pad.hpp"
+#include "qilin/command_line.hpp"
+#include "qilin/disc_image_path.hpp"
+#include "qilin/host/file_store.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 #include "qilin/rt/vu.hpp"
@@ -56,6 +66,10 @@
 #include "vif.hpp"
 #include "vu_programs.hpp"
 #include "widescreen.hpp"
+#if defined(__ANDROID__)
+#include <SDL3/SDL_main.h>
+#endif
+
 #if defined(QILIN_IOS)
 // iPadOS and iOS: SDL's own main starts UIKit and calls this file's main (renamed SDL_main) on the main thread.
 #include <SDL3/SDL.h>
@@ -72,7 +86,6 @@
 #include "pad_wheel_sdl.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/display.hpp"
-#include "sound_output.hpp"
 #include <SDL3/SDL_messagebox.h>
 #include <SDL3/SDL_video.h>
 #endif
@@ -83,6 +96,8 @@ extern const uint32_t kEeCodeAreas[][2];
 extern const std::size_t kEeCodeAreaCount;
 extern const uint32_t kEePatchedEntries[][2];
 extern const std::size_t kEePatchedEntryCount;
+extern const uint32_t kEePortEntries[];
+extern const std::size_t kEePortEntryCount;
 extern const qilin::rt::vu::ProgramEntry kVuPrograms[];
 extern const std::size_t kVuProgramCount;
 
@@ -96,11 +111,14 @@ struct GameInfo {
     const char* key;
     const char* elf;  // as SYSTEM.CNF names it, without the device and ";1"
     size_t elf_size;
+    const char* elf_sha256;
     iop::Game game;
+    const char* title;
+    const char* release;  // the disc's serial and the version the translation is of (README.md's table)
 };
 constexpr GameInfo kGames[] = {
-    {"tbg1", "SLPM_650.32", 1364528, iop::Game::kTbg1},
-    {"tbg2", "SLPM_659.82", 1074224, iop::Game::kTbg2},
+    {"tbg1", "SLPM_650.32", 1364528, qilin::kTbg1ProgramSha256, iop::Game::kTbg1, "Tokyo Bus Guide", "SLPM-65032, VER 1.04"},
+    {"tbg2", "SLPM_659.82", 1074224, qilin::kTbg2ProgramSha256, iop::Game::kTbg2, "Tokyo Bus Guide 2", "SLPM-65982, VER 1.02"},
 };
 
 const GameInfo& this_game() {
@@ -114,11 +132,22 @@ const GameInfo& this_game() {
     return e && *e && *e != '0';
 }
 
+// A development switch's time in seconds (0, off, when unset or empty). One that isn't a time stops the run with the
+// switch named, rather than being read as 0 (TOKYOBUS_SECONDS=10s would otherwise run for good).
+double env_seconds(const char* name) {
+    const char* e = std::getenv(name);
+    if (!e || !*e) return 0.0;
+    double value = 0.0;
+    if (!frame_tools::seconds(e, value))
+        qilin::rt::fatal("%s=\"%s\": not a time in seconds (digits, with a decimal point if needed: 30, 2.5)", name, e);
+    return value;
+}
+
 // The GS isn't made for two threads at once: the guest's (GIF transfers, its registers) and the clock thread's
 // (the vertical blank). One lock around every call into it.
 std::mutex g_gs_mutex;
 
-std::atomic<uint64_t> g_frames{0};  // pictures the GS presented
+std::atomic<uint64_t> g_frames{0};  // pictures produced by the GS
 
 std::atomic<bool> g_iop_vsync{false};
 // The IOP is not thread-safe: the guest's kernel calls, the clock thread's polls (while a guest thread spins on memory
@@ -154,68 +183,55 @@ double clock_seconds(std::chrono::steady_clock::time_point start) {
     }
     last_call = wall;
     const double t = static_cast<double>(flips) / 60.0 + idle;
-    g_clock_ticks.store(static_cast<uint64_t>(t * 60.0), std::memory_order_relaxed);
+    g_clock_ticks.store(frame_tools::picture_ticks(flips, idle), std::memory_order_relaxed);
     return g_frame_clock ? t : wall;
 }
 
 // TOKYOBUS_SHOTS=<prefix> (a development aid): every TOKYOBUS_SHOT_EVERY'th (120) picture presented, or with
 // TOKYOBUS_CLOCK=frames the picture after every that many sixtieths of its clock, to <prefix>_<n>.bmp. Headless it is the software
 // renderer's picture, with a window the GPU's (at the render resolution).
-const char* const g_shots = std::getenv("TOKYOBUS_SHOTS");
+const auto g_shots = qilin::env_path("TOKYOBUS_SHOTS");
 const uint64_t g_shot_every = [] {
     const char* e = std::getenv("TOKYOBUS_SHOT_EVERY");
-    const long long v = e ? std::atoll(e) : 120;
-    return static_cast<uint64_t>(v > 0 ? v : 120);
+    uint64_t v = 0;
+    return e && frame_tools::number(e, v) && v > 0 ? v : uint64_t{120};
 }();
-uint64_t g_last_shot = 0;
 // TOKYOBUS_SHOT_AT=<picture>[,...] (with TOKYOBUS_SHOTS): instead, the game's picture shown when the picture clock
 // reaches each of these, to <prefix>_<picture>.bmp (the game's own frame: the software renderer's headless, the GPU
-// renderer's with a window; never the window or the desktop). g_shot_next: how many are taken.
-std::vector<uint64_t> g_shot_at;
-std::atomic<size_t> g_shot_next{0};
+// renderer's with a window; never the window or the desktop).
+frame_tools::ShotSchedule g_shot_schedule;
 // TOKYOBUS_PICTURES=<n>: the run ends (exit 0) once the picture clock reaches n and the shots asked for are taken, with
 // "TOKYOBUS_PICTURES: reached <n>" in the log (tools/check/run_smoke.ps1 looks for it).
 uint64_t g_end_picture = 0;
-// Whether a shot is due at the n'th picture presented; `key` names it.
-bool shot_due(uint64_t presented, uint64_t& key) {
-    if (!g_shots) return false;
-    if (!g_shot_at.empty()) {
-        const size_t next = g_shot_next.load(std::memory_order_relaxed);
-        if (next >= g_shot_at.size() || g_clock_ticks.load(std::memory_order_relaxed) < g_shot_at[next]) return false;
-        key = g_shot_at[next];
-        g_shot_next.store(next + 1, std::memory_order_relaxed);
-        return true;
-    }
-    key = g_frame_clock ? g_clock_ticks.load(std::memory_order_relaxed) : presented;
-    const uint64_t slot = key / g_shot_every;
-    if (slot == 0 || slot == g_last_shot) return false;
-    g_last_shot = slot;
-    key = slot * g_shot_every;
-    return true;
+void publish_shot(std::string_view bmp, uint64_t n, bool preserve_existing = false) {
+    char suffix[32];
+    std::snprintf(suffix, sizeof suffix, "_%05llu.bmp", static_cast<unsigned long long>(n));
+    auto path = g_shots;
+    path += suffix;
+    const bool written = preserve_existing
+        ? !qilin::host::atomic_write_unique(path, [&](std::FILE* f) { return std::fwrite(bmp.data(), 1, bmp.size(), f) == bmp.size(); }).empty()
+        : qilin::host::atomic_write(path, bmp);
+    if (!written)
+        qilin::rt::fatal("TOKYOBUS_SHOTS: can't write %s", qilin::utf8_path(path).c_str());
 }
-void save_shot(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t n) {
-    if (!rgba || !width || !height) return;
-    char path[512];
-    std::snprintf(path, sizeof path, "%s_%05llu.bmp", g_shots, static_cast<unsigned long long>(n));
-    std::FILE* out = std::fopen(path, "wb");
-    if (!out) qilin::rt::fatal("TOKYOBUS_SHOTS: can't write %s", path);
-    const uint32_t row = (width * 3 + 3) & ~3u, size = 54 + row * height;
-    uint8_t h[54] = {'B', 'M'};
-    auto put32 = [&h](unsigned at, uint32_t v) { for (unsigned i = 0; i < 4; ++i) h[at + i] = static_cast<uint8_t>(v >> (8 * i)); };
-    put32(2, size); put32(10, 54); put32(14, 40); put32(18, width); put32(22, height);
-    h[26] = 1; h[28] = 24;
-    std::fwrite(h, 1, sizeof h, out);
-    std::vector<uint8_t> line(row, 0);
-    for (uint32_t y = height; y-- > 0;) {
-        const uint8_t* p = rgba + size_t{y} * width * 4;
-        for (uint32_t x = 0; x < width; ++x) {
-            line[x * 3] = p[x * 4 + 2];
-            line[x * 3 + 1] = p[x * 4 + 1];
-            line[x * 3 + 2] = p[x * 4];
-        }
-        std::fwrite(line.data(), 1, row, out);
-    }
-    std::fclose(out);
+
+template<class ReadPicture>
+void save_due_shots(uint64_t presented, ReadPicture read) {
+    if (g_shots.empty()) return;
+    const uint64_t tick = g_clock_ticks.load(std::memory_order_relaxed);
+    const uint64_t periodic = g_frame_clock ? tick : presented;
+    auto key = g_shot_schedule.due(tick, periodic, g_shot_every);
+    if (!key) return;
+
+    uint32_t width = 0, height = 0;
+    const auto rgba = read(width, height);
+    const std::string bmp = frame_tools::encode_bmp(rgba, width, height);
+    if (bmp.empty()) return;  // Leave the requests pending for the next valid render.
+    do {
+        publish_shot(bmp, *key);
+        g_shot_schedule.saved(*key);
+        key = g_shot_schedule.due(tick, periodic, g_shot_every);
+    } while (key);
 }
 
 // TOKYOBUS_PRESS (frame_tools.hpp; headless: a pad in port 1; with a window too, added to the player's input): events
@@ -240,11 +256,22 @@ void apply_script(const Script& script, double seconds, PadState& pad) {
 }
 // TOKYOBUS_PICTURES's end: true once (the run is to end now).
 bool end_reached(double wall) {
-    static double reached_at = -1;
-    if (!g_end_picture || g_clock_ticks.load(std::memory_order_relaxed) < g_end_picture) return false;
-    if (reached_at < 0) reached_at = wall;
-    // (The shots asked for first: a picture or two after the clock reaches them; five seconds at most.)
-    if (g_shot_next.load(std::memory_order_relaxed) < g_shot_at.size() && wall - reached_at < 5.0) return false;
+    if (!g_end_picture) return false;
+    const uint64_t tick = g_clock_ticks.load(std::memory_order_relaxed);
+    if (tick < g_end_picture) return false;
+    if (g_shot_schedule.pending()) {
+        // Allow the clock to reach later requested pictures. Once it stalls or reaches the last
+        // request, give the renderer five seconds to provide the missing readbacks.
+        static double last_progress_at = wall;
+        static uint64_t last_progress = 0;
+        const uint64_t progress = std::min(tick, g_shot_schedule.last_exact());
+        if (progress > last_progress) {
+            last_progress = progress;
+            last_progress_at = wall;
+        }
+        if (wall - last_progress_at < 5.0) return false;
+        qilin::rt::fatal("TOKYOBUS_SHOT_AT: requested pictures were not captured before the run timed out");
+    }
     static bool said = false;
     if (said) return false;
     said = true;
@@ -373,33 +400,30 @@ void set_hud(RendererOptions& o, const RenderSettings& r) {
 // TOKYOBUS_WAV's file: 16-bit stereo at 48 kHz, its header's sizes written when it is closed.
 class WavFile {
 public:
-    explicit WavFile(const char* path) {
-        if (!path) return;
-        f_ = std::fopen(path, "wb");
-        if (!f_) qilin::rt::fatal("TOKYOBUS_WAV: can't write %s", path);
-        static constexpr uint8_t kHeader[44] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0,
-                                                0x80, 0xBB, 0, 0, 0x00, 0xEE, 0x02, 0, 4, 0, 16, 0, 'd', 'a', 't', 'a', 0, 0, 0, 0};
-        std::fwrite(kHeader, 1, sizeof kHeader, f_);
+    explicit WavFile(const std::filesystem::path& path) {
+        if (path.empty()) return;
+        f_ = qilin::open_file(path, "wb");
+        if (!f_) qilin::rt::fatal("TOKYOBUS_WAV: can't write %s", qilin::utf8_path(path).c_str());
+        const auto header = frame_tools::wav_header(0).value();
+        if (std::fwrite(header.data(), 1, header.size(), f_) != header.size())
+            qilin::rt::fatal("TOKYOBUS_WAV: can't write the WAV header");
     }
     void write(const int16_t* lr, size_t frames) {
         const std::lock_guard lk(m_);
         if (!f_) return;
-        std::fwrite(lr, sizeof(int16_t) * 2, frames, f_);
+        if (frames > frame_tools::kMaxWavFrames - frames_) qilin::rt::fatal("TOKYOBUS_WAV: exceeded the RIFF size limit");
+        if (std::fwrite(lr, sizeof(int16_t) * 2, frames, f_) != frames)
+            qilin::rt::fatal("TOKYOBUS_WAV: can't write the PCM samples");
         frames_ += frames;
     }
     void close() {
         const std::lock_guard lk(m_);
         if (!f_) return;
-        const auto put32 = [this](long at, uint32_t v) {
-            const uint8_t b[4] = {uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24)};
-            std::fseek(f_, at, SEEK_SET);
-            std::fwrite(b, 1, 4, f_);
-        };
-        const uint32_t data = static_cast<uint32_t>(frames_ * 4);
-        put32(4, data + 36);
-        put32(40, data);
-        std::fclose(f_);
+        const auto header = frame_tools::wav_header(frames_).value();
+        const bool header_written = std::fseek(f_, 0, SEEK_SET) == 0 && std::fwrite(header.data(), 1, header.size(), f_) == header.size();
+        const int closed = std::fclose(f_);
         f_ = nullptr;
+        if (!header_written || closed != 0) qilin::rt::fatal("TOKYOBUS_WAV: can't finish the capture");
     }
 
 private:
@@ -408,24 +432,23 @@ private:
     uint64_t frames_ = 0;
 };
 
-std::string boot_name(const std::string& cnf) {
-    // BOOT2 = cdrom0:\SLPM_650.32;1
-    const size_t at = cnf.find("BOOT2");
-    if (at == std::string::npos) qilin::rt::fatal("SYSTEM.CNF has no BOOT2 line");
-    const size_t colon = cnf.find(":\\", at);
-    if (colon == std::string::npos) qilin::rt::fatal("SYSTEM.CNF's BOOT2 line names no file on the disc");
-    size_t end = cnf.find_first_of(";\r\n", colon);
-    if (end == std::string::npos) end = cnf.size();
-    return cnf.substr(colon + 2, end - colon - 2);
-}
-
 }  // namespace
 
 int run(int argc, char** argv) {
     report_uncaught();
+    const qilin::CommandLine command_line(argc, argv);
+    argc = command_line.count();
+    argv = command_line.values();
     const GameInfo& game = this_game();
+    // The log's first line: which build this is.
+    qilin::rt::set_build(game.title, TOKYOBUS_VERSION);
+#if defined(TOKYOBUS_WINDOW)
+    // The host layer's fatal errors (Vulkan, SDL, the sound device) go through rt::fatal: into the log too, with the
+    // build's line.
+    qilin::host::set_fatal_handler([](const char* message) { qilin::rt::fatal("%s", message); });
+#endif
     if (argc < 2) {
-        std::fprintf(stderr, "usage: %s <disc image (.iso)>\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <disc image (.iso, .bin or .cue)>\n", argv[0]);
         return 2;
     }
     set_command_line(argc, argv);  // (the menu's "Restore and restart")
@@ -435,7 +458,7 @@ int run(int argc, char** argv) {
     // One copy to a folder, before anything in it is written (the log first): two would overwrite each other's settings,
     // memory card and log. (A few seconds' wait: a restart's new copy waits here for the old one to end.)
     if (!qilin::host::lock_user_folder(5000)) {
-        const std::string text = std::string(game.game == iop::Game::kTbg1 ? "Tokyo Bus Guide" : "Tokyo Bus Guide 2") +
+        const std::string text = std::string(game.title) +
                                  " is already running with this data folder:\n" + qilin::utf8_path(folder) +
                                  "\n\nClose the other copy first (two would overwrite each other's settings, memory card and log).";
         std::fprintf(stderr, "tokyobus_%s: %s\n", game.key, text.c_str());
@@ -445,12 +468,24 @@ int run(int argc, char** argv) {
 #else
     const std::filesystem::path folder = std::filesystem::current_path();  // (a build without the host layer)
 #endif
-    std::FILE* log = std::fopen((folder / "tokyobus.log").string().c_str(), "w");
+    std::FILE* log = qilin::open_file(folder / "tokyobus.log", "w");
+    const int log_error = errno;  // (before anything else can change it)
     qilin::rt::set_log_file(log);
+    // (Without the file, a problem report has nothing to attach: said where the messages still go.)
+    if (!log)
+        qilin::rt::log("the log %s can't be written (%s): messages go to the console only",
+                       qilin::utf8_path(folder / "tokyobus.log").c_str(), std::strerror(log_error));
     run_above_background();  // (before the game's threads start: they take the process's priority)
     // A restore asked for from the menu (save_history.hpp): before the memory card is read.
-    if (std::string error; !apply_save_restore(folder, error))
-        qilin::rt::log("saves: the restore asked for wasn't done (%s); restore-save.txt is kept", error.c_str());
+    std::string restore_problem;
+    if (!apply_save_restore(folder, restore_problem)) {
+        const auto card = card_folder_of(folder);
+        std::error_code ec;
+        const auto aside = std::filesystem::symlink_status(card.parent_path() / "card0.old", ec);
+        if (aside.type() != std::filesystem::file_type::not_found && !std::filesystem::is_directory(std::filesystem::symlink_status(card, ec)))
+            qilin::rt::fatal("saves: %s. The game stopped before opening a new memory card.", restore_problem.c_str());
+        qilin::rt::log("saves: restore warning: %s", restore_problem.c_str());
+    }
     std::vector<std::string> problems;
     Settings settings = load_settings(folder, &problems);
     for (const std::string& pr : problems) qilin::rt::log("settings: %s", pr.c_str());
@@ -460,13 +495,26 @@ int run(int argc, char** argv) {
     bool found = false;
     const std::vector<uint8_t> cnf_bytes = read_disc_file(disc, "SYSTEM.CNF", found);
     if (!found) qilin::rt::fatal("%s has no SYSTEM.CNF: not a PlayStation 2 disc", disc.c_str());
-    const std::string elf_name = boot_name(std::string(cnf_bytes.begin(), cnf_bytes.end()));
-    if (elf_name != game.elf)
-        qilin::rt::fatal("%s boots %s: this is tokyobus_%s, made for %s", disc.c_str(), elf_name.c_str(), game.key, game.elf);
+    std::string elf_name;
+    try {
+        elf_name = qilin::parse_system_cnf(cnf_bytes).elf.substr(1);  // the parser returns a rooted ISO path
+    } catch (const std::runtime_error& e) {
+        qilin::rt::fatal("%s: %s", disc.c_str(), e.what());
+    }
+    if (elf_name != game.elf) {
+        // The other game's disc: say which program plays it (the launcher and the .bat pick it from the disc).
+        for (const GameInfo& other : kGames)
+            if (elf_name == other.elf)
+                qilin::rt::fatal("%s is %s's disc (%s): this is tokyobus_%s, for %s. Start tokyobus_%s with it instead.",
+                                 disc.c_str(), other.title, other.release, game.key, game.title, other.key);
+    }
     const std::vector<uint8_t> elf = read_disc_file(disc, elf_name, found);
     if (!found || elf.size() != game.elf_size)
-        qilin::rt::fatal("%s's %s is not the build this executable was made from (%zu bytes, expected %zu)", disc.c_str(), elf_name.c_str(),
-                         elf.size(), game.elf_size);
+        qilin::rt::fatal("%s's %s is not the version this program was made from (%zu bytes, expected %zu): it needs %s %s",
+                         disc.c_str(), elf_name.c_str(), elf.size(), game.elf_size, game.title, game.release);
+    if (const std::string hash = qilin::sha256_hex(elf); hash != game.elf_sha256)
+        qilin::rt::fatal("%s's %s has SHA-256 %s. The executable expected by this build of %s has SHA-256 %s.",
+                         disc.c_str(), elf_name.c_str(), hash.c_str(), game.title, game.elf_sha256);
 
     Machine& m = machine();
     m.boot = m.load_elf(elf);
@@ -474,6 +522,10 @@ int run(int argc, char** argv) {
     m.set_functions(kEeFunctions, kEeFunctionCount);
     m.set_code_map(std::span<const uint32_t[2]>(kEeCodeAreas, kEeCodeAreaCount),
                    std::span<const uint32_t[2]>(kEePatchedEntries, kEePatchedEntryCount));
+    // The functions the port runs in place of the game's (frame_rate.hpp: tbg2's frame rate).
+    m.set_port_entries(std::span<const uint32_t>(kEePortEntries, kEePortEntryCount));
+    install_frame_rate(game.key);
+    set_game_frame_rate(settings.game_frame_rate);
     qilin::rt::log("tokyobus_%s: %s, entry %08x, gp %08x, %zu lifted functions, %zu VU programs", game.key, m.boot.name.c_str(),
                    m.boot.entry, m.boot.gp, kEeFunctionCount, kVuProgramCount);
 
@@ -491,6 +543,7 @@ int run(int argc, char** argv) {
     // Widescreen (widescreen.hpp): the game's projection widened, and the GS told, only where the game has a patch.
     Widescreen wide(game.key);
     wide.set_factor(rs.widescreen);
+    wide.set_draw_distance(rs.draw_distance);
     gs.options.widescreen = wide.factor();
     set_hud(gs.options, rs);
     gs.options.flat_paths = wide.supported();  // (tbg1: all of its 3D through VU1)
@@ -502,7 +555,13 @@ int run(int argc, char** argv) {
     gs.on_interrupt = [] { intc::raise(intc::kGs); };
     gs.on_present = [](const Gs::Frame& f) {  // (the software path)
         const uint64_t n = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (uint64_t key = 0; shot_due(n, key)) save_shot(f.rgba, f.width, f.height, key);
+        save_due_shots(n, [&](uint32_t& width, uint32_t& height) -> std::span<const uint8_t> {
+            width = f.width;
+            height = f.height;
+            const uint64_t pixels = uint64_t{width} * height;
+            if (!f.rgba || pixels > SIZE_MAX / 4) return {};
+            return {f.rgba, static_cast<size_t>(pixels) * 4};
+        });
     };
     if (!env_on("TOKYOBUS_GS_SYNC")) g_gs_thread = new GsThread(gs);  // never freed: it runs until the end
     p.gs_write = [&gs](uint32_t a, uint64_t v) {
@@ -578,8 +637,9 @@ int run(int argc, char** argv) {
     // Part G: the IOP's services.
     iop::Config ic;
     ic.game = game.game;
-    ic.disc = disc;
+    ic.disc = qilin::native_path(disc);
     ic.memory_cards = folder / "memcards";
+    ic.time_zone = settings.time_zone;  // the console's clock ([console] time_zone)
     iop::Host ih;
     ih.ee_ram = m.ram();
     ih.sif0_irq = [](void*) { intc::dma_done(dmac::kSif0); };
@@ -638,11 +698,25 @@ int run(int argc, char** argv) {
         return static_cast<int64_t>(static_cast<double>(*due) / (kEeClock / 1e9));
     };
 
+    const Script script = read_script();
+    if (const char* at = std::getenv("TOKYOBUS_SHOT_AT")) {
+        if (g_shots.empty()) qilin::rt::fatal("TOKYOBUS_SHOT_AT needs TOKYOBUS_SHOTS (the files' prefix)");
+        if (!g_shot_schedule.set_exact(at)) qilin::rt::fatal("TOKYOBUS_SHOT_AT: <picture>[,...], whole numbers");
+    }
+    if (const char* end = std::getenv("TOKYOBUS_PICTURES"); end && !frame_tools::number(end, g_end_picture))
+        qilin::rt::fatal("TOKYOBUS_PICTURES: a picture number");
+    // A mistyped switch stops the run (it was taken silently: TOKYOBUS_SHOT_EVERY=60x as 120, TOKYOBUS_CLOCK=Frames as the
+    // host's clock, a run timed or shot differently from what was asked).
+    if (const char* every = std::getenv("TOKYOBUS_SHOT_EVERY")) {
+        uint64_t v = 0;
+        if (!frame_tools::number(every, v) || v == 0) qilin::rt::fatal("TOKYOBUS_SHOT_EVERY=%s: a number of pictures, 1 or more", every);
+    }
+    if (const char* clock = std::getenv("TOKYOBUS_CLOCK"); clock && *clock && std::strcmp(clock, "frames") != 0)
+        qilin::rt::fatal("TOKYOBUS_CLOCK=%s: frames is its one value (unset: the host's clock)", clock);
     kernel::boot(m.boot, {m.boot.name});
 
     // The window, and the end.
-    const char* seconds_env = std::getenv("TOKYOBUS_SECONDS");
-    const double seconds = seconds_env ? std::atof(seconds_env) : 0.0;
+    const double seconds = env_seconds("TOKYOBUS_SECONDS");
     const auto start = std::chrono::steady_clock::now();
     std::atomic<bool> stop{false};
     std::thread watcher([&] {
@@ -651,17 +725,11 @@ int run(int argc, char** argv) {
         stop = true;
     });
     int exit_code = 0;
-    const Script script = read_script();
-    if (const char* at = std::getenv("TOKYOBUS_SHOT_AT")) {
-        if (!g_shots) qilin::rt::fatal("TOKYOBUS_SHOT_AT needs TOKYOBUS_SHOTS (the files' prefix)");
-        if (!frame_tools::parse_pictures(at, g_shot_at)) qilin::rt::fatal("TOKYOBUS_SHOT_AT: <picture>[,...], whole numbers");
-    }
-    if (const char* end = std::getenv("TOKYOBUS_PICTURES"); end && !frame_tools::number(end, g_end_picture))
-        qilin::rt::fatal("TOKYOBUS_PICTURES: a picture number");
+    uint64_t window_presents = 0;
 #if defined(TOKYOBUS_WINDOW)
     if (!env_on("TOKYOBUS_HEADLESS")) {
         qilin::host::Display::Options opt;
-        opt.title = game.game == iop::Game::kTbg1 ? "Tokyo Bus Guide" : "Tokyo Bus Guide 2";
+        opt.title = game.title;
         opt.fullscreen = settings.fullscreen;
         opt.monitor = settings.monitor;
         opt.picture = picture_of(settings);
@@ -685,11 +753,7 @@ int run(int argc, char** argv) {
         std::mutex shown_use;
         vk.on_present = [&newest, &vk](const GsVk::Picture& pic) {
             const uint64_t n = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (uint64_t key = 0; shot_due(n, key)) {  // (under the GS's lock: the GS's thread)
-                uint32_t w = 0, h = 0;
-                const std::vector<uint8_t> px = vk.read_picture(w, h);
-                save_shot(px.data(), w, h, key);
-            }
+            save_due_shots(n, [&](uint32_t& width, uint32_t& height) { return vk.read_picture(width, height); });
             {
                 const std::lock_guard lk(newest.m);
                 newest.pic = pic;
@@ -709,7 +773,7 @@ int run(int argc, char** argv) {
         }
         // TOKYOBUS_WAV=<file> (a development aid): what the mixer hands the sound card, also to a WAV file (48 kHz
         // stereo), to check the game's music and sounds without listening.
-        WavFile wav(std::getenv("TOKYOBUS_WAV"));
+        WavFile wav(qilin::env_path("TOKYOBUS_WAV"));
         // (In an optional: it goes before the pause that ends the run, which would hold its thread at the sound's hold
         // point, where joining it would wait for good.)
         std::optional<sound::SoundOutput> sound_out;
@@ -724,9 +788,12 @@ int run(int argc, char** argv) {
             gs.options.anisotropy = r.anisotropy;
             gs.options.resolution = r.scale;  // GsVk rescales its targets at the next vsync
             wide.set_factor(r.widescreen);
+            wide.set_draw_distance(r.draw_distance);
             gs.options.widescreen = wide.factor();
             set_hud(gs.options, r);
         };
+        hooks.game_frame_rate_changed = [](unsigned choice) { set_game_frame_rate(choice); };
+        hooks.game_frame_rate_supported = game_frame_rate_supported(game.key);
         hooks.capture_info = [] {
             const kernel::Stats st = kernel::stats();
             char line[160];
@@ -742,7 +809,26 @@ int run(int argc, char** argv) {
         const bool tbg2 = game.game == iop::Game::kTbg2;
         hooks.wheel = &wheel;
         hooks.tbg2 = tbg2;
+        hooks.widescreen_supported = wide.supported();
         Menu menu(display, settings, folder, queue, opt.title, hooks);
+        // The bindings as the window's key codes. A key name the window system doesn't know ("key:Enter" for "Return")
+        // binds nothing: said in the log, and on the screen with the start's other problems, so a control that does
+        // nothing isn't a mystery.
+        const auto key_code = [&display](const std::string& k) { return display.key_code(k.c_str()); };
+        std::vector<std::string> unknown;
+        ControlTable controls = control_table(settings, key_code, unknown);
+        for (const std::string& k : unknown) qilin::rt::log("settings: no key named %s: its binding does nothing", k.c_str());
+        if (!unknown.empty()) {
+            std::string line = "tokyobus.ini: no key named";
+            for (size_t i = 0; i < unknown.size(); ++i) line += (i ? ", " : " ") + unknown[i];
+            problems.push_back(line + " (bind it again on F1's Play page)");
+        }
+        if (!restore_problem.empty()) menu.set_restore_note(restore_problem);
+        if (!restore_problem.empty() || !problems.empty()) {
+            std::string notice = restore_problem;
+            for (const auto& line : problems) notice += (notice.empty() ? "" : "\n") + line;
+            menu.notify(notice);
+        }
         menu.set_frame_source([&vk](std::vector<uint8_t>& rgba, uint32_t& w, uint32_t& h) {  // F9's capture
             const std::lock_guard lk(g_gs_mutex);
             rgba = vk.read_picture(w, h);
@@ -761,23 +847,22 @@ int run(int argc, char** argv) {
                 if (end == std::string::npos) end = all.size();
                 const std::string item = all.substr(at, end - at);
                 const size_t colon = item.find(':');
-                if (colon == std::string::npos) qilin::rt::fatal("TOKYOBUS_MENU: \"%s\" is not <time>:<action>", item.c_str());
-                menu_steps.push_back({std::atof(item.substr(0, colon).c_str()), item.substr(colon + 1)});
+                double at_seconds = 0.0;
+                if (colon == std::string::npos || !frame_tools::seconds(std::string_view(item).substr(0, colon), at_seconds))
+                    qilin::rt::fatal("TOKYOBUS_MENU: \"%s\" is not <time in seconds>:<action>", item.c_str());
+                menu_steps.push_back({at_seconds, item.substr(colon + 1)});
                 at = end + 1;
             }
         }
         size_t menu_next = 0;
+        uint64_t last_window_shot_key = 999999;
         // TOKYOBUS_FPS=<seconds> (a development aid): the frame times over each period in the log.
-        const double fps_every = [] {
-            const char* e = std::getenv("TOKYOBUS_FPS");
-            return e ? std::atof(e) : 0.0;
-        }();
+        const double fps_every = env_seconds("TOKYOBUS_FPS");
         double fps_next = fps_every;
         uint64_t frames_logged = 0, vif1_logged = 0, vblanks_logged = 0;
         auto last = std::chrono::steady_clock::now();
-        std::vector<std::string> unknown;
-        ControlTable controls = control_table(settings, [&](const std::string& k) { return display.key_code(k.c_str()); }, unknown);
-        for (const std::string& k : unknown) qilin::rt::log("settings: no key named %s", k.c_str());
+        bool wait_wheel_release = false;
+        double paced_hz = -1.0, pace_checked = -1.0;
         while (!stop.load()) {
             const double t = clock_seconds(start);
             const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -785,11 +870,13 @@ int run(int argc, char** argv) {
                 // "window_shot": the window as shown at the next present (the menu over the picture), to
                 // TOKYOBUS_SHOTS's prefix with the time in sixtieths and 1000000 added (beside the pictures' shots).
                 if (menu_steps[menu_next].action == "window_shot") {
-                    if (!g_shots) qilin::rt::fatal("TOKYOBUS_MENU: window_shot needs TOKYOBUS_SHOTS");
-                    const uint64_t key = 1000000 + static_cast<uint64_t>(t * 60.0);
+                    if (g_shots.empty()) qilin::rt::fatal("TOKYOBUS_MENU: window_shot needs TOKYOBUS_SHOTS");
+                    const uint64_t key = std::max(last_window_shot_key + 1, 1000000 + static_cast<uint64_t>(t * 60.0));
+                    last_window_shot_key = key;
                     display.read_window_next([key](std::vector<uint8_t> rgba, uint32_t w, uint32_t h) {
-                        if (rgba.empty()) qilin::rt::log("TOKYOBUS_MENU: window_shot: the window's images can't be read");
-                        else save_shot(rgba.data(), w, h, key);
+                        const auto bmp = frame_tools::encode_bmp(rgba, w, h);
+                        if (bmp.empty()) qilin::rt::log("TOKYOBUS_MENU: window_shot: no valid window image was read");
+                        else publish_shot(bmp, key, true);
                     });
                     ++menu_next;
                     continue;
@@ -801,7 +888,7 @@ int run(int argc, char** argv) {
             if (fps_every > 0 && wall >= fps_next) {
                 fps_next += fps_every;
                 const qilin::host::FrameTimes::Summary fs = display.frame_times().summary();
-                const uint64_t nf = g_frames.load(), flips = g_flips.load();
+                const uint64_t nf = window_presents, flips = g_flips.load();
                 qilin::rt::log("fps: %.1f s: %.1f fps presented (%.2f ms mean, 1%% low %.1f, worst %.1f ms), %llu pictures, %llu flips, scale %u",
                                wall, fs.fps, fs.average_ms, fs.low1_fps, fs.worst_ms, static_cast<unsigned long long>(nf - frames_logged),
                                static_cast<unsigned long long>(flips), vk.scale());
@@ -838,25 +925,51 @@ int run(int argc, char** argv) {
             }
             if (menu.ok()) {
                 menu.tick();
-                if (menu.take_controls_changed())
-                    controls = control_table(settings, [&](const std::string& k) { return display.key_code(k.c_str()); }, unknown);
+                if (menu.take_controls_changed()) {
+                    unknown.clear();  // (only this table's: the list isn't kept growing over a session's changes)
+                    controls = control_table(settings, key_code, unknown);
+                    for (const std::string& k : unknown) qilin::rt::log("settings: no key named %s: its binding does nothing", k.c_str());
+                }
+            }
+            // [performance] frame_rate (settings.hpp): display paces the vertical blanks by a display near 60 Hz. Looked at
+            // twice a second: the menu changes it, and the window can move to another display.
+            if (pace_checked < 0.0 || wall - pace_checked >= 0.5) {
+                pace_checked = wall;
+                const double paced = display_paced_hz(settings.frame_rate, display.refresh_hz());
+                if (paced != paced_hz) {
+                    paced_hz = paced;
+                    const double hz = kernel::set_vblank_hz(paced > 0.0 ? paced : kVblankHz);
+                    qilin::rt::log("frame rate: vertical blanks at %.3f Hz (%s)", hz,
+                                   paced > 0.0 ? "the display's" : settings.frame_rate == kFrameRateDisplay ? "the console's: the display isn't near 60 Hz" : "the console's");
+                }
             }
             sound_out->set_focused(display.focused());
             sound_out->set_settings(sound::output_settings(settings));  // (the menu's volume, stereo: at once)
             HostInput in;
-            in.buttons = display.buttons();
+            // (Back and Start as the game may see them: not while they may be the menu's shortcut, nor once it fired.)
+            in.buttons = menu.ok() ? menu.game_pad_buttons(display.buttons()) : display.buttons();
             in.key_down = [&](int code) { return display.key_down(code); };
             display.left_stick(in.left_x, in.left_y);
             display.right_stick(in.right_x, in.right_y);
             display.triggers(in.left_trigger, in.right_trigger);
             const bool menu_open = menu.ok() && menu.is_open();
             std::unique_lock iop_lock(g_iop_mutex);
-            PadState pad = menu_open ? PadState{} : compose(controls, in);
+            if (menu_open) display.wait_for_gameplay_release();
+            const bool block_pad = menu_open || !display.focused() || display.gameplay_input_blocked();
+            PadState pad = block_pad ? PadState{} : compose(controls, in);
             if (!menu_open) apply_script(script, t, pad);
             iop.pads().set_input(0, pad);
             // The steering wheel (docs/wheels.md): tbg2's own LGDEV, or as the pad.
             const auto now = std::chrono::steady_clock::now();
             WheelState w = wheel.poll(std::chrono::duration<float>(now - last).count());
+            const bool wheel_inactive = menu_open || !display.focused();
+            if (wheel_inactive) wait_wheel_release = true;
+            const bool block_wheel = wait_wheel_release;
+            if (!wheel_inactive && (!w.connected ||
+                (std::abs(w.steering) <= 0.15f && w.accelerator <= 0.10f && w.brake <= 0.10f && !w.buttons && !w.extra)))
+                wait_wheel_release = false;
+            wheel.pause(block_wheel);
+            if (block_wheel) w = WheelState{.connected = w.connected};
             if (!menu_open) script.events.apply(g_clock_ticks.load(std::memory_order_relaxed), w);
             last = now;
             if (tbg2 && settings.wheel.tbg2_mode == "lgdev") {
@@ -866,13 +979,13 @@ int run(int argc, char** argv) {
                 iop.pads().set_wheel(0, w, settings.wheel.pad);
                 wheel.set_force({});
             }
-            wheel.pause(menu_open || !display.focused());
             const iop::Rumble r = iop.pads().rumble(0);
             iop_lock.unlock();
             float low = 0, high = 0;
             rumble_strengths(settings, r.small_motor, r.large_motor, low, high);
-            display.rumble(low, high);
+            display.rumble(block_pad ? 0.0f : low, block_pad ? 0.0f : high);
             bool presented = false;
+            uint64_t attempted_n = presented_n;
             {
                 const std::lock_guard use(shown_use);
                 GsVk::Picture pic;
@@ -883,12 +996,16 @@ int run(int argc, char** argv) {
                     n = newest.n;
                 }
                 if (n != presented_n && pic.image) {
-                    presented_n = n;
-                    presented = true;
+                    attempted_n = n;
                     // (The picture's number names its contents: shown again under the menu, SMAA's and FSR's results are
                     // kept rather than done again.)
-                    display.present_image(pic.image, pic.view, pic.width, pic.height, pic.aspect, pic.lines, true, n);
-                    if (menu.ok()) menu.frame_shown();  // (F9: a capture takes it)
+                    presented = display.present_image(pic.image, pic.view, pic.width, pic.height,
+                                                      pic.aspect, pic.lines, true, n);
+                    if (presented) {
+                        presented_n = n;
+                        ++window_presents;
+                        if (menu.ok()) menu.frame_shown();  // (F9: a capture takes it)
+                    }
                 } else if (menu.ok() && menu.is_open()) {
                     display.present_again(true);  // (the last picture is GsVk's drawn image, kept as it is)
                 }
@@ -898,7 +1015,7 @@ int run(int argc, char** argv) {
             // the window and the pads are still polled while no picture comes (a pause, the menu).
             if (!presented) {
                 std::unique_lock lk(newest.m);
-                newest.composed.wait_for(lk, std::chrono::milliseconds(2), [&] { return newest.n != presented_n && newest.pic.image; });
+                newest.composed.wait_for(lk, std::chrono::milliseconds(2), [&] { return newest.n != attempted_n && newest.pic.image; });
             }
             if (settings.render_resolution == 0) {  // "the window's": GsVk picks the scale from its height
                 int ww = 0, wh = 0;
@@ -908,6 +1025,15 @@ int run(int argc, char** argv) {
             }
             if (seconds > 0 && wall > seconds) kernel::request_exit(0);  // (the host's seconds, whatever the clock)
             if (end_reached(wall)) kernel::request_exit(0);
+        }
+        menu.finish_pending_capture();
+        // Full screen switched (F11, Alt+Enter) since the menu last saved: kept for the next start, as the menu keeps it
+        // (Menu::save). It was lost when the game was closed without the menu being opened.
+        if (display.fullscreen() != settings.fullscreen) {
+            settings.fullscreen = display.fullscreen();
+            if (!save_settings(folder, settings))
+                qilin::rt::log("settings: full screen can't be kept for the next start (%s can't be written)",
+                               qilin::utf8_path(settings_file(folder)).c_str());
         }
         // The game's threads keep running until the process ends (only the vertical blank and the sound hold them):
         // they go back to the software renderer before the Vulkan one and the display go.
@@ -923,6 +1049,11 @@ int run(int argc, char** argv) {
     {
         // Headless: a pad in port 1, its buttons as TOKYOBUS_PRESS says (and a wheel if it names one).
         const bool lgdev = game.game == iop::Game::kTbg2 && settings.wheel.tbg2_mode == "lgdev";
+        // The sound modules' timers run in the mixer (SoundSystem::render): without it tbg2 waits for good on its
+        // sound driver before its first picture. A card that plays nothing at 48 kHz takes the window's in its place.
+        std::optional<sound::SoundOutput> sound_out;
+        sound_out.emplace([&sound_modules](int16_t* lr, size_t frames) { sound_modules.system().render(lr, frames); },
+                          sound::make_null_sink(std::make_shared<sound::NullSinkState>()), sound::output_settings(settings));
         while (!stop.load()) {
             const double t = clock_seconds(start);
             const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -945,17 +1076,18 @@ int run(int argc, char** argv) {
     }
     watcher.join();
     exit_code = kernel::wait_exit();
+    if (exit_code == 0 && g_shot_schedule.pending())
+        qilin::rt::fatal("TOKYOBUS_SHOT_AT: the run ended before all requested pictures were captured");
     const kernel::Stats st = kernel::stats();
-    qilin::rt::log("tokyobus_%s: ended (%d): %llu vertical blanks, %llu frames presented, %llu kernel calls, %llu interrupts, %llu delivered alongside, %llu IOP polls alongside",
+    qilin::rt::log("tokyobus_%s: ended (%d): %llu vertical blanks, %llu frames composed, %llu window presents, %llu kernel calls, %llu interrupts, %llu delivered alongside, %llu IOP polls alongside",
                    game.key, exit_code, static_cast<unsigned long long>(st.vblanks), static_cast<unsigned long long>(g_frames.load()),
-                   static_cast<unsigned long long>(st.syscalls), static_cast<unsigned long long>(st.interrupts),
+                   static_cast<unsigned long long>(window_presents), static_cast<unsigned long long>(st.syscalls), static_cast<unsigned long long>(st.interrupts),
                    static_cast<unsigned long long>(st.lent), static_cast<unsigned long long>(st.iop_lent));
     host_profile_report();
-    if (const char* path = std::getenv("TOKYOBUS_RAM_AT_EXIT")) {  // a development aid: RDRAM to a file at the end
-        if (std::FILE* f = std::fopen(path, "wb")) {
-            std::fwrite(m.ram(), 1, qilin::rt::ee::kRamSize, f);
-            std::fclose(f);
-        }
+    if (const auto path = qilin::env_path("TOKYOBUS_RAM_AT_EXIT"); !path.empty()) {
+        const std::string_view ram(reinterpret_cast<const char*>(m.ram()), qilin::rt::ee::kRamSize);
+        if (!qilin::host::atomic_write(path, ram))
+            qilin::rt::fatal("TOKYOBUS_RAM_AT_EXIT: can't write %s", qilin::utf8_path(path).c_str());
     }
     std::fflush(nullptr);
     // Guest threads are still parked on their host threads: end the process without unwinding them.
@@ -973,20 +1105,32 @@ namespace {
 std::string disc_in_documents() {
     const std::filesystem::path folder = qilin::host::ios::documents();
     for (;;) {
-        std::vector<std::filesystem::path> found;
+        std::vector<std::filesystem::path> found, sheets;
         std::error_code ec;
         for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
             const std::string name = qilin::utf8_path(it->path().filename());
             std::string ext = qilin::utf8_path(it->path().extension());
             for (char& c : ext) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
             // (Not "._" files: the Mac's resource forks, made by some copies.)
-            if (!name.empty() && name[0] != '.' && ext == ".iso" && it->is_regular_file(ec)) found.push_back(it->path());
+            if (name.empty() || name[0] == '.' || !it->is_regular_file(ec)) continue;
+            if (ext == ".iso" || ext == ".bin") found.push_back(it->path());
+            if (ext == ".cue") sheets.push_back(it->path());
         }
+        // The sheet and the data file it names are one disc.
+        for (const auto& sheet : sheets) {
+            if (const auto source = qilin::disc_sectors::image_file(sheet)) {
+                std::erase_if(found, [&](const auto& data) {
+                    std::error_code ignored;
+                    return std::filesystem::equivalent(data, source->path, ignored);
+                });
+            }
+        }
+        found.insert(found.end(), sheets.begin(), sheets.end());
         std::sort(found.begin(), found.end());
         if (found.size() == 1) return qilin::utf8_path(found[0]);
         std::string text;
         if (found.empty()) {
-            text = "No disc image here yet. Tokyo Bus Guide is built from your own disc: put its image (.iso) in this app's "
+            text = "No disc image here yet. Tokyo Bus Guide is built from your own disc: put its image (.iso or .bin, with its .cue if it has one) in this app's "
                    "folder. The Mac app's \"Play on iPad\" copies it there; or use the Files app (On My iPad, Tokyo Bus Guide). "
                    "Then press Check again.";
         } else {

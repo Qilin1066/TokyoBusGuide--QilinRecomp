@@ -87,14 +87,19 @@ private:
     float pedal(const PedalSettings& p, size_t which);
 
     WheelSettings settings_;
+    Uint32 started_ = 0;  // the SDL parts this started (SDL_INIT_JOYSTICK, SDL_INIT_HAPTIC)
     std::vector<std::unique_ptr<Device>> devices_;
     int joystick_count_ = -1;
     WheelState last_;
     float angle_ = 0.0f, last_position_ = 0.0f, velocity_ = 0.0f;
-    std::array<std::optional<float>, 2> auto_rest_;  // uncalibrated pedals: their reading as first seen
-    std::string auto_rest_device_;
+    struct PedalRest {
+        SDL_JoystickID device = 0;
+        int axis = -1;
+        float reading = 0.0f;
+    };
+    std::array<PedalRest, 2> auto_rest_{};  // independent calibration for each current device and axis
+    SDL_JoystickID sampled_steering_ = 0;
     MozaAngle moza_;
-    std::string moza_path_;
     bool moza_tried_ = false;
 
     // Force feedback on the steering device.

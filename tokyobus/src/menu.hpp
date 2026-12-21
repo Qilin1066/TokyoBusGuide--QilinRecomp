@@ -16,6 +16,9 @@
 // Runtime code: no std::format.
 #pragma once
 
+#include "qilin/host/menu_shortcut.hpp"
+#include "qilin/host/menu_preview_input.hpp"
+
 #include "pad_wheel_sdl.hpp"
 #include <cstdint>
 #include <filesystem>
@@ -37,6 +40,13 @@ public:
         // The renderer's settings changed (anisotropy, texture packs; the rest are read at the start): the main loop
         // hands them to the renderer (part F).
         std::function<void(const RenderSettings&)> render_changed;
+        // The game's frame rate changed (game_frame_rate, frame_rate.hpp's set_game_frame_rate); `..._supported`: the
+        // game can run at 60 throughout (tbg2), else the choice is shown but the game keeps its own.
+        std::function<void(unsigned)> game_frame_rate_changed;
+        bool game_frame_rate_supported = false;
+        // Whether the game has a widened projection (widescreen.hpp; tbg2 hasn't): else the aspect ratio and the HUD's
+        // place beside it are shown disabled, saying the picture stays 4:3, rather than offered and doing nothing.
+        bool widescreen_supported = true;
         // Read the texture packs' load folder again (texture_packs.hpp's reload).
         std::function<void()> reload_texture_packs;
         // What the machine knows, for F9's capture (info.txt): a few lines, or empty.
@@ -64,8 +74,12 @@ public:
     bool quit_requested() const { return quit_; }
     // Text shown in the window's corner for a while (what the settings file had wrong, at the start).
     void notify(const std::string& text, uint64_t ms = 20000);
+    void set_restore_note(const std::string& text) { restore_note_ = text; }
     // Whether the controls changed since the last call (the main loop's table of them is rebuilt).
     bool take_controls_changed();
+    // The pads' buttons (qilin::host::kPad*, every controller's together: Display::buttons) as the game may see them:
+    // Back and Start held back while they may be the menu's shortcut, and hidden once it has fired (menu_shortcut.hpp).
+    uint32_t game_pad_buttons(uint32_t buttons);
     // F9's capture for a report (captures/capture-<date>-<time>.tar in the data folder: the next frames as PNG, the log,
     // the settings and what the program knows of the machine). `source` gives the game's last picture (RGBA8, its size)
     // or false when there is none yet; the main loop calls frame_shown() after each new one is shown.
@@ -80,7 +94,11 @@ public:
     // read, or no such copy).
     bool script(const std::string& action);
 
+    void finish_pending_capture();
+
 private:
+    qilin::MenuShortcut menu_shortcut_;
+    qilin::MenuPreviewInput preview_input_;
     bool handle(const void* sdl_event);
     void toggle();
     void close();
@@ -92,9 +110,12 @@ private:
     void render_changed();
     void draw_hint();
     void draw_banner();
-    void take_capture_frame();
-    void finish_capture();
+    bool take_capture_frame();
+    void finish_capture(bool exiting = false);
     void draw_frame_times();
+    void begin_capture(int control);
+    void end_capture(uint32_t release_buttons);
+    bool capture_ready();
     void bind(const Binding& b);
 
     qilin::host::Display& display_;
@@ -104,15 +125,17 @@ private:
     std::string title_;
     Hooks hooks_;
     bool ok_ = false, opening_ = false, open_ = false, quit_ = false, close_asked_ = false;
+    bool focus_next_ = false;  // focus the settings window at the next draw (each visit's first)
     bool sdl_backend_ = false, vulkan_backend_ = false;
     bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false;
+    float dpi_ = 1.0f;
     uint64_t hint_until_ = 0;  // SDL ticks (ms)
     // F9: the frames still wanted, those taken (PNG), when it was pressed (SDL ticks, and the frames shown by then), and
     // the banner that says where the capture went, until when.
     std::function<bool(std::vector<uint8_t>&, uint32_t&, uint32_t&)> frame_source_;
     unsigned frames_wanted_ = 0;
     std::vector<std::vector<uint8_t>> frames_;
-    uint64_t capture_asked_ms_ = 0, frames_shown_ = 0, capture_asked_frame_ = 0;
+    uint64_t capture_last_frame_ms_ = 0, capture_last_picture_ms_ = 0, frames_shown_ = 0;
     bool capture_stuck_ = false;
     std::string banner_;
     uint64_t banner_until_ = 0;
@@ -120,13 +143,14 @@ private:
     // Setting a control by pressing it.
     int capture_ = -1;           // the Control being set, or -1
     uint64_t capture_until_ = 0;
-    uint32_t capture_held_ = 0;  // the pad's buttons held when it began (they don't count)
+    uint32_t capture_held_ = 0;  // held inputs to ignore during capture, or wait for after it
     bool wait_release_ = false;  // after a pad button was taken: gamepad navigation back once it's let go
     std::string note_;           // said under the table (what moved where)
     std::string select_page_;    // script(): the tab to bring forward at the next drawing
     // The Play page's save recovery (save_history.hpp): the copies listed, and why a restore wasn't done.
     std::vector<SaveBackup> save_history_;
     bool history_loaded_ = false;
+    bool restore_pending_ = false;
     std::string restore_note_;
 };
 

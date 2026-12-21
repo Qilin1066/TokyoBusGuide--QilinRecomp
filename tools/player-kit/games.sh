@@ -24,9 +24,11 @@ game_details() {
     *) echo "unknown game '$1' (tokyobus1 or tokyobus2)" >&2; exit 2 ;;
     esac
 }
-# What one compile needs at its peak (game.txt's compile_memory_mb): not measured yet for these games' lifted files
-# (the lifter is being brought up); Toy Commander's default until it is.
-COMPILE_MEMORY_MB=1200
+# What one compile needs at its peak (game.txt's compile_memory_mb), about twice the most measured: clang -O2 with the
+# kit's flags (zig's, x86-64 Windows) peaked at 236-238 MB on the largest lifted EE files (tbg1's ee_006.cpp, tbg2's
+# ee_021.cpp) and 287 MB on the largest VU program (tbg1's vu1_bbc580c3cfefb36d.cpp). The 1200 taken before (Toy
+# Commander's default) held a computer with little memory free to a third of the compiles it could run at once.
+COMPILE_MEMORY_MB=600
 # Fills a template's @NAME@ places with the download's details.
 # A value as sed's replacement text: a '\', an '&' (sed's whole match) or a '|' (the delimiter) is put in as it is.
 sed_text() { printf '%s\n' "$1" | sed -e 's/[\\&|]/\\&/g'; }
@@ -52,8 +54,8 @@ write_game_txt() {
         printf 'games=%s\n' "$(echo "$GAMES" | sed 's/ /; /g')"
         printf 'release=%s\n' "$RELEASE"
         printf 'package=%s\nrepo=%s\nrelease_tag_prefix=v\nrelease_asset_prefix=%s-\n' "$PACKAGE" "$REPO" "$PACKAGE"
-        printf 'input=file\ninput_extensions=iso\ninput_noun=disc\n'
-        printf "input_hint=Choose your disc's .iso file (a copy of your Tokyo Bus Guide or Tokyo Bus Guide 2 disc).\n"
+        printf 'input=file\ninput_extensions=iso,bin,cue\ninput_noun=disc\n'
+        printf "input_hint=Choose the .iso, raw .bin or single-track .cue of your Tokyo Bus Guide or Tokyo Bus Guide 2 disc.\n"
         printf 'identify={qilin} identify {input} --json --build {game:build}\n'
         printf 'step.1={qilin} lift {input} --out {gen}\n'
         printf 'step.2={qilin} vu {input} --out {gen}\n'

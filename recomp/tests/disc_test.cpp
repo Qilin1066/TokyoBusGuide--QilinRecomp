@@ -198,6 +198,38 @@ void test_iso() {
     CHECK(throws([&] { d->read(*d->find("/MODULES/TEST.IRX"), 2, two); }));
     CHECK(disc::Disc::normalize("cdrom0:\\SLPM_650.32;1") == "/SLPM_650.32");
     CHECK(disc::Disc::normalize("/a//b/") == "/A/B");
+    for (const unsigned mode : {1u, 2u}) {
+        Bytes raw(iso.b.size() / 2048 * 2352);
+        const std::size_t data = mode == 1 ? 16 : 24;
+        for (std::size_t index = 0; index < iso.b.size() / 2048; ++index) {
+            auto* start = raw.data() + index * 2352;
+            std::fill_n(start + 1, 10, 0xff);
+            start[15] = static_cast<uint8_t>(mode);
+            std::copy_n(iso.b.data() + index * 2048, 2048, start + data);
+        }
+        const auto bin = disc::Disc::from_memory(raw);
+        CHECK(bin->volume_id() == d->volume_id());
+        CHECK(bin->image_bytes() == d->image_bytes());
+        CHECK(bin->read_file("SLPM_123.45") == elf);
+        Bytes consecutive(4096);
+        bin->read_sectors(20, 2, consecutive);
+        CHECK(std::equal(consecutive.begin(), consecutive.end(), iso.b.begin() + 20 * 2048));
+        Bytes range(17 * 2048 + 11);
+        unsigned reads = 0;
+        const auto transfer = [&](uint64_t offset, std::span<uint8_t> out) {
+            if (offset > raw.size() || out.size() > raw.size() - offset) return false;
+            ++reads;
+            std::copy_n(raw.data() + offset, out.size(), out.data());
+            return true;
+        };
+        const auto layout = qilin::disc_sectors::Layout{2352, static_cast<uint8_t>(mode)};
+        CHECK(qilin::disc_sectors::read_payload(layout, 2048 - 5, range, transfer));
+        CHECK(reads == 2 && std::equal(range.begin(), range.end(), iso.b.begin() + 2048 - 5));
+        raw[16 * 2352 + 15] = 0;
+        CHECK(!qilin::disc_sectors::read_payload(layout, 2048 - 5, range, transfer));
+        raw.pop_back();
+        CHECK(throws([&] { disc::Disc::from_memory(raw); }));
+    }
 }
 
 void test_iso_malformed() {
@@ -219,6 +251,19 @@ void test_iso_malformed() {
     CHECK(bad([&](Bytes& b) { b[good.root_at + 34 * 2 + 32] = 200; }));         // name overruns
     CHECK(bad([&](Bytes& b) { b[good.root_at + 34 * 2 + 25] |= 0x80; }));       // multi-extent
     CHECK(bad([&](Bytes& b) { put32(b, good.root_at + 34 * 2 + 10, 0); }));     // empty directory
+    // SYSTEM.CNF's record is at root_at + 108 (after ".", ".." and MODULES), SLPM_123.45's at + 154.
+    CHECK(bad([&](Bytes& b) { b[good.root_at + 108 + 26] = 1; }));              // interleaved (file unit size)
+    CHECK(bad([&](Bytes& b) { b[good.root_at + 108 + 27] = 1; }));              // interleaved (gap size)
+    CHECK(bad([&](Bytes& b) { b[good.root_at + 108 + 32] = 0; }));              // a record without a name
+    CHECK(bad([&](Bytes& b) { std::memcpy(&b[good.root_at + 154 + 33], "SYSTEM.CNF;11", 13); }));  // a path twice
+    // A file too short to hold the volume descriptors: said so, not "read past the end".
+    std::string message;
+    try {
+        disc::Disc::from_memory(Bytes(4096));
+    } catch (const std::exception& e) {
+        message = e.what();
+    }
+    CHECK(message.find("too few for a disc image") != std::string::npos);
 }
 
 void test_iso_loop() {
@@ -256,6 +301,17 @@ void test_cnf() {
     CHECK(throws([&] { parse("VER = 1.00\r\n"); }));
     CHECK(throws([&] { parse("BOOT2 cdrom0:\\X;1\r\n"); }));
     CHECK(throws([&] { parse("BOOT2 = host:X\r\n"); }));
+    CHECK(throws([&] { parse("BOOT2 = cdrom0:\\;1\r\n"); }));
+    CHECK(throws([&] { parse("MYBOOT2 = cdrom0:\\X.ELF;1\r\n"); }));
+    const SystemCnf with_bom = parse("\xEF\xBB\xBF" "boot2 = CDROM0:/sub//a.elf;1\n");
+    CHECK(with_bom.elf == "/SUB/A.ELF");
+    const SystemCnf with_comments = parse("# BOOT2 = host:wrong\r\n; ignored\nBOOT2=cdrom0:\\A.ELF;1\rVER=2\r");
+    CHECK(with_comments.elf == "/A.ELF" && with_comments.version == "2" && with_comments.entries.size() == 2);
+    std::string padded = "BOOT2 = cdrom0:\\X.ELF;1";
+    padded.append(32, '\0');
+    CHECK(parse(padded).elf == "/X.ELF");
+    padded += "VER=1";
+    CHECK(throws([&] { parse(padded); }));
 }
 
 void test_elf() {
@@ -299,6 +355,15 @@ void test_elf() {
     CHECK(bad([](Bytes& c) { put32(c, 0x300 + 3 * 40 + 20, 8); })); // .reginfo too short
     CHECK(bad([](Bytes& c) { put32(c, 24, 0x200000); }));  // entry outside
     CHECK(bad([](Bytes& c) { put32(c, 0x300 + 40 + 20, 0x1000); })); // .text past the end of the file
+    // The section name table as a type-0 section lying outside the file: refused, not read out of bounds.
+    CHECK(bad([](Bytes& c) {
+        put32(c, 0x300 + 5 * 40 + 4, 0);
+        put32(c, 0x300 + 5 * 40 + 16, 0x10000000);
+    }));
+    // A segment ending at 4 GiB exactly (the image's end() would wrap to 0).
+    Bytes top = b;
+    put32(top, 60, 0xfffffe00);
+    CHECK(throws([&] { ps2::parse_elf(top, ps2::kEtExec); }));
 }
 
 void test_irx() {
@@ -378,6 +443,9 @@ void test_folder_and_identify() {
     CHECK(d->files().size() == 3);
     CHECK(d->find("cdrom0:\\MODULES\\TEST.IRX;1") != nullptr);
     CHECK(d->read_file("/modules/test.irx").size() == 4);
+    CHECK(fs::equivalent(d->host_path(*d->find("/MODULES/TEST.IRX")), root / "MODULES" / "test.irx"));
+    const disc::Entry stranger{"/MODULES/TEST.IRX", 0, 4};
+    CHECK(d->host_path(stranger).empty());
     Bytes sector(2048);
     CHECK(throws([&] { d->read_sectors(0, 1, sector); }));
     // Not a supported build: refused, with the hash in the message.
@@ -395,7 +463,37 @@ void test_folder_and_identify() {
     const Iso image = make_iso(elf);
     write(iso, std::string_view(reinterpret_cast<const char*>(image.b.data()), image.b.size()));
     CHECK(open_game(iso, true).sha256 == g.sha256);
+    const fs::path cue = root / "test.cue";
+    const std::string prefix = "FILE \"test.iso\" BINARY\n";
+    write(cue, prefix + "  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n");
+    CHECK(open_game(cue, true).sha256 == g.sha256);
+    write(cue, prefix + "  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n");
+    CHECK(throws([&] { disc::Disc::open(cue); }));
+    std::string prefixed(2048, '\0');
+    prefixed.append(reinterpret_cast<const char*>(image.b.data()), image.b.size());
+    write(root / "offset.iso", prefixed);
+    write(cue, "FILE \"offset.iso\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 00 00:00:00\n    INDEX 01 00:00:01\n");
+    CHECK(open_game(cue, true).sha256 == g.sha256);
+    write(cue, prefix + "  TRACK 01 MODE1/2048\n    INDEX 01 00:00:01\n");
+    CHECK(throws([&] { disc::Disc::open(cue); }));
+    write(cue, prefix + "  TRACK 01 MODE1/2048\n    INDEX 01 00:00:75\n");
+    CHECK(throws([&] { disc::Disc::open(cue); }));
+    write(cue, prefix + "  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n");
+    CHECK(throws([&] { disc::Disc::open(cue); }));
+    write(cue, "FILE \"../outside.bin\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n");
+    CHECK(throws([&] { disc::Disc::open(cue); }));
     CHECK(throws([&] { disc::Disc::open(root / "missing.iso"); }));
+    CHECK(disc::Disc::open(iso)->host_path(*d->find("/SYSTEM.CNF")).empty());
+    // On a case-sensitive file system, two names for one disc file: refused (which one is meant?).
+    write(root / "MODULES" / "TEST.IRX", "efgh");
+    std::size_t irx_count = 0;
+    for (const auto& entry : fs::directory_iterator(root / "MODULES")) irx_count += entry.path().extension() != ".iso";
+    if (irx_count == 2) CHECK(throws([&] { disc::Disc::open(root); }));
+    fs::rename(iso, root / "track with spaces.iso");
+    write(cue, "file track with spaces.iso \"binary\"\n  track 01 mode1/2048\n    index 01 00:00:00\n");
+    CHECK(open_game(cue, true).sha256 == g.sha256);
+    write(cue, "FILE \"track with spaces.iso BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n");
+    CHECK(throws([&] { disc::Disc::open(cue); }));
     fs::remove_all(root, ec);
     CHECK(game_by_key("tbg1") && game_by_key("tbg1")->serial == "SLPM-65032");
     CHECK(game_by_sha256("0d4640f3131ad1b778d944bd11bd68bfc9371d195a786363691498f3ef61c834") == game_by_key("tbg2"));
@@ -415,8 +513,8 @@ void test_identify() {
     static constexpr std::string_view padding[] = {"/MODULES/PAD.DAT"};
     static constexpr std::string_view required[] = {"/MODULES/TEST.IRX"};
     const GameInfo games[] = {
-        {"test", "Test", "SLPM-12345", "1.00", "SLPM_123.45", hash, "Test Game (Japan)", padding, required},
-        {"other", "Other", "SLES-99999", "1.01", "SLES_999.99", "00", "Other Game (Europe)", {}, {}},
+        {"test", "Test", "SLPM-12345", "1.00", "SLPM_123.45", hash, "Test Game (Japan)", padding, required, {}},
+        {"other", "Other", "SLES-99999", "1.01", "SLES_999.99", "00", "Other Game (Europe)", {}, {}, {}},
     };
     const Iso good = make_iso(elf);
     const fs::path iso = root / "good.iso";
@@ -430,6 +528,20 @@ void test_identify() {
                                      R"j("truncated": false, "missing": []})j";
     CHECK(identity_json(r) == expect1);
     CHECK(identify(iso, "Test Game (Japan)", games).exit == 0);
+
+    const fs::path reissue = root / "reissue";
+    fs::create_directories(reissue / "MODULES");
+    const auto write_text = [](const fs::path& path, std::string_view text) {
+        std::ofstream(path, std::ios::binary) << text;
+    };
+    write_text(reissue / "SYSTEM.CNF", "BOOT2 = cdrom0:\\SLPM_543.21;1\nVER = 2.00\nVMODE = NTSC\n");
+    write(reissue / "SLPM_543.21", elf);
+    write(reissue / "MODULES/TEST.IRX", Bytes{1});
+    const Identity reissue_id = identify(reissue, "Test Game (Japan)", games);
+    CHECK(reissue_id.exit == 0 && reissue_id.game == &games[0] && reissue_id.id == "SLPM-54321" && reissue_id.version == "2.00");
+    CHECK(reissue_id.message.find("Its boot program matches") != std::string::npos);
+    write(reissue / "SLPM_543.21", Bytes{1});
+    CHECK(identify(reissue, "Test Game (Japan)", games).exit == 3);
     // Another game wanted: readable, not it (3), and the message names both.
     r = identify(iso, "Other Game (Europe)", games);
     CHECK(r.exit == 3 && r.title == "Test Game (Japan)" &&
@@ -442,11 +554,19 @@ void test_identify() {
     GameInfo changed[] = {games[0]};
     changed[0].sha256 = "ff";
     r = identify(iso, "", changed);
-    CHECK(r.exit == 3 && r.title == "Test Game (Japan)" && r.message.find("not the version this port supports") != std::string::npos);
+    // The game can't start it (its program size and addresses are the build's), so the message says so, with the
+    // program's hash and where to report it; the hashes go to standard error too.
+    CHECK(r.exit == 3 && r.title == "Test Game (Japan)" && r.game == &changed[0] &&
+          r.message == "This is Test Game (Japan), SLPM-12345 version 1.00 (NTSC, an .iso image), but not the version this port is made "
+                       "for: its program SLPM_123.45 is different (SHA-256 " + hash + "). The game can't play another version yet. Please "
+                       "report it at https://github.com/Qilin1066/TokyoBusGuide--QilinRecomp/issues, with this message, so that it can be "
+                       "added. This download is for Test Game (Japan), SLPM-12345 version 1.00.");
+    CHECK(r.detail.starts_with("another version: SYSTEM.CNF SHA-256 ") && r.detail.ends_with(", SLPM_123.45 SHA-256 " + hash));
     // Another PS2 game: its serial and version, no title.
     r = identify(iso, "Other Game (Europe)", std::span(games).subspan(1));
     CHECK(r.exit == 3 && r.title.empty() && r.id == "SLPM-12345" && !r.game &&
-          r.message == "This is another PlayStation 2 game, SLPM-12345 version 1.00. This download is for Other Game (Europe), SLES-99999 version 1.01.");
+          r.message == "This is another PlayStation 2 game, SLPM-12345 version 1.00 (NTSC, an .iso image). This download is for Other Game "
+                       "(Europe), SLES-99999 version 1.01.");
     // Unreadable: two bytes with a Unicode name, nothing there, not a PS2 disc.
     const fs::path tiny = root / fs::path(u8"\u4fdd\u5b58.bin");
     write(tiny, Bytes{9, 0});
@@ -479,6 +599,9 @@ void test_identify() {
         CHECK(r.message.find("incomplete") != std::string::npos && r.message.find("file MODULES/DATA.FPD lies past its end") != std::string::npos &&
               r.message.find("Copy your disc again") != std::string::npos && r.message.ends_with("."));
     }
+    // Another version that is also incomplete: the incomplete copy is what's said (and `missing` filled).
+    r = identify(root / "trimmed.iso", "", changed);
+    CHECK(r.exit == 2 && r.missing == std::vector<std::string>{"/MODULES/DATA.FPD"} && r.message.find("incomplete") != std::string::npos);
     const std::string_view expect4 = R"("game": "test", "truncated": true, "missing": ["/MODULES/DATA.FPD"]})";
     CHECK(identity_json(r).ends_with(expect4));
 
@@ -496,6 +619,10 @@ void test_identify() {
     odd.message = "a \"b\" c\\d\n";
     const std::string_view expect5 = R"("message": "a \"b\" c\\d\u000a")";
     CHECK(identity_json(odd).find(expect5) != std::string::npos);
+    // A disc's names are bytes: well-formed UTF-8 is kept, anything else becomes U+FFFD (the JSON stays valid).
+    odd.missing = {"/A\xff" "B", "/\xc3\xa9", "/\xe0\x80\x80", "/\xc3"};
+    const std::string_view expect6 = "\"missing\": [\"/A\\ufffdB\", \"/\xc3\xa9\", \"/\\ufffd\\ufffd\\ufffd\", \"/\\ufffd\"]";
+    CHECK(identity_json(odd).find(expect6) != std::string::npos);
     fs::remove_all(root, ec);
 
     // The real table: the launcher's build names (tools/player-kit/games.sh).
@@ -527,6 +654,18 @@ void test_args() {
     CHECK(refused({"game.iso", "--out"}, "--out needs a value"));
     CHECK(refused({"game.iso", "--all=1"}, "--all takes no value"));
     CHECK(refused({"game.iso", "two", "three"}, "unexpected argument \"three\""));
+    // Numbers in options: digits only, within 32 bits, else a usage error naming the option.
+    CHECK(cli::parse_number("per-file", "200") == 200);
+    CHECK(cli::parse_number("base", "0x100000", 16) == 0x100000 && cli::parse_number("base", "FFFFFFFF", 16) == 0xffffffffu);
+    for (const std::string_view text : {"", "abc", "-1", "4294967296", "12x", " 1", "0x"}) {
+        bool usage = false;
+        try {
+            (void)cli::parse_number("per-file", text, text.starts_with("0x") ? 16 : 10);
+        } catch (const cli::UsageError& e) {
+            usage = std::string_view(e.what()).starts_with("--per-file takes a ");
+        }
+        CHECK(usage);
+    }
 }
 
 }  // namespace

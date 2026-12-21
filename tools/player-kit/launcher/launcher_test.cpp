@@ -105,6 +105,14 @@ void test_version() {
         const auto answer = newest_release(asset("https://example.invalid/file", size), "v", "Kit-");
         CHECK(answer && !*answer);
     }
+    for (const char* state : {"\"starter\"", "null", "\"uploaded\""}) {
+        auto body = asset("https://example.invalid/file", "1");
+        body.insert(body.size() - 4, std::string(",\"state\":") + state);
+        const auto answer = newest_release(body, "v", "Kit-");
+        CHECK(answer && answer->has_value() == (std::string_view(state) == "\"uploaded\""));
+    }
+    const auto empty = newest_release(asset("https://example.invalid/file", "0"), "v", "Kit-");
+    CHECK(empty && !*empty);
     // GitHub's checksum of the asset: kept (lower case) when it is a SHA-256, the asset
     // skipped when it is there but isn't one, nothing when GitHub gave none.
     {
@@ -571,12 +579,35 @@ void test_ios() {
           (*cue_files)[1] == "Toy Commander (USA) (Track 01).bin" && (*cue_files)[3] == "Toy Commander (USA) (Track 03).bin");
     const auto plain = disc_files("/discs/game.CUE", "file track 01.bin BINARY\nFILE track02.bin BINARY\nFILE track02.bin BINARY\n");
     CHECK(plain && plain->size() == 3 && (*plain)[0] == "game.CUE" && (*plain)[1] == "track 01.bin" && (*plain)[2] == "track02.bin");
-    const char* gdi = "3\r\n1 0 4 2352 track01.bin 0\r\n2 756 0 2352 \"track 02.raw\" 0\r\n3 45000 4 2352 track03.bin 0\r\n";
+    const char* gdi = "3\r\n1 0 4 2352 track01.bin 0\r\n2 756 0 2352 \"track 02.raw\" 0\r\n3 45000 4 2352 track 03.bin 0\r\n";
     const auto gdi_files = disc_files("disc.gdi", gdi);
-    CHECK(gdi_files && gdi_files->size() == 4 && (*gdi_files)[2] == "track 02.raw" && (*gdi_files)[3] == "track03.bin");
+    CHECK(gdi_files && gdi_files->size() == 4 && (*gdi_files)[2] == "track 02.raw" && (*gdi_files)[3] == "track 03.bin");
     CHECK(!disc_files("disc.gdi", "3\n1 0 4 2352 track01.bin 0\n").has_value());  // says 3, lists 1
     CHECK(!disc_files("disc.gdi", "1\n1 0 4\n").has_value());
+    std::string oversized_gdi = "100\n";
+    for (int i = 1; i <= 100; ++i)
+        oversized_gdi += std::to_string(i) + " 0 4 2352 track.bin 0\n";
+    CHECK(!disc_files("disc.gdi", oversized_gdi));
+    CHECK(!disc_files("disc.gdi", "1\n1 0 0 2048 track.bin 0\n"));
+    CHECK(!disc_files("disc.gdi", "1\n1 4294967296 4 2352 track.bin 0\n"));
+    CHECK(!disc_files("disc.gdi", "1\n\"1\" 0 4 2352 track.bin 0\n"));
+    CHECK(!disc_files("disc.cue", "FILE track.bin BINARY\nREM malformed" + std::string(1, '\0')));
+    CHECK(disc_files("disc.gdi", "1\n1\t0 4 2048 \"track one.bin\" 4294967296\n").has_value());
     CHECK(!disc_files("disc.cue", "REM nothing\n").has_value());
+    // A track name that isn't UTF-8 (a legacy code page's byte): an error, not an exception.
+    {
+        bool threw = false;
+        std::expected<std::filesystem::path, std::string> legacy;
+        try {
+            legacy = resolve_disc_track_reference(std::filesystem::temp_directory_path(), "Piste \xE9.bin");
+        } catch (...) {
+            threw = true;
+        }
+        CHECK(!threw && !legacy.has_value());
+    }
+    CHECK(!disc_files("disc.cue", "FILE \"track.bin\"BINARY\n").has_value());
+    const auto windows_path = disc_files("disc.cue", "FILE Tracks\\Track One.bin BINARY\n");
+    CHECK(windows_path && *windows_path == (std::vector<std::string>{"disc.cue", "Tracks/Track One.bin"}));
     CHECK(!disc_files("disc.cue", "FILE \"../elsewhere.bin\" BINARY\n").has_value());
     CHECK(!disc_files("disc.cue", "FILE \"/etc/passwd\" BINARY\n").has_value());
     CHECK(!disc_files("disc.cue", "FILE \"C:\\\\x.bin\" BINARY\n").has_value());
@@ -592,6 +623,13 @@ void test_ios() {
     CHECK(already_there(remote, "game.cue", 1234) && !already_there(remote, "game.cue", 1235));
     CHECK(already_there(remote, "track01.bin", 700000000) && !already_there(remote, "track02.bin", 1));
     CHECK(parse_remote_files("not json").empty());
+    Install transfer_record;
+    transfer_record.installed = 1;
+    transfer_record.transfer_fingerprint = "saved fingerprint";
+    const auto restored_record = parse_install(format_install(transfer_record));
+    CHECK(restored_record && matches_transfer(*restored_record, "saved fingerprint"));
+    const auto legacy_record = parse_install("installed=1\ndisc=disc.cue\n");
+    CHECK(legacy_record && !matches_transfer(*legacy_record, "saved fingerprint"));
 
     // The bundle identifier, the iOS kit's layout and the remembered install.
     CHECK(make_bundle_id("toycommander", 0x0a1b2c3du) == "io.github.qilinrecomp.toycommander.r0a1b2c3d");

@@ -12,6 +12,8 @@
 
 #include <cstdint>
 #include <span>
+#include <filesystem>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -50,6 +52,11 @@ struct VuBranchPatch {
 // loaded ELF (the tables are read from it).
 std::vector<VuBranchPatch> vu_branch_patches(std::span<const uint8_t> code, uint32_t code_base,
                                              std::span<const uint8_t> image, uint32_t image_base);
+
+// Removes from `out` the translations (vu0_/vu1_ + 16 hex digits + .cpp) an earlier `qilin vu` wrote that `kept` (this
+// run's program names) doesn't name: the build compiles every .cpp in the folder, and a program of an earlier run
+// (--scan-disc's, or the other game's) stayed in it for good. Returns how many were removed.
+size_t remove_stale_vu_files(const std::filesystem::path& out, const std::set<std::string>& kept);
 
 // qilin vu <game> [--out <dir>] [--disasm] [--scan-disc] [--all-entries]
 int cmd_vu(const cli::Args& args);

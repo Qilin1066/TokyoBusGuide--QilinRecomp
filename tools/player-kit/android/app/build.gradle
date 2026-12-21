@@ -1,0 +1,49 @@
+plugins { id 'com.android.application' }
+def deviceBuilder = providers.gradleProperty('qilinDeviceBuilder').getOrElse('device-builder')
+def title = providers.gradleProperty('qilinTitle').getOrElse('Tokyo Bus Guide')
+android {
+    namespace 'io.github.qilin1066.tokyobus'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    ndkVersion '29.0.14206865'
+    if (providers.gradleProperty('qilinNdk').isPresent()) ndkPath providers.gradleProperty('qilinNdk').get()
+    defaultConfig {
+        // One app for both games (DeviceRecipe.GAMES), the disc telling which. It keeps the id of the
+        // Tokyo Bus Guide app from before, so it installs over that one (its saves and disc kept:
+        // DeviceBuild.adoptSingleGameInstall); the old Tokyo Bus Guide 2 app is another app and stays.
+        applicationId 'io.github.qilin1066.tokyobus1.device'
+        resValue 'string', 'app_name', title
+        minSdk 33
+        targetSdk 35
+        // From the release's version, x.y.z as x*1000000 + y*1000 + z: each release
+        // installs over the one before it.
+        versionCode providers.gradleProperty('qilinVersionCode').getOrElse('1').toInteger()
+        versionName providers.gradleProperty('qilinVersion').getOrElse('development')
+        // arm64-v8a for phones; x86_64 only for CI's self-test APK, which the emulator runs natively
+        ndk { abiFilters providers.gradleProperty('qilinAbi').getOrElse('arm64-v8a') }
+    }
+    // The release key, the same for every release, from the
+    // environment CI sets from its secrets; without it the release APK is unsigned.
+    def keystore = System.getenv('QILIN_KEYSTORE')
+    if (keystore) {
+        signingConfigs {
+            release {
+                storeFile file(keystore)
+                storePassword System.getenv('QILIN_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('QILIN_KEY_ALIAS')
+                keyPassword System.getenv('QILIN_KEY_PASSWORD')
+            }
+        }
+        buildTypes.release.signingConfig signingConfigs.release
+    }
+    buildFeatures { buildConfig true }
+    sourceSets.main.assets.srcDir rootProject.file("${deviceBuilder}/assets")
+    sourceSets.main.jniLibs.srcDir rootProject.file("${deviceBuilder}/jniLibs")
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += ['**/*.so']
+        }
+    }
+}
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }

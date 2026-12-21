@@ -22,6 +22,7 @@
 // put(): a producer that paces itself by the card (audio_pacer.hpp) hands its
 // blocks to the stream as they are: nothing is steered or dropped, and the
 // card's requests are watched for finding the queue short (underruns).
+// Switching between push and put discards the previous mode's backlog.
 //
 // Nothing here stops the game: with no playback device at the start, or one
 // that fails or is unplugged later, the sound given is let go, the output says
@@ -32,6 +33,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <chrono>
@@ -51,17 +53,22 @@ public:
 
     size_t size() const { return queued_; }
     bool playing() const { return playing_; }
-    void set_limits(size_t target_frames, size_t cap_frames) { target_ = std::max(size_t{1}, target_frames), cap_ = std::max(cap_frames, target_); }
+    void set_limits(size_t target_frames, size_t cap_frames) {
+        target_ = std::max(size_t{1}, target_frames);
+        cap_ = std::max(cap_frames, target_);
+        if (queued_ > cap_) advance(queued_ - retain_frames());
+    }
 
     // Add sound. Over the cap, the oldest goes, down to the target.
     size_t push(const int16_t* lr, size_t frames) {
         if (!frames) return 0;
         size_t dropped = 0;
         if (frames > cap_ || queued_ > cap_ - frames) {
-            dropped = queued_ + frames - target_;
-            if (frames >= target_) {
-                lr += (frames - target_) * 2;
-                frames = target_;
+            const size_t retain = retain_frames();
+            dropped = queued_ + frames - retain;
+            if (frames >= retain) {
+                lr += (frames - retain) * 2;
+                frames = retain;
                 head_ = queued_ = 0;
             } else {
                 advance(dropped);
@@ -92,6 +99,7 @@ public:
     size_t drain(size_t frames, bool& ran_dry, Sink&& sink) {
         ran_dry = false;
         if (!frames) return 0;
+        last_request_ = frames;
         if (!playing_) {
             // An oversized callback can exceed the queue's capacity after
             // a device change. Start with available audio in that case.
@@ -113,12 +121,18 @@ public:
         });
     }
 
-    void clear() { head_ = queued_ = 0, playing_ = false; }
+    void clear() { last_request_ = head_ = queued_ = 0, playing_ = false; }
 
 private:
     std::vector<int16_t> data_;
     size_t head_ = 0, queued_ = 0;  // in stereo frames
     size_t target_, cap_;
+    size_t last_request_ = 0;
+
+    size_t retain_frames() const {
+        // A trim must leave enough to start the most recent callback.
+        return last_request_ <= cap_ ? std::max(target_, last_request_) : target_;
+    }
     bool playing_ = false;
 
     size_t capacity() const { return data_.size() / 2; }
@@ -179,6 +193,9 @@ public:
     std::string keep_playing();
     // Tests: the device stops asking for sound, as an unplugged one does.
     void stop_device_for_test();
+    // SDL removed device `which` (its event watch, any thread): if the stream plays on it, it is
+    // moved to the system's default at the next ready().
+    void device_removed(uint32_t which);
     // The device stopped (true) or playing again: for an app sent to the
     // background (iPadOS). A device opened again meanwhile stays as asked.
     void set_paused(bool paused);
@@ -214,12 +231,19 @@ public:
     PacedStats take_paced_stats();
 
 private:
+    enum class QueueMode { idle, pushing, paced };
+    bool switch_mode(QueueMode mode);  // lifecycle and stream locks held
+    bool set_stream_rate(unsigned rate);  // lifecycle and stream locks held
     void feed(SDL_AudioStream* stream, int additional, int total);
-    bool try_open();  // construction or device_mutex_ held; no callback until resume
+    bool try_open();  // construction or device_mutex_ held
+    SDL_AudioStream* start_stream(uint32_t device);
+    void adopt_stream(SDL_AudioStream* replacement);
+    void try_preferred_device();
     void close();     // device_mutex_ held; destroy waits for the callback
     bool ready();     // device_mutex_ held: a stream to play on, looked after first
     void check_alive();  // device_mutex_ held
-    void lost(const char* why);  // device_mutex_ held: a call of SDL's failed on the stream
+    void follow_device_period();  // device_mutex_ held, before taking the stream lock
+    void lost(const char* why, bool with_sdl_error = true);  // device_mutex_ held, stream unlocked
     void unavailable(const char* reason);
     void mark_failed(const char* reason);
     void note(std::string text);
@@ -231,19 +255,29 @@ private:
     std::atomic<uint64_t> outage_us_{0};
 
     SDL_AudioStream* stream_ = nullptr;
+    std::atomic<SDL_AudioStream*> callback_stream_{nullptr};
+    uint64_t preferred_probe_ns_ = 0;
     std::string device_;          // the device asked for by name; empty: the default
     std::string using_;           // the device asked for by name and opened; empty: the default
     bool device_missing_ = false;  // it wasn't there (reported once)
-    bool fallback_ = false;        // the named device stopped: the default for the rest of the run
+    bool fallback_ = false;  // keep trying the default after a named device is lost
     std::atomic<uint64_t> feeds_{0};  // the device's callbacks so far
+    // The device the stream plays on (SDL's id, 0 with none), and whether SDL has said it was
+    // removed (an event watch, audio.cpp): a device chosen by name and unplugged goes on taking
+    // sound and throwing it away, so its callback alone never shows the loss.
+    std::atomic<uint32_t> stream_device_{0};
+    std::atomic<bool> removed_{false};
     uint64_t feeds_seen_ = 0, checked_ns_ = 0;  // check_alive's own
     unsigned silent_ = 0;
-    unsigned rate_ = 0;
+    const unsigned paced_rate_;          // the producer-paced format requested at construction
+    unsigned requested_rate_;           // the latest producer format, including while unavailable
+    unsigned rate_ = 0;                  // the live stream format
     double target_ms_ = kTargetMs, device_period_ms_ = 0;
     double smoothed_ms_ = kTargetMs, ratio_ = 1.0;  // the pushing thread's own
     // SDL stream lock protects the queue, format and resampler state, including callbacks.
     float gain_ = 1.0f;
     AudioQueue queue_{0, 0};
+    QueueMode mode_ = QueueMode::idle;
     std::atomic<uint64_t> sum_us_{0}, dropped_us_{0};
     std::atomic<uint32_t> max_us_{0}, pushes_{0}, empty_{0}, dropped_{0}, ratio_ppm_{1000000}, callbacks_{0};
 
@@ -266,6 +300,7 @@ private:
 // 0.5% faster when over, slower when under; 0.4% per target's worth of error,
 // so 40 ms too much drains in about 10 s.
 inline double audio_rate_ratio(double smoothed_ms, double target_ms) {
+    if (!std::isfinite(smoothed_ms) || !std::isfinite(target_ms) || target_ms <= 0.0) return 1.0;
     const double err = (smoothed_ms - target_ms) / target_ms;
     return 1.0 + std::clamp(0.004 * err, -0.005, 0.005);
 }

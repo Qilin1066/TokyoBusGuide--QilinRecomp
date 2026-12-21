@@ -85,7 +85,7 @@ dropped, upper case); a sound module nobody registered says so.
 **IOP heap 0x80000003** (tbg2): 1 alloc(size) -> address (64-byte blocks in 0x100000-0x1F0000), 2 free.
 
 **cdvd** (libcdvd at tbg1 0x147560..0x14a400): 0x80000592 init (-> 1). 0x80000593 S-commands: 1 ReadClock (BCD,
-host local time), 3 disk type (0x14 DVD / 0x12 CD by size), 4 error, 5 tray, 0xC status (0x0A paused), 0x16 break,
+the console's clock: the settings' [console] time_zone, as the memory card's dates), 3 disk type (0x14 DVD / 0x12 CD by size), 4 error, 5 tray, 0xC status (0x0A paused), 0x16 break,
 0x22 mmode, 0x23 thread priority. 0x80000595 N-commands: 1 **Read** {lsn, sectors, EE buffer, mode (data pattern
 @0xE must be 0: 2048-byte sectors), EE align record @0x10, EE word @0x14}: the data is written straight to the
 buffer and the align record's two size words zeroed (the end function 0x147780 then has nothing to fix up); answered
@@ -102,13 +102,20 @@ called by the game at 0x1985e0): {lsn, sectors, buffer} x up to 64 ending with l
 IOP memory; answered after the chain's read time. Stream reads (N-command 9, `sceCdSt*`): tbg1's wrappers are
 unreachable from its code, tbg2 uses only N-commands 1 and 0xE: still fatal if used.
 
+The disc image is opened at the first disc access (after main.cpp has read SYSTEM.CNF and the boot ELF from it). No
+image, one that can't be opened as ISO 9660, a read (Read, ReadChain, fileio) past the image's end and an image the
+host can't read are fatal: the game's own disc is always in the drive here, so "no disc" or "not ready" would only
+leave the game waiting with nothing said. A seek past the end sets error 0x20.
+
 `Disc` reads the ISO (64-bit offsets), finds paths case-insensitively with or without ";1", caches directories; the
 sound part can use `iop.cdvd().disc()` for its streaming (`find`, `read`).
 
 **fileio 0x80000001**: tbg1 (old protocol, libkernel at 0x145f00..): 0 open {mode, ?, name[1024] @8}, 1 close {fd},
 2 read {fd, buf, size, EE align record} (align record zeroed as above), 3 write {fd, buf, size, head, head[16]}
 (only tty: -> the log), 4 lseek {fd, offset, whence}, 0xFF init. cdrom0: from the disc, tty: to the log, host0:
--> -19 (no such device), rom0:ROMVER (below), anything else fatal. **tbg2** (libkernl "3000"): called at boot for
+-> -19 (no such device), rom0:ROMVER (below); any other device (or none) -> -19, as ioman answers. A disc read is
+answered after the drive's time for the whole sectors it reads (`read_cycles`), as in the 3000 protocol: the old
+protocol's RPC is synchronous, so the EE thread waits as it would for the console's drive. **tbg2** (libkernl "3000"): called at boot for
 `rom0:ROMVER` (libgraph's date check: `atoi` of the date must be > 20010608) and `cdrom0:\SYSTEM.CNF;1`; the game's
 own data goes through sceCd. 0xFF init {EE completion area, its second block} -> "3000" + mode 0 (one completion
 block; the version check at 0x10bd70 needs both). Every request starts {semaphore, EE result address, result size
@@ -155,7 +162,14 @@ directories, files are files, so players can copy saves by hand. Free space is c
 clusters, two entries per cluster, 8000 free on an empty card). Times come from the host files. Before the first
 change in a run (a folder or file made, a write, a rename, a delete, a format) `MemoryCards::set_before_change`'s
 callback runs: main.cpp's copies the card into the saves' history (`save_history.hpp`, docs/settings.md); if it fails
-the change is refused with -5 (denied), and asked again at the next change.
+the change is refused with -5 (denied), and asked again at the next change. A file is never written in place: a
+handle's first write (or an open with the create flag over an existing file, which empties it) works on a copy,
+`Config::memory_cards/.qilin-mc-pending-<port>-<n>`, flushed to the disk and renamed over the file at sceMcClose or
+sceMcFlush; every handle's reads and seeks see the copy meanwhile. An I/O error or a full card closes the handle and
+drops its copy (the file keeps its last save); so does the end of the run with the handle still open, and a copy a
+killed run left is dropped when mcserv next starts. An IOP reboot keeps what was written (the copies are renamed).
+Names the host can't store as they are (control characters, `\ / : * ? " < > |`, bytes that aren't UTF-8) are
+answered -4 (no entry).
 
 **mcxserv 0x80000420** (tbg1, PocketStation): init answers the versions (0x201); every other request answers -10
 (no device).

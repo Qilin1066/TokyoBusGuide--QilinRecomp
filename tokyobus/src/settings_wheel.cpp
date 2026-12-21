@@ -49,6 +49,18 @@ std::string num(float x) {
     return b;
 }
 
+// A free text value (moza_sdk's path) as the file reads it back (settings.cpp's rule): in double quotes, a quote in it
+// doubled, when it has a # (else a comment), opens with a quote, or begins or ends with white space.
+std::string quoted(std::string v) {
+    for (char& ch : v)
+        if (ch == '\n' || ch == '\r') ch = ' ';
+    const auto space = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\v' || ch == '\f'; };
+    if (v.find('#') == std::string::npos && (v.empty() || (v.front() != '"' && !space(v.front()) && !space(v.back())))) return v;
+    std::string out = "\"";
+    for (char ch : v) out += ch == '"' ? std::string("\"\"") : std::string(1, ch);
+    return out + "\"";
+}
+
 int button_index(std::string_view name) {
     for (unsigned i = 0; i < kWheelButtonCount; ++i)
         if (name == kNames[i]) return static_cast<int>(i);
@@ -131,9 +143,11 @@ bool set_wheel_setting(WheelSettings& s, std::string_view key, std::string_view 
         error = std::string(key) + ": " + what;
         return false;
     };
-    auto binding = [&](WheelBinding& b) {
+    auto binding = [&](WheelBinding& b, bool analog = false) {
         WheelBinding p = WheelBinding::parse(value);
         if (p.empty() && value != "none" && !value.empty()) return bad("none, button:<device>:<n>, axis:<device>:<n>:<dir> or hat:<device>:<n>:<dir>");
+        if (analog && !p.empty() && (p.kind != WheelBinding::Kind::axis || p.value != 0))
+            return bad("none or an analog axis (axis:<device>:<n>:0)");
         b = p;
         return true;
     };
@@ -156,7 +170,7 @@ bool set_wheel_setting(WheelSettings& s, std::string_view key, std::string_view 
         return true;
     };
     if (key == "enabled") return boolean(s.enabled);
-    if (key == "steering") return binding(s.steering);
+    if (key == "steering") return binding(s.steering, true);
     if (key == "angle_source") {
         if (value != "axis" && value != "moza") return bad("axis or moza");
         s.angle_source = value;
@@ -173,7 +187,7 @@ bool set_wheel_setting(WheelSettings& s, std::string_view key, std::string_view 
         const std::string_view base = p == &s.accelerator ? "accelerator" : "brake";
         if (!key.starts_with(base)) continue;
         const std::string_view rest = key.substr(base.size());
-        if (rest.empty()) return binding(p->axis);
+        if (rest.empty()) return binding(p->axis, true);
         if (rest == "_rest") return real(p->rest, -1, 1, "-1 to 1 (axis reading)");
         if (rest == "_full") return real(p->full, -1, 1, "-1 to 1 (axis reading)");
         if (rest == "_deadzone_low") return percent(p->deadzone_low);
@@ -215,7 +229,7 @@ std::string wheel_settings_text(const WheelSettings& s) {
     t += "# The wheel's axis (none: the first wheel there is), or MOZA's physical angle (angle_source = moza).\n";
     line("steering", s.steering.text());
     line("angle_source", s.angle_source);
-    line("moza_sdk", s.moza_sdk);
+    line("moza_sdk", quoted(s.moza_sdk));
     t += "# Degrees the wheel turns lock to lock (as its own software is set), and how many of them give the\n"
          "# game's full lock; a dead zone (degrees) at the centre; the centre's reading.\n";
     line("rotation", num(s.rotation));

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 #include "qilin/rt/report.hpp"
 
@@ -32,7 +33,10 @@ std::vector<uint32_t> table(const Reader& r, uint32_t chunk, const char* type) {
     if (max > 0xffff) qilin::rt::fatal("HD bank: %s chunk claims %u entries", type, max + 1);
     for (uint32_t i = 0; i <= max; ++i) {
         const uint32_t o = r.u32(chunk + 16 + 4 * i);
-        out.push_back(o == kNone ? kNone : chunk + o);
+        // In 64 bits: a damaged offset near 4 GiB wrapped to one inside the bank, read as an entry silently.
+        const uint64_t at = uint64_t{chunk} + o;
+        if (o != kNone && at >= r.d.size()) qilin::rt::fatal("HD bank: %s entry %u at 0x%llx is past the end (0x%zx bytes)", type, i, static_cast<unsigned long long>(at), r.d.size());
+        out.push_back(o == kNone ? kNone : static_cast<uint32_t>(at));
     }
     return out;
 }
@@ -94,12 +98,12 @@ HdBank HdBank::parse(std::span<const uint8_t> hd) {
         Program p;
         if (o != kNone) {
             p.present = true;
-            const uint32_t splits = o + r.u32(o);
+            const uint64_t splits = uint64_t{o} + r.u32(o);  // (64 bits: no wrap back into the bank)
             const unsigned n = r.u8(o + 4), size = r.u8(o + 5);
             if (n && size < 20) qilin::rt::fatal("HD bank: program at 0x%x has %u-byte split blocks", o, size);
             p.volume = r.u8(o + 6), p.pan = centred(r.u8(o + 7)), p.transpose = r.s8(o + 8), p.detune = r.s8(o + 9);
             for (unsigned i = 0; i < n; ++i) {
-                const uint32_t s = splits + i * size;
+                const size_t s = static_cast<size_t>(std::min<uint64_t>(splits + uint64_t{i} * size, SIZE_MAX));
                 Split sp;
                 sp.sample_set = r.u16(s), sp.low = r.u8(s + 2), sp.high = r.u8(s + 4);
                 sp.bend_low = r.u16(s + 6), sp.bend_high = r.u16(s + 8);

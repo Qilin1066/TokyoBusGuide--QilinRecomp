@@ -180,7 +180,8 @@ WheelForce LgDev::force() {
         if (!e.used || !e.playing) continue;
         const int32_t duration = s32(e.p.data() + 4);
         const double ms = static_cast<double>(t - std::min(t, e.start)) * 1000.0 / static_cast<double>(kEeHz);
-        if (duration >= 0 && ms >= duration + s32(e.p.data() + 8)) {
+        // (In 64 bits: the game's duration and start delay are its own words, and their sum can pass 2^31.)
+        if (duration >= 0 && ms >= static_cast<double>(int64_t{duration} + s32(e.p.data() + 8))) {
             e.playing = false;  // finished
             continue;
         }
@@ -200,6 +201,13 @@ void LgDev::call(RpcCall& c) {
         wheel = input_;
     }
     auto ok = [&] { c.ret(0, 0); };
+    // The fields read or written in bulk (positions, effects) need the record to reach them: a shorter request or
+    // receive buffer stops the game rather than reading or writing past it.
+    auto need = [&](size_t send, size_t recv) {
+        if (c.send.size() < send || c.recv.size() < recv)
+            rt::fatal("IOP: lgdev function 0x%x with %zu bytes sent and %zu to receive (it needs %zu and %zu)", c.fn,
+                      c.send.size(), c.recv.size(), send, recv);
+    };
     switch (c.fn) {
     case 0x0C:  // lgDevInit {.., @0x5c EE hint word}: [4] the driver's version
         hint_address_ = c.arg(0x5C) & 0x1FFFFFFF;
@@ -240,6 +248,7 @@ void LgDev::call(RpcCall& c) {
         return;
     }
     case 0x06: {  // lgDevRead / lgDevARead(handle @8, mode @0x60) -> position @0x70
+        need(0, 0x70 + 0x18);
         const auto pos = position(valid_handle(c.arg(8)) ? wheel : WheelState{});
         std::memcpy(c.recv.data() + 0x70, pos.data(), pos.size());
         c.ret(0, valid_handle(c.arg(8)) && wheel.connected ? 0 : kNoDevice);
@@ -248,6 +257,7 @@ void LgDev::call(RpcCall& c) {
     case 0x0E: {  // lgDevReadMulti(count @0x5c, handles @8+4i, modes @0x60+4i) -> positions @0x70+0x18i
         const uint32_t n = c.arg(0x5C);
         if (n < 1 || n > 4) { c.ret(0, kBadParameter); return; }
+        need(0, 0x70 + 0x18 * n);
         bool all = true;
         for (uint32_t i = 0; i < n; ++i) {
             const bool v = valid_handle(c.arg(8 + 4 * i)) && wheel.connected;
@@ -260,6 +270,7 @@ void LgDev::call(RpcCall& c) {
     }
     case 0x07: {  // lgDevDownloadForceEffect(handle @8, effect @0x70) -> effect id @0x18
         if (!valid_handle(c.arg(8))) { c.ret(0, kNoDevice); return; }
+        need(0x70 + sizeof(Effect::p), 0);
         if (c.send[0x70] > 7) rt::fatal("IOP: lgdev force effect of type %u is not implemented", c.send[0x70]);
         const auto it = std::ranges::find_if(effects_, [](const Effect& e) { return !e.used; });
         if (it == effects_.end()) { c.ret(0, kBadParameter); return; }
@@ -273,6 +284,7 @@ void LgDev::call(RpcCall& c) {
     case 0x0D: {  // lgDevUpdateForceEffect(effect id @0x18, effect @0x70)
         Effect* e = effect(c.arg(0x18));
         if (!e) { c.ret(0, kBadParameter); return; }
+        need(0x70 + sizeof(Effect::p), 0);
         if (c.send[0x70] > 7) rt::fatal("IOP: lgdev force effect of type %u is not implemented", c.send[0x70]);
         std::memcpy(e->p.data(), c.send.data() + 0x70, e->p.size());
         ok();

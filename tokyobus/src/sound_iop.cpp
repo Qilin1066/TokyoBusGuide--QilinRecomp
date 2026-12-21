@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "cdvd.hpp"
+#include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 #include "sound_pcm.hpp"
 #include "sound_snd2.hpp"
@@ -49,7 +50,7 @@ public:
 private:
     void open() {
         if (!disc_.is_open() && !disc_.open(image_))
-            qilin::rt::fatal("sound: cannot open the disc image %s", image_.string().c_str());
+            qilin::rt::fatal("sound: cannot open the disc image %s", qilin::utf8_path(image_).c_str());
     }
     std::filesystem::path image_;
     std::mutex m_;
@@ -75,6 +76,10 @@ private:
 
 struct SoundModules::Impl {
     explicit Impl(iop::Iop& i) : iop(i), disc(i.config().disc), side(i), system(disc) { system.set_iop(&side); }
+    // The stream worker's jobs (bank loads, read-ahead) run on the servers: they finish before the servers go.
+    ~Impl() { system.stop_worker(); }
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
     iop::Iop& iop;
     IsoDisc disc;
     IopSide side;

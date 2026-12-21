@@ -44,9 +44,17 @@ def sources_hash() -> str:
 
 
 def compile_one(src: pathlib.Path, out: pathlib.Path, extra=()) -> bytes:
-    subprocess.run([glslang(), "-V", "--target-env", "vulkan1.3", *extra, "-o", str(out), str(src)],
-                   check=True, stdout=subprocess.DEVNULL)
-    return out.read_bytes()
+    # glslangValidator writes its errors to standard output: kept and shown when it fails, not thrown away with a bare
+    # "returned non-zero exit status". The last shader's output is removed first so that it is never taken for this one.
+    out.unlink(missing_ok=True)
+    run = subprocess.run([glslang(), "-V", "--target-env", "vulkan1.3", *extra, "-o", str(out), str(src)],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+    if run.returncode:
+        sys.exit(f"{glslang()} failed on {src.name} {' '.join(extra)}:\n{run.stdout}")
+    binary = out.read_bytes()
+    if not binary or len(binary) % 4:
+        sys.exit(f"{src.name}: the compiler's output isn't whole SPIR-V words ({len(binary)} bytes)")
+    return binary
 
 
 def check() -> int:

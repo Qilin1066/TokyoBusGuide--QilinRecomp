@@ -57,6 +57,13 @@ constexpr bool is_padding(uint32_t w) { return w == 0; }
 
 }  // namespace
 
+void Cfg::set_port_entries(std::span<const uint32_t> entries) {
+    for (const uint32_t a : entries) {
+        if (!is_start(a)) throw std::runtime_error(std::format("the port's entry 0x{:08x} is not a function start", a));
+        port_.insert(a);
+    }
+}
+
 Cfg::Cfg(const ps2::LoadedImage& image) : image_(&image) {
     if (image.code.empty()) throw std::runtime_error("the ELF has no executable range");
     lo_ = image.code.front().begin;

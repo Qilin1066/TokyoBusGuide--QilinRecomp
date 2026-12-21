@@ -30,6 +30,7 @@ public:
     bool supported() const { return supported_; }
     // The picture's width over 4:3's (1: 4:3), set from the settings (any thread).
     void set_factor(float f) { factor_.store(supported_ ? f : 1.0f, std::memory_order_relaxed); }
+    void set_draw_distance(unsigned multiplier) { draw_distance_.store(multiplier, std::memory_order_relaxed); }
     float factor() const { return factor_.load(std::memory_order_relaxed); }
     // After a VU program ran on `unit` from instruction `pc` (MSCAL/MSCALF; the guest's thread).
     void after_vu_run(qilin::rt::vu::Vu& vu, unsigned unit, uint32_t pc);
@@ -43,6 +44,9 @@ public:
 
 private:
     bool supported_ = false;
+    bool sequel_ = false;
+    bool distance_logged_ = false;
+    std::atomic<unsigned> draw_distance_{1};
     std::atomic<float> factor_{1.0f};
     bool vu1_flat_ = false;
 };

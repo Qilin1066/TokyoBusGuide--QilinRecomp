@@ -67,6 +67,13 @@ public:
 
 private:
     static void xgkick(Vu& vu, uint32_t qword);
+    std::vector<qilin::rt::ee::U128> wrapped_;  // a kicked packet that wraps past the memory's end, put together
+
+public:
+    // The length of the GIF packet XGKICK sends from `start` (tests; vu_programs.cpp).
+    static size_t packet_qwords(const qilin::rt::ee::U128* mem, size_t n, size_t start);
+
+private:
     [[noreturn]] void unknown(unsigned unit, uint32_t pc);
     bool holds(unsigned unit, const ProgramEntry& p) const;
 

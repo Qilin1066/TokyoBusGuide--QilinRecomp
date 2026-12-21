@@ -9,7 +9,7 @@ this project's side.
   one universal disk image, MoltenVK in the app, Apple's clang from the Command Line Tools).
 - **One download, both games.** `kit/game.txt` (`games.sh`, `write_game_txt`) names `games = tokyobus1; tokyobus2`,
   and each game's `kit/games/<game>.txt` gives its title, executable (`tokyobus_tbg1`, `tokyobus_tbg2`), boot file and
-  identify's build name. The input is a disc image (`input=file`, `input_extensions=iso`); `qilin identify` tells the
+  identify's build name. The input is a disc image (`input=file`, `input_extensions=iso,bin,cue`); `qilin identify` tells the
   games apart by `SYSTEM.CNF`'s `BOOT2` serial and checks the boot ELF's SHA-256. The steps are
   `{qilin} lift {input} --out {gen}` and `{qilin} vu {input} --out {gen}`; the game runs with the image as its
   argument (`run_args={input}`). The launcher's game name is also the game's data folder (`qilin/tokyobus1`,

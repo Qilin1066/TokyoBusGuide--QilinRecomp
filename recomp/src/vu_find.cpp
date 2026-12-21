@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -14,7 +15,9 @@
 
 #include "bytes.hpp"
 #include "identify.hpp"
+#include "out_file.hpp"
 #include "qilin/path.hpp"
+#include "unchecked.hpp"
 #include "vu.hpp"
 
 namespace qilin {
@@ -343,20 +346,73 @@ std::vector<FoundVu> vu_find(std::span<const uint8_t> bytes, uint32_t base, std:
 
 namespace {
 
-void write_text(const std::filesystem::path& p, const std::string& text) {
-    std::ofstream f(p, std::ios::binary);
-    f << text;
-    if (!f) throw std::runtime_error("can't write " + utf8_path(p));
-}
+// Whole or not at all, and an unchanged file left alone (out_file.hpp).
+void write_text(const std::filesystem::path& p, const std::string& text) { write_file_if_changed(p, text); }
 
 }  // namespace
 
+namespace {
+
+int vu_command(const cli::Args& a);
+
+}  // namespace
+
+size_t remove_stale_vu_files(const std::filesystem::path& out, const std::set<std::string>& kept) {
+    std::vector<std::filesystem::path> stale;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(out, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = utf8_path(it->path().filename());
+        if (name.size() != 4 + 16 + 4 || !(name.starts_with("vu0_") || name.starts_with("vu1_")) || !name.ends_with(".cpp")) continue;
+        if (!std::ranges::all_of(name.substr(4, 16), [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'); })) continue;
+        if (!kept.contains(name.substr(0, 20))) stale.push_back(it->path());
+    }
+    if (ec) throw std::runtime_error(std::format("can't list {}: {}", utf8_path(out), ec.message()));
+    for (const auto& p : stale) std::filesystem::remove(p);
+    return stale.size();
+}
+
+// An unchecked build's translation that stops says so with the disc's hashes (unchecked.hpp).
 int cmd_vu(const cli::Args& a) {
+    if (const auto out = a.option("out"); out && out->empty()) throw cli::UsageError("--out needs a folder");
+    if (!a.has("unchecked")) return vu_command(a);
+    try {
+        return vu_command(a);
+    } catch (const std::exception& e) {
+        // The error is the translation's: if the disc can't even be opened again to name it, that one is reported
+        // (the second error from open_game used to replace it).
+        const std::exception_ptr first = std::current_exception();
+        const std::filesystem::path disc = native_path(a.at(0));
+        std::string stop;
+        try {
+            const Game g = open_game(disc, true);
+            if (g.info) std::rethrow_exception(first);
+            stop = unchecked_stop(g, disc, "vu", e.what());
+        } catch (...) {
+            std::rethrow_exception(first);
+        }
+        std::println(stderr, "{}", stop);
+        return 1;
+    }
+}
+
+namespace {
+
+int vu_command(const cli::Args& a) {
     if (a.at(0).empty()) {
         std::println(stderr, "qilin vu: give the game (an .iso or a folder)");
         return 2;
     }
-    const Game g = open_game(native_path(a.at(0)));
+    // --unchecked: another version of either disc (unchecked.hpp), named before anything is translated.
+    const std::filesystem::path disc = native_path(a.at(0));
+    const Game g = open_game(disc, a.has("unchecked"));
+    if (!g.info) {
+        try {
+            std::println("{}", unchecked_notice(g, unchecked_game(g, disc, "vu")));
+        } catch (const UncheckedStop& e) {
+            std::println(stderr, "{}", e.what());
+            return 1;
+        }
+    }
     const ps2::LoadedImage& img = g.image;
     std::vector<uint32_t> refs;
     for (const auto& r : img.code) {
@@ -390,7 +446,7 @@ int cmd_vu(const cli::Args& a) {
         size_t scanned = 0;
         for (const disc::Entry& e : g.disc->files()) {
             if (e.size == 0 || e.size > (512ull << 20)) continue;  // the padding files (NULL.*, DUMMY.DAT)
-            if (g.info && disc::Disc::normalize(e.path) == disc::Disc::normalize("/" + std::string(g.info->elf))) continue;
+            if (disc::Disc::normalize(e.path) == g.cnf.elf) continue;
             std::vector<uint8_t> bytes(static_cast<size_t>(e.size));
             try {
                 g.disc->read(e, 0, bytes);
@@ -427,9 +483,11 @@ int cmd_vu(const cli::Args& a) {
     const auto out_dir = a.option("out");
     if (out_dir) std::filesystem::create_directories(native_path(*out_dir));
     size_t index = 0;
+    std::set<std::string> written;
     for (const FoundVu& f : found) {
         const uint64_t h = f.program.hash();
         const VuLifted l = vu_lift(f.program, opt);
+        written.insert(l.name);
         std::println("  {}  VU{} load 0x{:04x} size {:4} insns ({:5} bytes)  {} at 0x{:08x} in {} ({})", l.name, f.program.unit,
                      f.program.load, f.program.size(), f.program.size() * 8, f.form, f.address, f.where, f.note);
         std::println("      entries {}, delayed flag reads {}, Q/P read before landing {}, branches on a just-written VI {}, undefined {}",
@@ -472,9 +530,13 @@ int cmd_vu(const cli::Args& a) {
         table += "const qilin::rt::vu::ProgramEntry kVuPrograms[] = {\n" + rows + "};\n";
         table += std::format("const std::size_t kVuProgramCount = {};\n", index);
         write_text(native_path(*out_dir) / "vu_programs_table.cpp", table);
+        if (const size_t removed = remove_stale_vu_files(native_path(*out_dir), written))
+            std::println("removed {} translation(s) an earlier run left that this one has no program for", removed);
         std::println("wrote {} program(s) and vu_programs_table.cpp to {}", index, *out_dir);
     }
     return 0;
 }
+
+}  // namespace
 
 }  // namespace qilin

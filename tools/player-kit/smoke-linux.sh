@@ -23,6 +23,7 @@ set -eu
 tarball=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 floor=${2:-2.35}
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/smoke-flags.sh"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 fail() { echo "smoke test: $*" >&2; exit 1; }
@@ -37,7 +38,7 @@ kit="$top/kit"
 # line wins.
 setting() {  # <file> <name>
     [ -f "$1" ] || fail "no ${1#"$top"/}"
-    tr -d '\r' < "$1" | sed -n "s/^$2[[:space:]]*=[[:space:]]*//p" | tail -n 1
+    smoke_flag_value "$2" "$1" || true
 }
 title=$(setting "$kit/game.txt" title)
 exe=$(setting "$kit/games/tokyobus1.txt" exe)
@@ -47,8 +48,8 @@ exe=$(setting "$kit/games/tokyobus1.txt" exe)
 case $exe in *.exe) fail "game.txt's exe is $exe: no .exe on Linux" ;; esac
 [ "$(setting "$kit/game.txt" compiler)" = toolchain/zig/zig ] && [ "$(setting "$kit/game.txt" compiler_args)" = c++ ] ||
     fail "game.txt doesn't name zig as the compiler"
-[ "$(setting "$kit/game.txt" input)" = file ] && [ "$(setting "$kit/game.txt" input_extensions)" = iso ] ||
-    fail "game.txt's input isn't an .iso file"
+[ "$(setting "$kit/game.txt" input)" = file ] && [ "$(setting "$kit/game.txt" input_extensions)" = iso,bin,cue ] ||
+    fail "game.txt's input doesn't allow .iso, .bin and .cue files"
 for f in "Play $title" README.txt kit/qilin kit/build-flags.txt kit/files.txt kit/VERSION kit/icon.png kit/toolchain/zig/zig \
          kit/include/qilin/rt/ee.hpp kit/include/qilin/rt/vu.hpp kit/lib/libtokyobus_libs.a; do
     [ -f "$top/$f" ] || fail "no $f"
@@ -74,7 +75,20 @@ zig_version=$("$zig" c++ --version) || fail "the bundled zig doesn't run"
 printf '%s\n' "$zig_version" | head -1
 
 # build-flags.txt as the launcher reads it (build.cpp): `name = value`, $kit the kit.
-flag() { sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$kit/build-flags.txt" | sed "s|\\\$kit|$kit|g"; }
+flags_file="$kit/build-flags.txt"
+flag() { smoke_flag_value "$1" "$flags_file" || true; }
+default_game=$(smoke_flag_value game "$kit/game.txt" || true)
+compile_cc() (
+    compile_flags=$1
+    shift
+    smoke_build "$kit" "$default_game" "$compile_flags" '' "$zig" c++ "$@"
+)
+link_cc() (
+    link_game=$1
+    shift
+    smoke_build "$kit" "${link_game:-$default_game}" "$ldflags" "$libs" "$zig" c++ "$@"
+)
+
 cxxflags=$(flag cxxflags)
 native=$(flag native)
 ldflags=$(flag ldflags)
@@ -112,22 +126,27 @@ int main() {
 EOF
 cd "$scratch"
 # shellcheck disable=SC2086
-"$zig" c++ $cxxflags $native -c hello.cpp -o hello.o
+compile_cc "$cxxflags $native" -c hello.cpp -o hello.o
 # Without the kit's libs: they hold the game's own main (linked whole), which
 # the stand-in game below links.
 # shellcheck disable=SC2086
-"$zig" c++ $ldflags -o hello hello.o -lpthread
+compile_cc "$ldflags" -o hello hello.o -lpthread
 said=$(./hello) || fail "the compiled program failed (exit $?): $said"
 [ "$said" = "hello 48 odd" ] || fail "the compiled program said: $said"
 echo "compile, link and run: ok"
 
-# The kit's library with empty function tables: the launcher's link. Started
+# The kit's library with empty function tables and the game key `qilin lift`
+# writes (game_key.cpp, from its template: link_check.cpp defines no key, so
+# this fails to link without it, as the player's build would). Started
 # with no folder, the stand-in game stops at once with its usage (exit 2,
 # tokyobus/src/main.cpp), having loaded everything it links.
 # shellcheck disable=SC2086
-"$zig" c++ $cxxflags $native -c "$here/link_check.cpp" -o link_check.o
+compile_cc "$cxxflags $native" -c "$here/link_check.cpp" -o link_check.o
+sed 's/@QILIN_GAME_KEY@/tbg1/' "$here/../../recomp/src/game_key.cpp.in" > game_key.cpp
 # shellcheck disable=SC2086
-"$zig" c++ $ldflags -o "$exe" link_check.o $libs
+compile_cc "$cxxflags $native" -c game_key.cpp -o game_key.o
+# shellcheck disable=SC2086
+link_cc '' -o "$exe" link_check.o game_key.o
 set +e
 "./$exe" > run.txt 2>&1
 code=$?
@@ -143,9 +162,9 @@ if [ "${QILIN_ARM64_BASELINE_TEST:-0}" = 1 ]; then
 int main() { asm volatile("cntb x9" ::: "x9"); return 0; }
 EOF
     # shellcheck disable=SC2086
-    "$zig" c++ $cxxflags -mcpu=cortex_x3 -c sve-control.cpp -o sve-control.o
+    compile_cc "$cxxflags" -mcpu=cortex_x3 -c sve-control.cpp -o sve-control.o
     # shellcheck disable=SC2086
-    "$zig" c++ $ldflags -o sve-control sve-control.o
+    compile_cc "$ldflags" -o sve-control sve-control.o
     set +e
     (ulimit -c 0; qemu-aarch64 -cpu cortex-a53 ./sve-control) > sve-control.txt 2>&1
     code=$?

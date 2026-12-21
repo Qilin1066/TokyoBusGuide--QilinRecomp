@@ -24,6 +24,8 @@
 
 #include <cstdint>
 
+namespace qilin::rt::ee { union U128; }
+
 namespace tokyobus::dmac {
 
 enum Channel : unsigned { kVif0, kVif1, kGif, kIpuFrom, kIpuTo, kSif0, kSif1, kSif2, kSprFrom, kSprTo, kChannels };
@@ -47,6 +49,10 @@ void finish(unsigned ch);
 // From the VIFs: a stall ended (the channel goes on), PATH3 unmasked (a GIF transfer waiting starts).
 void vif_resumed(unsigned unit);
 void path3_unmasked();
+uint32_t gif_mode();
+uint32_t gif_status();
+void set_gif_mode(uint32_t value);
+void gif_write_fifo(const qilin::rt::ee::U128& value);
 
 // Transfers started on a channel since the start (TOKYOBUS_FPS: tbg2 never changes DISPFB, so its frames are counted
 // by its VIF1 chains, one a frame). Any thread.

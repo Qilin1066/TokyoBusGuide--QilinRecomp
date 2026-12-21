@@ -173,7 +173,11 @@ void SqPlayer::event(Sink& sink) {
         }
         if (type == 0x51) {
             if (len != 3) qilin::rt::fatal("SQ: a tempo event of %u bytes at 0x%zx", len, pos_);
-            const uint32_t t = uint32_t(byte()) << 16 | uint32_t(byte()) << 8 | byte();
+            // Three bytes, most significant first: read one statement each (the operands of | are unsequenced, so
+            // byte() calls in one expression could be made in any order).
+            uint32_t t = byte();
+            t = t << 8 | byte();
+            t = t << 8 | byte();
             if (t) us_per_quarter_ = t;
             return;
         }

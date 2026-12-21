@@ -11,13 +11,19 @@ namespace qilin {
 namespace {
 // tbg2's disc pads itself out with three files the game never reads (docs/disc-and-elf.md); its data are the two
 // packs. tbg1 has no padding, and its data are 3,700 files in folders: a folder of it is not checked file by file.
+// Where a player reports a version of either disc this port isn't made for.
+constexpr std::string_view kIssues = "https://github.com/Qilin1066/TokyoBusGuide--QilinRecomp/issues";
 constexpr std::string_view kTbg2Padding[] = {"/NULL.1G", "/NULL.2G", "/DUMMY.DAT"};
 constexpr std::string_view kTbg2Required[] = {"/SOUND.FPD", "/CDROM.FPD"};
+// tbg2's frame rate (docs/machine.md, "Frame rate"): its setter (vertical blanks a picture, and the float the game's
+// timing reads) and the start of its frame (the GS waited for, the vertical blank, the frame's VIF1 chain started).
+constexpr uint32_t kTbg2PortEntries[] = {0x00194fe0, 0x001c3990};
 constexpr GameInfo kGames[] = {
     {"tbg1", "Tokyo Bus Guide: Kyou kara Kimi mo Untenshu (SuperLite 2000 Vol. 5)", "SLPM-65032", "1.04", "SLPM_650.32",
-     "28e9a95f45bc670f176e73215541ed2b8ab12088c32fd12145d285aa588e6cba", "Tokyo Bus Guide (Japan)", {}, {}},
+     kTbg1ProgramSha256, "Tokyo Bus Guide (Japan)", {}, {}, {}},
     {"tbg2", "Tokyo Bus Guide 2 (SuperLite 2000 Vol. 41)", "SLPM-65982", "1.02", "SLPM_659.82",
-     "0d4640f3131ad1b778d944bd11bd68bfc9371d195a786363691498f3ef61c834", "Tokyo Bus Guide 2 (Japan)", kTbg2Padding, kTbg2Required},
+     kTbg2ProgramSha256, "Tokyo Bus Guide 2 (Japan)", kTbg2Padding, kTbg2Required,
+     kTbg2PortEntries},
 };
 }  // namespace
 
@@ -89,6 +95,18 @@ std::string file_list(const std::vector<std::string>& paths) {
 
 std::string gigabytes(uint64_t bytes) { return std::format("{:.1f} GB", static_cast<double>(bytes) / 1e9); }
 
+// " (NTSC, an .iso image)": the video mode SYSTEM.CNF gives and the kind of input, for a disc that isn't the one wanted.
+std::string what_kind(const std::filesystem::path& input, bool folder, std::string_view vmode) {
+    std::string kind = "a folder of its files";
+    if (!folder) {
+        std::string ext = utf8_path(input.extension());
+        for (char& c : ext)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        kind = ext.size() < 2 ? "a disc image" : std::string(ext == ".iso" ? "an " : "a ") + ext + " image";
+    }
+    return " (" + (vmode.empty() ? std::string() : printable(vmode) + ", ") + kind + ")";
+}
+
 }  // namespace
 
 Identity identify(const std::filesystem::path& input, std::string_view build, std::span<const GameInfo> games) {
@@ -108,7 +126,7 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
     std::error_code ec;
     const bool folder = std::filesystem::is_directory(input, ec);
     if (!folder && !std::filesystem::is_regular_file(input, ec)) {
-        r.message = "There is no file there. Choose your disc's .iso file." + for_what;
+        r.message = "There is no file there. Choose your disc image (.iso, raw .bin or single-track .cue)." + for_what;
         return r;
     }
 
@@ -118,11 +136,11 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
     } catch (const std::exception& e) {
         r.detail = e.what();
         r.message = folder ? "This folder can't be read as a PlayStation 2 disc's files." + for_what
-                           : "This file isn't a PlayStation 2 disc image that can be read (an .iso of the disc, 2048-byte sectors)." + for_what;
+                           : "This file isn't a PlayStation 2 disc image that can be read (ISO 9660 with 2048-byte sectors or raw 2352-byte data sectors)." + for_what;
         return r;
     }
     r.truncated = d->truncated();
-    const char* const copy_again = " Copy your disc again, the whole disc (not trimmed), and choose the new .iso file.";
+    const char* const copy_again = " Copy your disc again, the whole disc (not trimmed), and choose the new image.";
 
     // SYSTEM.CNF names the program, and so the game.
     const disc::Entry* cnf_file = d->find("/SYSTEM.CNF");
@@ -148,32 +166,59 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
     const GameInfo* g = nullptr;
     for (const GameInfo& known : games)
         if (cnf.elf == "/" + std::string(known.elf)) g = &known;
-    if (!g) {
-        r.exit = 3;
-        r.message = "This is another PlayStation 2 game, " + r.id + (r.version.empty() ? "" : " version " + r.version) + "." + for_what;
-        return r;
-    }
-    r.game = g;
+    const auto another_game = [&] {
+        Identity other = r;
+        other.exit = 3;
+        other.message = "This is another PlayStation 2 game, " + r.id + (r.version.empty() ? "" : " version " + r.version) +
+                        what_kind(input, folder, cnf.vmode) + "." + for_what;
+        return other;
+    };
 
-    // The program: there and readable, and the build this port supports.
+    // The boot name identifies known releases for diagnostics. A reissue can use a new boot name
+    // while retaining a known program, so also check its executable.
     const disc::Entry* elf = d->find(cnf.elf);
     if (!elf || !d->readable(*elf)) {
+        if (!g) return another_game();
+        r.game = g;
         if (elf) r.missing.push_back(elf->path);
         r.message = std::format("This looks like {} ({}), but its program {} is {}.{}", g->build, g->serial, g->elf,
                                 elf ? "past the end of the image: the copy is incomplete" : "missing", copy_again);
         return r;
     }
+    // Another version of the game (its program isn't the build this port is made from): said after the dump is
+    // checked whole, so that an incomplete copy of it is reported as one (and `missing` filled for build-tokyobus.ps1).
+    std::string other_version;
     try {
-        if (elf->size > (32u << 20)) throw std::runtime_error(std::string(g->elf) + " is too large for an EE program");
+        if (elf->size > (32u << 20)) {
+            if (!g) return another_game();
+            throw std::runtime_error(std::string(g->elf) + " is too large for an EE program");
+        }
+        const std::string sha = sha256_hex(d->read_file(elf->path));
+        if (!g) {
+            for (const GameInfo& known : games)
+                if (sha == known.sha256) {
+                    g = &known;
+                    break;
+                }
+            if (!g) return another_game();
+        }
+        r.game = g;
         r.title = g->build;
-        if (sha256_hex(d->read_file(elf->path)) != g->sha256) {
-            r.exit = 3;
-            r.message = std::format("This is {}, {}{}, but not the version this port supports (its program {} is different).{}", g->build,
-                                    r.id, r.version.empty() ? "" : " version " + r.version, g->elf, for_what);
-            return r;
+        if (sha != g->sha256) {
+            // The game (tokyobus/src/main.cpp) is made from one program, its size and its addresses (the frame rate's,
+            // frame_rate.cpp), so it can't start another version, even one `qilin lift --unchecked` lifts: the player
+            // is told so, and what to report (also on standard error).
+            r.detail = std::format("another version: SYSTEM.CNF SHA-256 {}, {} SHA-256 {}", sha256_hex(d->read_file(cnf_file->path)), g->elf, sha);
+            other_version = std::format(
+                "This is {}, {}{}{}, but not the version this port is made for: its program {} is different (SHA-256 {}). The game "
+                "can't play another version yet. Please report it at {}, with this message, so that it can be added.{}",
+                g->build, r.id, r.version.empty() ? "" : " version " + r.version, what_kind(input, folder, cnf.vmode), g->elf, sha, kIssues,
+                for_what);
         }
     } catch (const std::exception& e) {
+        if (!g) return another_game();
         r.title.clear();
+        r.game = g;
         r.detail = e.what();
         r.message = std::format("This looks like {}, but its program {} can't be read.{}", g->build, g->elf, copy_again);
         return r;
@@ -210,24 +255,60 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
                                     r.missing.size() == 1 ? "it" : "them");
         return r;
     }
+    if (!other_version.empty()) {
+        r.exit = 3;
+        r.message = std::move(other_version);
+        return r;
+    }
     if (wanted_build && wanted_build != g) {
         r.exit = 3;
         r.message = "This is " + describe(*g) + "." + for_what;
         return r;
     }
     r.exit = 0;
-    r.message = "This is " + describe(*g) + ": the right disc.";
+    r.message = r.id == g->serial && r.version == g->version
+        ? "This is " + describe(*g) + ": the right disc."
+        : std::format("This is {}, {} version {}. Its boot program matches {} exactly. This release's disc data is untested.",
+                      g->build, r.id, r.version.empty() ? "unknown" : r.version, describe(*g));
     if (r.truncated) r.message += " The image is trimmed, but only of padding the game never reads.";
     return r;
 }
 
+namespace {
+// The length of the well-formed UTF-8 sequence at s[at] (a byte of 0x80 or more), or 0 if it isn't one.
+size_t utf8_sequence(std::string_view s, size_t at) {
+    const auto byte = [&](size_t i) { return at + i < s.size() ? static_cast<unsigned char>(s[at + i]) : 0u; };
+    const unsigned lead = byte(0);
+    const auto tail = [&](size_t i, unsigned lo = 0x80, unsigned hi = 0xBF) { return byte(i) >= lo && byte(i) <= hi; };
+    if (lead >= 0xC2 && lead <= 0xDF) return tail(1) ? 2 : 0;
+    if (lead >= 0xE0 && lead <= 0xEF) {
+        const bool second = lead == 0xE0 ? tail(1, 0xA0) : lead == 0xED ? tail(1, 0x80, 0x9F) : tail(1);
+        return second && tail(2) ? 3 : 0;
+    }
+    if (lead >= 0xF0 && lead <= 0xF4) {
+        const bool second = lead == 0xF0 ? tail(1, 0x90) : lead == 0xF4 ? tail(1, 0x80, 0x8F) : tail(1);
+        return second && tail(2) && tail(3) ? 4 : 0;
+    }
+    return 0;
+}
+}  // namespace
+
 std::string identity_json(const Identity& id) {
+    // JSON is UTF-8: a disc's file names (in `missing` and the message) are bytes, so a byte that isn't part of a
+    // well-formed sequence becomes U+FFFD rather than making the launcher's parser refuse the whole answer.
     const auto quote = [](std::string_view s) {
         std::string out = "\"";
-        for (const char c : s) {
+        for (size_t i = 0; i < s.size(); ++i) {
+            const char c = s[i];
             if (c == '"' || c == '\\') out += '\\', out += c;
             else if (static_cast<unsigned char>(c) < 0x20) out += std::format("\\u{:04x}", static_cast<unsigned>(c));
-            else out += c;
+            else if (static_cast<unsigned char>(c) < 0x80) out += c;
+            else if (const size_t n = utf8_sequence(s, i)) {
+                out += s.substr(i, n);
+                i += n - 1;
+            } else {
+                out += "\\ufffd";
+            }
         }
         return out + "\"";
     };

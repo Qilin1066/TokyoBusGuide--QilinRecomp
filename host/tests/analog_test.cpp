@@ -1,6 +1,9 @@
 #include "qilin/host/analog.hpp"
+#include "qilin/host/controller_key.hpp"
+#include "qilin/host/pad.hpp"
 #include <cstdio>
 #include <cmath>
+#include <limits>
 #include <utility>
 int main() {
     using namespace qilin::host;
@@ -9,6 +12,17 @@ int main() {
         std::printf("%s %s\n", ok ? "ok" : "FAIL", what);
         if (!ok) ++failures;
     };
+    {
+        const std::map<std::string, std::string> known{{"model:n:previous:2", "HID#A"}};
+        check(controller_key("model:n:new", "HID#A", {}, known) == "model:n:previous:2",
+              "a changed controller name on the same path keeps its key");
+        check(controller_key("model:s:serial", "HID#A", {}, known) == "model:n:previous:2",
+              "a newly readable serial keeps its anonymous binding");
+#if defined(_WIN32)
+        check(controller_key("model:n:previous", "hid#a", {}, known) == "model:n:previous:2",
+              "Windows HID path case does not change a controller key");
+#endif
+    }
     check(!axis_pressed(16000, 50, false), "resting below threshold");
     check(axis_pressed(17000, 50, false), "crossing press threshold");
     check(axis_pressed(15500, 50, true), "jitter does not release a held input");
@@ -16,6 +30,9 @@ int main() {
     check(!axis_pressed(15500, 50, false), "jitter cannot press it again");
     check(axis_pressed(32768, 95, false), "negative stick endpoint (negated INT16_MIN)");
     check(!axis_pressed(0, 5, true), "centre always releases");
+    check(axis_pressed(900, 5, true) && !axis_pressed(800, 5, true) && axis_pressed(1700, 5, false),
+          "the lowest threshold (5%) releases at 2.5%, not only at the centre (a drifting stick let go)");
+    check(!axis_pressed(1500, 10, true) && axis_pressed(1700, 10, true), "10%: the usual 5% band");
     const auto stick = [](float x, float y, unsigned zone) {
         stick_deadzone(x, y, zone);
         return std::pair<float, float>(x, y);
@@ -34,5 +51,42 @@ int main() {
     }
     check(near(stick(0.4f, 0.0f, 0).first, 0.4f), "no dead zone: the stick as it is");
     check(std::isfinite(stick(1.0f, 0.0f, 100).first) && std::isfinite(stick(0.0f, 0.0f, 0).first), "an invalid dead zone, or the centre, cannot divide by zero");
+    const float huge = std::numeric_limits<float>::max();
+    const auto large = stick(huge, -huge, 20);
+    check(near(large.first, 0.70710678f) && near(large.second, -0.70710678f), "oversized finite vectors keep direction");
+    const auto nan = stick(std::numeric_limits<float>::quiet_NaN(), 1.0f, 20);
+    const auto inf = stick(1.0f, std::numeric_limits<float>::infinity(), 20);
+    check(nan == std::pair<float, float>(0.0f, 0.0f) && inf == std::pair<float, float>(0.0f, 0.0f),
+          "nonfinite controller samples return to centre");
+    const auto active = analog_pad_buttons(-18000, 18000, 18000, 0, true, 0);
+    check(active == (kPadLeft | kPadDown | kPadLT), "menu input presses past half travel");
+    check(analog_pad_buttons(-15500, 15500, 15500, 0, true, active) == active,
+          "menu buttons stay held through stick and trigger jitter");
+    check(analog_pad_buttons(-15500, 15500, 15500, 0, true, 0) == 0,
+          "menu buttons do not reactivate until the press threshold");
+    check(analog_pad_buttons(-14000, 14000, 14000, 0, true, active) == 0,
+          "menu buttons release below the hysteresis band");
+    check(analog_pad_buttons(18000, -18000, 0, 18000, true, active) == (kPadRight | kPadUp | kPadRT),
+          "a change of direction or trigger releases the previous inputs");
+    check(analog_pad_buttons(-18000, 18000, 18000, 0, false, active) == kPadLT,
+          "disabling stick navigation leaves the triggers available");
+
+    std::map<std::string, std::string> paths;
+    std::vector<std::string> open;
+    const auto connect = [&](const char* family, const char* path) {
+        auto key = controller_key(family, path, open, paths);
+        open.push_back(key);
+        if (path && *path) paths[key] = path;
+        return key;
+    };
+    check(connect("controller", "usb1") == "controller:0" && connect("controller", "usb2") == "controller:1",
+          "identical controllers initially get distinct numbers");
+    open.clear();
+    check(connect("controller", "usb2") == "controller:1" && connect("controller", "usb1") == "controller:0",
+          "identical controllers keep their numbers when reconnected in reverse order");
+    open.clear();
+    check(connect("controller", nullptr) == "controller:2" && connect("controller", "usb1") == "controller:0",
+          "missing paths do not consume numbers reserved for known paths");
+    check(connect("another", "usb2") == "another:0", "a different controller family keeps its own numbers");
     return failures ? 1 : 0;
 }

@@ -124,6 +124,10 @@ void scenes(Gs& gs, std::vector<uint8_t>& readback) {
     sprite(gs, 34, 34, 39, 39, 0, rgbaq(30, 30, 30, 0x80), 6 | 1 << 6);
     gs.write_register(0x42, uint64_t(1) | 0 << 2 | 2 << 4 | 2 << 6 | uint64_t(0x80) << 32);
     sprite(gs, 12, 10, 18, 14, 0, rgbaq(40, 0, 0, 0x80), 6 | 1 << 6);
+    // A glow: Cs * As + Cd with As 0xFF (twice the colour), untextured: a fixed-point blend factor stops at 1, so the
+    // GPU must take the shader path to match.
+    gs.write_register(0x42, uint64_t(0) | 2 << 2 | 0 << 4 | 1 << 6);
+    sprite(gs, 100, 30, 110, 40, 0, rgbaq(60, 30, 10, 0xFF), 6 | 1 << 6);
     // Alpha test: KEEP, FB_ONLY, ZB_ONLY (with Z), RGB_ONLY.
     gs.write_register(0x47, 1 | 6 << 1 | 0x50 << 4 | 0 << 12);
     sprite(gs, 50, 50, 52, 52, 0, rgbaq(9, 9, 9, 0x20));

@@ -1,4 +1,4 @@
-// The game disc: an ISO9660 image of 2048-byte sectors (`.iso`), or a folder holding the disc's files.
+// The game disc: an ISO9660 image (cooked 2048-byte or raw 2352-byte data sectors), or a folder holding the disc's files.
 //
 // Reusable by the runtime (part G's CD/DVD service): this file and iso.cpp depend on the C++ standard library and
 // qilin/path.hpp only, use no std::format, and report every problem by throwing qilin::disc::DiscError (catch it
@@ -15,6 +15,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "qilin/disc_sectors.hpp"
 
 namespace qilin::disc {
 
@@ -46,7 +48,7 @@ public:
     // The image holds fewer sectors than its volume (a trimmed dump); files past its end can't be read.
     bool truncated() const;
     bool readable(const Entry& file) const;
-    uint64_t image_bytes() const { return image_size_; }  // the image file's size (0 for a folder)
+    uint64_t image_bytes() const { return image_size_; }  // the image's payload size (0 for a folder)
     const std::vector<Entry>& files() const { return files_; }  // every file, in disc order (LBA) for an image
 
     // Case-insensitive; accepts "cdrom0:\\SYSTEM.CNF;1", "\\MODULES\\X.IRX", "modules/x.irx". Null if absent.
@@ -54,6 +56,9 @@ public:
     const Entry& get(std::string_view path) const;  // throws if absent
     // The file whose sectors hold `lba` (image only), or null.
     const Entry* file_at(uint32_t lba) const;
+
+    // A folder's file as the host names it (empty for an image's, or for an Entry that isn't this disc's).
+    std::filesystem::path host_path(const Entry& file) const;
 
     void read(const Entry& file, uint64_t offset, std::span<uint8_t> out) const;
     std::vector<uint8_t> read_file(std::string_view path) const;
@@ -65,14 +70,16 @@ public:
 
 private:
     Disc() = default;
+    bool read_physical(uint64_t offset, std::span<uint8_t> out) const;
     void read_raw(uint64_t offset, std::span<uint8_t> out) const;
-    void parse_image();
+    void parse_image(uint64_t track_offset = 0, std::optional<disc_sectors::Layout> declared = {});
     void walk(uint32_t lba, uint32_t size, const std::string& prefix, int depth, std::vector<uint32_t>& seen);
 
     bool image_ = false;
     std::FILE* file_ = nullptr;          // .iso
     std::vector<uint8_t> memory_;        // from_memory
-    uint64_t image_size_ = 0;
+    disc_sectors::Layout layout_;
+    uint64_t image_size_ = 0;  // bytes of 2048-byte sector payloads
     std::filesystem::path folder_;       // a folder
     std::string volume_id_;
     uint32_t volume_sectors_ = 0;

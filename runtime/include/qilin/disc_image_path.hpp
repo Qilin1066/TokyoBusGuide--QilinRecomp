@@ -1,0 +1,129 @@
+#pragma once
+
+#include <algorithm>
+#include <filesystem>
+#include <expected>
+#include <fstream>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+#include "qilin/disc_sectors.hpp"
+#include "qilin/path.hpp"
+
+namespace qilin::disc_sectors {
+
+struct ImageFile {
+    std::filesystem::path path;
+    std::optional<Layout> declared_layout;
+    uint64_t track_offset = 0;
+};
+
+inline std::string cue_upper(std::string text) {
+    for (char& c : text)
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    return text;
+}
+
+inline std::expected<std::string, std::string> cue_file_name(std::string_view fields) {
+    const auto trim_spaces = [](std::string_view text) {
+        const auto first = text.find_first_not_of(" \t\r");
+        if (first == std::string_view::npos) return std::string_view{};
+        return text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
+    };
+    fields = trim_spaces(fields);
+    const auto split = fields.find_last_of(" \t");
+    if (split == std::string_view::npos) return std::unexpected("the CUE FILE must name a BINARY track");
+    auto name = trim_spaces(fields.substr(0, split));
+    auto type = fields.substr(split + 1);
+    if (type.starts_with('"') && type.ends_with('"') && type.size() > 1) type = type.substr(1, type.size() - 2);
+    if (name.starts_with('"') && name.ends_with('"') && name.size() > 1) name = name.substr(1, name.size() - 2);
+    if (name.empty() || name.find('"') != std::string_view::npos || cue_upper(std::string(type)) != "BINARY")
+        return std::unexpected("the CUE FILE must name a BINARY track");
+    return std::string(name);
+}
+
+inline std::optional<uint64_t> cue_sector(std::string_view time) {
+    if (time.size() != 8 || time[2] != ':' || time[5] != ':') return std::nullopt;
+    for (const size_t i : {0u, 1u, 3u, 4u, 6u, 7u})
+        if (time[i] < '0' || time[i] > '9') return std::nullopt;
+    const unsigned minutes = (time[0] - '0') * 10 + (time[1] - '0');
+    const unsigned seconds = (time[3] - '0') * 10 + (time[4] - '0');
+    const unsigned frames = (time[6] - '0') * 10 + (time[7] - '0');
+    if (seconds >= 60 || frames >= 75) return std::nullopt;
+    return (uint64_t{minutes} * 60 + seconds) * 75 + frames;
+}
+
+// INDEX 01 locates logical sector zero within the file. INDEX 00 may
+// describe a pregap stored before it.
+inline std::expected<ImageFile, std::string> image_file(const std::filesystem::path& chosen) {
+    namespace fs = std::filesystem;
+    if (cue_upper(utf8_path(chosen.extension())) != ".CUE") return ImageFile{chosen, std::nullopt};
+    std::error_code ec;
+    const auto size = fs::file_size(chosen, ec);
+    if (ec || size > 64 * 1024) return std::unexpected("can't read the CUE sheet or it is larger than 64 KiB");
+    std::ifstream sheet(chosen, std::ios::binary);
+    if (!sheet) return std::unexpected("can't open the CUE sheet");
+    ImageFile result;
+    bool index = false;
+    std::optional<uint64_t> pregap;
+    std::string line;
+    for (bool first = true; std::getline(sheet, line); first = false) {
+        if (first && line.starts_with("\xef\xbb\xbf")) line.erase(0, 3);
+        if (line.find('\0') != std::string::npos) return std::unexpected("the CUE sheet contains a NUL byte");
+        std::istringstream words(line);
+        std::string tag;
+        if (!(words >> tag)) continue;
+        tag = cue_upper(std::move(tag));
+        if (tag == "REM" || tag == "TITLE" || tag == "PERFORMER" || tag == "CATALOG" || tag == "FLAGS" || tag == "ISRC")
+            continue;
+        if (tag == "FILE") {
+            if (!result.path.empty()) return std::unexpected("the CUE sheet must name one binary file");
+            std::string fields;
+            std::getline(words, fields);
+            auto name = cue_file_name(fields);
+            if (!name) return std::unexpected(name.error());
+            std::replace(name->begin(), name->end(), '\\', '/');
+            const auto relative = native_path(*name);
+            if (name->find(':') != std::string::npos || relative.has_root_path() ||
+                std::ranges::find(relative, fs::path("..")) != relative.end())
+                return std::unexpected("the CUE track must be beside the sheet or in a subfolder");
+            result.path = chosen.parent_path() / relative;
+        } else if (tag == "TRACK") {
+            std::string number, mode, extra;
+            if (result.path.empty() || result.declared_layout || !(words >> number >> mode) || number != "01" || (words >> extra))
+                return std::unexpected("the CUE sheet must describe one data track numbered 01");
+            mode = cue_upper(std::move(mode));
+            if (mode == "MODE1/2048") result.declared_layout = Layout{};
+            else if (mode == "MODE1/2352") result.declared_layout = Layout{raw_size, 1};
+            else if (mode == "MODE2/2352") result.declared_layout = Layout{raw_size, 2};
+            else return std::unexpected("the CUE track must be MODE1/2048, MODE1/2352 or MODE2/2352 Form 1");
+        } else if (tag == "INDEX") {
+            std::string number, time, extra;
+            if (!result.declared_layout || index || !(words >> number >> time) || (words >> extra))
+                return std::unexpected("the CUE track needs an INDEX 01 time in MM:SS:FF format");
+            const auto sector = cue_sector(time);
+            if (!sector) return std::unexpected("invalid CUE track time: " + time);
+            if (number == "00" && !pregap) {
+                pregap = *sector;
+                continue;
+            }
+            if (number != "01" || (pregap && *pregap > *sector))
+                return std::unexpected("the CUE track's INDEX 00 must precede INDEX 01");
+            result.track_offset = *sector * result.declared_layout->stride;
+            index = true;
+        } else {
+            return std::unexpected("unsupported CUE directive: " + tag);
+        }
+    }
+    if (sheet.bad()) return std::unexpected("can't read the CUE sheet");
+    if (!index) return std::unexpected("the CUE sheet needs a FILE, TRACK 01 and INDEX 01");
+    return result;
+}
+
+inline bool same_layout(Layout a, Layout b) { return a.stride == b.stride && a.mode == b.mode; }
+
+}  // namespace qilin::disc_sectors

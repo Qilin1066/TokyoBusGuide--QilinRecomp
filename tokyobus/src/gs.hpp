@@ -60,6 +60,14 @@ struct RendererOptions {
     unsigned anisotropy = 1;      // anisotropic filtering of 3D textures: 1 (off), 2, 4, 8, 16
 };
 
+// Whether TEX1.MMIN (bits 6-8) filters texels bilinearly within a level: LINEAR (1), LINEAR_MIPMAP_NEAREST (4) and
+// LINEAR_MIPMAP_LINEAR (5). NEAREST (0), NEAREST_MIPMAP_NEAREST (2) and NEAREST_MIPMAP_LINEAR (3) take the nearest
+// texel; the mipmap half of the name is about blending levels, which the renderers don't do (the base level only).
+constexpr bool mmin_linear(uint64_t tex1) {
+    const auto mmin = static_cast<uint32_t>((tex1 >> 6) & 7);
+    return mmin == 1 || mmin == 4 || mmin == 5;
+}
+
 // A 2D primitive's place on a picture widened by o.widescreen (docs/gs.md, "Widescreen"): from its bounding box
 // (window coordinates, 12.4) and the scissor's edges (12.4), how each of its vertices moves: x to
 // anchor + (x - anchor) / widescreen + shift, y to y + dy. One placement for the whole primitive keeps it in one piece.
@@ -223,6 +231,8 @@ private:
 
     // Host->local transfer in progress.
     bool xfer_active_ = false;
+    bool xfer_started_ = false;  // a host->local transfer was started (TRXDIR 0) since the last other or RESET
+    bool xfer_excess_said_ = false;
     uint32_t xfer_x_ = 0, xfer_y_ = 0;
     std::vector<uint8_t> xfer_carry_;
     std::vector<U128> readback_;

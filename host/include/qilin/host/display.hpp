@@ -38,6 +38,8 @@ public:
         // mapping for them. False: left alone, for a game that reads its wheel itself (set_pad_excluded too).
         bool wheels_as_pads = true;
         Picture picture;
+        // Whether gameplay consumes the right stick.
+        bool wait_for_right_stick_release = true;
     };
     explicit Display(const Options& options);
     ~Display();
@@ -51,6 +53,11 @@ public:
     // but those set_pad_excluded names. Nothing is held while another window
     // has the keyboard's focus.
     uint32_t buttons() const;
+    // Physical mouse input also remains available to the settings controls.
+    uint32_t buttons_for_menu() const;
+    // Those, less the d-pad directions only a stick holds (stick_as_dpad): what binding a
+    // control takes, since play reads a pad's own d-pad and its stick apart.
+    uint32_t buttons_for_binding() const;
     // A key by its SDL name ("X", "Space", "Left Shift"): a code for key_down,
     // or -1 if there's no such key. Whether it's held, as of the last poll
     // (never, headless).
@@ -73,13 +80,14 @@ public:
         bool connected = false;
         uint32_t buttons = 0;
         float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
+        uint32_t controller_instance = 0;  // connection ID, changes on reconnect
     };
     // A player's pad: port A's (0) or another player's (1-3). Every
     // controller SDL lists is opened; each takes a place when it first has a
     // button pressed (so a virtual pad or a wheel's base listed first doesn't
     // take port A from the player's real one): the first place whose
     // controller is unplugged, else the next. All zero for a place nobody
-    // has. buttons() is every controller's together (the menu's).
+    // has. Waiting controllers join in first-press order. buttons() is every controller's together (the menu's).
     PadState pad_state() const;
     PadState pad_state(unsigned player) const;
     // The name of a place's controller (empty: nobody has it yet), how many
@@ -95,13 +103,16 @@ public:
     // The pad's gyroscope, as of the last poll: radians a second about its
     // own axes (x to its right, y up, z towards the player; anticlockwise
     // looking down an axis is positive), as SDL gives them. False (and 0s)
-    // without a pad that has one (the first that has, of several).
+    // without a finite sample from a pad. has_gyro reports sensor availability.
     bool gyro(float& x, float& y, float& z) const;
     bool has_gyro() const;
     // Whether the window has the keyboard's focus (headless: always). While
     // another window has it, the buttons, keys and pads all read as nothing
     // held, and no pad rumbles.
     bool focused() const;
+    // Keep raw input available to the menu while gameplay waits for neutral controls.
+    void wait_for_gameplay_release();
+    bool gameplay_input_blocked() const;
     // iPadOS and iOS: the app isn't in front (the system's "will enter the
     // background" until "did enter the foreground", as of the last poll).
     // Nothing is presented meanwhile (the system allows no GPU work there);
@@ -111,7 +122,8 @@ public:
     // desktop's, fullscreen), or the headless target's. 0 while minimised.
     float screen_aspect() const;
     // Resize a headless target, for the same aspect/resize path used by a window.
-    // Returns false for a window or an empty extent. Call on the display thread.
+    // Returns false for a window, an empty extent, or a size above the device limits.
+    // Call on the display thread.
     bool resize_headless(uint32_t width, uint32_t height);
     // The refresh rate of the display the window is on, in Hz (its current
     // mode, fullscreen or not); 0 headless or when the system doesn't say.
@@ -221,7 +233,10 @@ public:
     std::vector<uint8_t> read_back();
     // A window: the next picture presented, as the window shows it (the overlay too), handed to `done` as RGBA8 at the
     // window's size once it is drawn (on the presenting thread). For development aids (a run's shots of its own
-    // window); nothing else is read. A window whose images can't be copied from calls `done` with no pixels.
+    // window); nothing else is read. A window whose images can't be copied from calls `done` with no pixels or dimensions.
+    // Each request gets the next accepted present. An empty callback cancels pending requests, including those
+    // for a frame currently being recorded. A close event completes pending requests with no pixels or dimensions.
+    // A headless display or a window that has closed replies immediately with no pixels or dimensions.
     void read_window_next(std::function<void(std::vector<uint8_t> rgba, uint32_t width, uint32_t height)> done);
     const std::string& device_name() const;
 

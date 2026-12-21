@@ -17,6 +17,7 @@
 #include "gs_shaders.inc"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/pipeline_cache.hpp"
+#include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 
 namespace tokyobus {
@@ -484,7 +485,7 @@ struct GsVk::Impl {
         }
         pipeline_cache = std::make_unique<qilin::host::PipelineCache>(gpu, pipeline_file);
         if (!pipeline_file.empty())
-            qilin::rt::log("GS (Vulkan): pipeline cache %s: %zu bytes given back to the driver", pipeline_file.string().c_str(),
+            qilin::rt::log("GS (Vulkan): pipeline cache %s: %zu bytes given back to the driver", qilin::utf8_path(pipeline_file).c_str(),
                            pipeline_cache->loaded());
         prim_dsl = set_layout(3);
         comp_dsl = set_layout(2);
@@ -1132,7 +1133,7 @@ struct GsVk::Impl {
         b.view = hit->img.view;
         b.hw = hit->img.view;
         uint32_t wms = bits(c.clamp, 0, 2), wmt = bits(c.clamp, 2, 2);
-        bool lin = o.bilinear && bits(c.tex1, 5, 1) && (bits(c.tex1, 6, 3) & 1);
+        bool lin = o.bilinear && bits(c.tex1, 5, 1) && mmin_linear(c.tex1);
         b.use_hw = o.anisotropy > 1 && !fst && lin && wms < 2 && wmt < 2;
         return b;
     }
@@ -1287,8 +1288,13 @@ struct GsVk::Impl {
             // Out = Cs * (cs0 + cs1 f) + Cd * (cd0 + cd1 f), f = C / 128.
             int cs0 = sd == 0, cs1 = int(sa == 0) - int(sb == 0), cd0 = sd == 1, cd1 = int(sa == 1) - int(sb == 1);
             bool uses_f = cs1 || cd1;
-            // f: FIX/128 as the blend constant, or As/128 as the shader's second output (dual-source blending).
-            dual = uses_f && sc == 0 && prim_frag_dual;
+            // f: FIX/128 as the blend constant, or As/128 as the shader's second output (dual-source blending). As
+            // above 0x80 (up to 2.0: a glow's Cs*2 + Cd) can't be a fixed-point blend factor, which is clamped to 1;
+            // where As is the vertices' own (no texture, or TCC 0), a draw with one above 0x80 goes to the shader.
+            bool as_over_one = false;
+            if (sc == 0 && (!tme || !bits(c.tex0, 34, 1)))
+                for (unsigned i = 0; i < c.count && i < 3; ++i) as_over_one = as_over_one || c.v[i].a > 0x80;
+            dual = uses_f && sc == 0 && prim_frag_dual && !as_over_one;
             const VkBlendFactor kf = dual ? VK_BLEND_FACTOR_SRC1_ALPHA : VK_BLEND_FACTOR_CONSTANT_COLOR;
             const VkBlendFactor kf1 = dual ? VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA : VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
             auto factor = [kf, kf1](int c0, int c1, VkBlendFactor& f, int& sign) {
@@ -1462,7 +1468,7 @@ struct GsVk::Impl {
             pu.tex[1] = 1 << bits(c.tex0, 30, 4);
             pu.tex[2] = static_cast<int32_t>(bits(c.clamp, 0, 2) | bits(c.clamp, 2, 2) << 2 |
                                              (o.bilinear && bits(c.tex1, 5, 1)) << 4 |
-                                             (o.bilinear && (bits(c.tex1, 6, 3) & 1)) << 5 | bits(c.tex1, 0, 1) << 6 |
+                                             uint32_t(o.bilinear && mmin_linear(c.tex1)) << 5 | bits(c.tex1, 0, 1) << 6 |
                                              bits(c.tex1, 19, 2) << 8);
             pu.tex[3] = tb.ox | tb.oy << 16;
             pu.region[0] = static_cast<int32_t>(bits(c.clamp, 4, 10));

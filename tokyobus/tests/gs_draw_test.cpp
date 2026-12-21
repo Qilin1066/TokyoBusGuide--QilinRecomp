@@ -1,6 +1,6 @@
 // Drawing known primitives into local memory and checking pixels: sprites, triangles (flat and Gouraud), Z test,
 // alpha blending, alpha test, textures uploaded through IMAGE (CT32, T8 with a CLUT), local->host readback,
-// SIGNAL/FINISH interrupts, and the display composition handed to on_present.
+// SIGNAL/FINISH interrupts, the display composition handed to on_present, and a packed ST's Q (tbg2's caption).
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -108,6 +108,15 @@ int main() {
         }
         gs.gif_path(3, q);
         CHECK(gs.local_memory().read(PSMCT32, 0x2000, 1, 3, 2) == 0x8000000Bu, "upload");
+        // A further IMAGE tag past the area's end (the transfer done): ignored, as the excess within one tag is (it
+        // stopped the program with "no host->local transfer started").
+        {
+            std::vector<U128> more(2);
+            more[0].d[0] = 1 | uint64_t(1) << 15 | uint64_t(2) << 58;
+            more[1].w[0] = more[1].w[1] = more[1].w[2] = more[1].w[3] = 0x12345678u;
+            gs.gif_path(3, more);
+            CHECK(gs.local_memory().read(PSMCT32, 0x2000, 1, 0, 0) == 0x80000000u, "IMAGE past a transfer's end ignored");
+        }
         // TEX0_1: TBP 0x2000, TBW 1, CT32, TW=TH=2 (4x4), TCC, decal.
         gs.write_register(0x06, uint64_t(0x2000) | uint64_t(1) << 14 | uint64_t(PSMCT32) << 20 | uint64_t(2) << 26 |
                                     uint64_t(2) << 30 | uint64_t(1) << 34 | uint64_t(1) << 35);
@@ -279,6 +288,210 @@ int main() {
             CHECK(same, "host->local transfer: psm %02x %ux%u at (%u,%u) bp %u bw %u differs from pixel writes", psm, w, h, dx, dy, bp, bw);
             delete &ref;
         }
+    }
+
+    // Packed ST's Q: tbg2's attract caption. Its text is a 512x32 CT32 texture at TBP 0x3985 (TBW 8) drawn as one STQ
+    // sprite from a PACKED packet that gives RGBA first, then ST (Q 1.0) and XYZ2 for each corner, right after 3D
+    // packets whose last ST carried a 1/w of about 0.0044. The sprite must sample its texels 1:1 (each pixel the texel
+    // at its offset from the corner, as the GS memory rules place them), not with the 3D packet's Q (noise).
+    {
+        auto g = std::make_unique<Gs>();
+        setup(*g);
+        const uint32_t tbp = 0x3985, tw = 512, th = 32;
+        auto texel = [](uint32_t u, uint32_t v) {  // a pattern where any texel out of place shows
+            return 0x80000000u | (((u * 2654435761u) ^ (v * 40503u) ^ (u << 9 | v)) & 0xFFFFFFu);
+        };
+        // The upload, as the game sends it: BITBLTBUF/TRXPOS/TRXREG/TRXDIR, then IMAGE through PATH3.
+        g->write_register(0x50, uint64_t(tbp) << 32 | uint64_t(tw / 64) << 48 | uint64_t(PSMCT32) << 56);
+        g->write_register(0x51, 0);
+        g->write_register(0x52, tw | uint64_t(th) << 32);
+        g->write_register(0x53, 0);
+        std::vector<U128> img;
+        U128 itag{};
+        itag.d[0] = (tw * th / 4) | uint64_t(1) << 15 | uint64_t(2) << 58;
+        img.push_back(itag);
+        for (uint32_t i = 0; i < tw * th; i += 4) {
+            U128 d{};
+            for (uint32_t k = 0; k < 4; ++k) d.w[k] = texel((i + k) % tw, (i + k) / tw);
+            img.push_back(d);
+        }
+        g->gif_path(3, img);
+        bool uploaded = true;
+        for (uint32_t v = 0; v < th && uploaded; ++v)
+            for (uint32_t u = 0; u < tw && uploaded; ++u)
+                uploaded = g->local_memory().read(PSMCT32, tbp, tw / 64, u, v) == texel(u, v);
+        CHECK(uploaded, "caption: the texture's upload");
+        // TEX0_1: TBP 0x3985, TBW 8, CT32, 2^9 x 2^5, TCC, decal (the texel as it is); nearest.
+        g->write_register(0x06, uint64_t(tbp) | uint64_t(tw / 64) << 14 | uint64_t(PSMCT32) << 20 | uint64_t(9) << 26 |
+                                    uint64_t(5) << 30 | uint64_t(1) << 34 | uint64_t(1) << 35);
+        g->write_register(0x14, 0);
+        auto f32 = [](float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; };
+        auto q4 = [](uint32_t a, uint32_t b, uint32_t c, uint32_t d) { U128 x{}; x.w[0] = a; x.w[1] = b; x.w[2] = c; x.w[3] = d; return x; };
+        // A 3D packet's vertex first (ST with Q ~ 1/w, RGBA, XYZF2 of a point outside the scissor): Q left at 0.0044.
+        {
+            std::vector<U128> q;
+            U128 tag{};
+            tag.d[0] = 1 | uint64_t(1) << 15 | uint64_t(1) << 46 | uint64_t(0) << 47 | uint64_t(0) << 58 | uint64_t(3) << 60;
+            tag.d[1] = 0x2 | 0x1 << 4 | 0x4 << 8;  // ST, RGBA, XYZF2
+            q.push_back(tag);
+            q.push_back(q4(f32(0.0123f), f32(0.0045f), f32(0.0044f), 0));
+            q.push_back(q4(0x70, 0x70, 0x70, 0x80));
+            q.push_back(q4(4000 * 16, 4000 * 16, 0, 0));
+            g->gif_path(1, q);
+        }
+        // The caption's packet: PRIM (sprite, TME), RGBA, then ST (Q 1.0) and XYZ2 for each corner. The sprite covers
+        // (40,40)-(104,56); S, T cover texels 0-64 and 0-16.
+        {
+            std::vector<U128> q;
+            U128 tag{};
+            tag.d[0] = 1 | uint64_t(1) << 15 | uint64_t(0) << 58 | uint64_t(6) << 60;
+            tag.d[1] = 0x0 | 0x1 << 4 | 0x2 << 8 | 0x5 << 12 | 0x2 << 16 | 0x5 << 20;  // PRIM RGBA ST XYZ2 ST XYZ2
+            q.push_back(tag);
+            q.push_back(q4(6 | 1 << 4, 0, 0, 0));
+            q.push_back(q4(0x80, 0x80, 0x80, 0x80));
+            q.push_back(q4(f32(0.0f), f32(0.0f), f32(1.0f), 0));
+            q.push_back(q4(40 * 16, 40 * 16, 0, 0));
+            q.push_back(q4(f32(64.0f / tw), f32(16.0f / th), f32(1.0f), 0));
+            q.push_back(q4(104 * 16, 56 * 16, 0, 0));
+            g->gif_path(3, q);
+        }
+        int wrong = 0, first_x = -1, first_y = -1;
+        for (int y = 40; y < 56; ++y)
+            for (int x = 40; x < 104; ++x)
+                if (px(*g, x, y) != texel(uint32_t(x - 40), uint32_t(y - 40)) && wrong++ == 0) first_x = x, first_y = y;
+        CHECK(wrong == 0, "caption: %d of 1024 pixels aren't their texel (first at %d,%d: %08x, texel %08x)", wrong,
+              first_x, first_y, wrong ? px(*g, first_x, first_y) : 0u,
+              wrong ? texel(uint32_t(first_x - 40), uint32_t(first_y - 40)) : 0u);
+    }
+
+    // Local->local with TRXPOS.DIR, as the GS manual lists it: 01 lower left to upper right (rows bottom to top), 10
+    // upper right to lower left (columns right to left). Moving an area down (or right) by one within itself only
+    // comes out whole in that order; the other order smears its first row (column) over the rest.
+    {
+        auto g = std::make_unique<Gs>();
+        LocalMemory& m = g->local_memory();
+        const uint32_t bp = 0x1000;
+        for (uint32_t y = 0; y < 4; ++y)
+            for (uint32_t x = 0; x < 4; ++x) m.write(PSMCT32, bp, 1, x, y, 0x10u * y + x);
+        auto move = [&](uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy, uint32_t w, uint32_t h, uint32_t dir) {
+            g->write_register(0x50, uint64_t(bp) | uint64_t(1) << 16 | uint64_t(PSMCT32) << 24 | uint64_t(bp) << 32 |
+                                        uint64_t(1) << 48 | uint64_t(PSMCT32) << 56);
+            g->write_register(0x51, uint64_t(sx) | uint64_t(sy) << 16 | uint64_t(dx) << 32 | uint64_t(dy) << 48 |
+                                        uint64_t(dir) << 59);
+            g->write_register(0x52, w | uint64_t(h) << 32);
+            g->write_register(0x53, 2);
+        };
+        move(0, 0, 0, 1, 4, 3, 1);  // rows 0-2 down to 1-3, bottom row first
+        bool down = true;
+        for (uint32_t y = 1; y < 4; ++y)
+            for (uint32_t x = 0; x < 4; ++x) down = down && m.read(PSMCT32, bp, 1, x, y) == 0x10u * (y - 1) + x;
+        CHECK(down, "local->local DIR 01 (bottom to top): row 3 %08x, want %08x", m.read(PSMCT32, bp, 1, 0, 3), 0x20u);
+        for (uint32_t y = 0; y < 4; ++y)
+            for (uint32_t x = 0; x < 4; ++x) m.write(PSMCT32, bp, 1, x, y, 0x10u * y + x);
+        move(0, 0, 1, 0, 3, 4, 2);  // columns 0-2 right to 1-3, rightmost column first
+        bool right = true;
+        for (uint32_t y = 0; y < 4; ++y)
+            for (uint32_t x = 1; x < 4; ++x) right = right && m.read(PSMCT32, bp, 1, x, y) == 0x10u * y + x - 1;
+        CHECK(right, "local->local DIR 10 (right to left): column 3 %08x, want %08x", m.read(PSMCT32, bp, 1, 3, 0), 2u);
+    }
+
+    // TEX1.MMIN: LINEAR_MIPMAP_NEAREST (4) filters texels bilinearly, NEAREST_MIPMAP_LINEAR (3) takes the nearest
+    // (the mipmap half of the name is about levels). LCM 1, K +1: minification, so MMIN decides. A 2x2 texture whose
+    // left texels are 0 and right ones R 254, sampled on the boundary between them (U 1.0).
+    {
+        auto g = std::make_unique<Gs>();
+        setup(*g);
+        LocalMemory& m = g->local_memory();
+        for (uint32_t y = 0; y < 2; ++y) {
+            m.write(PSMCT32, 0x2400, 1, 0, y, 0x80000000u);
+            m.write(PSMCT32, 0x2400, 1, 1, y, 0x800000FEu);
+        }
+        // TEX0_1: TBP 0x2400, TBW 1, CT32, 2x2, TCC, decal. CLAMP_1: CLAMP both ways.
+        g->write_register(0x06, uint64_t(0x2400) | uint64_t(1) << 14 | uint64_t(PSMCT32) << 20 | uint64_t(1) << 26 |
+                                    uint64_t(1) << 30 | uint64_t(1) << 34 | uint64_t(1) << 35);
+        g->write_register(0x08, 1 | 1 << 2);
+        auto draw = [&](uint32_t mmin, int x) {
+            g->write_register(0x14, 1 | uint64_t(mmin) << 6 | uint64_t(16) << 32);  // LCM, MMAG nearest, MMIN, K 1.0
+            g->write_register(0x00, 6 | 1 << 4 | 1 << 8);                          // sprite, TME, FST
+            g->write_register(0x03, 16 | uint64_t(8) << 16);                       // U 1.0, V 0.5
+            g->write_register(0x05, xyz(x, 80, 0));
+            g->write_register(0x05, xyz(x + 1, 81, 0));
+        };
+        draw(4, 80);
+        draw(3, 82);
+        draw(1, 84);
+        CHECK(px(*g, 80, 80) == 0x8000007Fu, "MMIN 4 (LINEAR_MIPMAP_NEAREST) is bilinear: %08x", px(*g, 80, 80));
+        CHECK(px(*g, 82, 80) == 0x800000FEu, "MMIN 3 (NEAREST_MIPMAP_LINEAR) is nearest: %08x", px(*g, 82, 80));
+        CHECK(px(*g, 84, 80) == 0x8000007Fu, "MMIN 1 (LINEAR) is bilinear: %08x", px(*g, 84, 80));
+        CHECK(mmin_linear(5ull << 6) && !mmin_linear(2ull << 6) && !mmin_linear(0), "mmin_linear: 5 linear, 2 and 0 not");
+    }
+
+    // A texture coordinate out of int's range (STQ with Q 0: S/Q is huge) is held, not converted with undefined
+    // behaviour: the pixel is drawn from a clamped texel.
+    {
+        auto g = std::make_unique<Gs>();
+        setup(*g);
+        LocalMemory& m = g->local_memory();
+        m.write(PSMCT32, 0x2400, 1, 0, 0, 0x80010203u);
+        m.write(PSMCT32, 0x2400, 1, 1, 0, 0x80010203u);
+        g->write_register(0x06, uint64_t(0x2400) | uint64_t(1) << 14 | uint64_t(PSMCT32) << 20 | uint64_t(1) << 34 |
+                                    uint64_t(1) << 35);  // 1x1, TCC, decal
+        g->write_register(0x08, 1 | 1 << 2);  // CLAMP
+        g->write_register(0x14, 0);
+        g->write_register(0x00, 6 | 1 << 4);  // sprite, TME, STQ
+        g->write_register(0x02, uint64_t(0x7F000000));  // S 1.7e38, T 0
+        g->write_register(0x01, uint64_t(0x80) << 24);  // RGBA, Q 0
+        g->write_register(0x05, xyz(90, 90, 0));
+        g->write_register(0x05, xyz(91, 91, 0));
+        CHECK(px(*g, 90, 90) == 0x80010203u, "Q 0: the texel clamped %08x", px(*g, 90, 90));
+    }
+
+    // CLD 4: the CLUT is loaded only when CBP differs from CBP0 (and CBP0 set); CLD 0 never loads.
+    {
+        auto g = std::make_unique<Gs>();
+        LocalMemory& m = g->local_memory();
+        // T4 CLUTs (CT32, CSM1 8x2) at blocks 0x2100 and 0x2140: entry 0 is 0x80000011 and 0x80000022.
+        m.write(PSMCT32, 0x2100, 1, 0, 0, 0x80000011u);
+        m.write(PSMCT32, 0x2140, 1, 0, 0, 0x80000022u);
+        m.write(PSMT4, 0x2200, 2, 0, 0, 0);
+        auto tex0 = [](uint32_t cbp, uint32_t cld) {
+            return uint64_t(0x2200) | uint64_t(2) << 14 | uint64_t(PSMT4) << 20 | uint64_t(1) << 34 | uint64_t(1) << 35 |
+                   uint64_t(cbp) << 37 | uint64_t(PSMCT32) << 51 | uint64_t(cld) << 61;
+        };
+        setup(*g);
+        auto draw = [&](int x) {
+            g->write_register(0x00, 6 | 1 << 4 | 1 << 8);
+            g->write_register(0x03, 0);
+            g->write_register(0x05, xyz(x, 100, 0));
+            g->write_register(0x03, 16 | uint64_t(16) << 16);
+            g->write_register(0x05, xyz(x + 1, 101, 0));
+        };
+        g->write_register(0x06, tex0(0x2100, 4));  // CBP0 0 -> 0x2100: loaded
+        draw(100);
+        m.write(PSMCT32, 0x2100, 1, 0, 0, 0x80000033u);
+        g->write_register(0x06, tex0(0x2100, 4));  // the same CBP: not loaded again
+        draw(102);
+        g->write_register(0x06, tex0(0x2140, 0));  // CLD 0: not loaded
+        draw(104);
+        g->write_register(0x06, tex0(0x2140, 4));  // a new CBP: loaded
+        draw(106);
+        CHECK(px(*g, 100, 100) == 0x80000011u, "CLD 4 loads a new CBP: %08x", px(*g, 100, 100));
+        CHECK(px(*g, 102, 100) == 0x80000011u, "CLD 4 keeps the CLUT for the same CBP: %08x", px(*g, 102, 100));
+        CHECK(px(*g, 104, 100) == 0x80000011u, "CLD 0 keeps the CLUT: %08x", px(*g, 104, 100));
+        CHECK(px(*g, 106, 100) == 0x80000022u, "CLD 4 loads another CBP: %08x", px(*g, 106, 100));
+    }
+
+    // Fog: (F * C + (255 - F) * FOGCOL) >> 8, F from XYZF2.
+    {
+        auto g = std::make_unique<Gs>();
+        setup(*g);
+        g->write_register(0x3D, 200);                     // FOGCOL: R 200
+        g->write_register(0x00, 6 | 1 << 5);               // sprite, FGE
+        g->write_register(0x01, rgbaq(100, 0, 0, 0x80));
+        g->write_register(0x04, xyz(110, 110, 0) | uint64_t(0x40) << 56);
+        g->write_register(0x04, xyz(111, 111, 0) | uint64_t(0x40) << 56);
+        const uint32_t want = (0x40 * 100 + (255 - 0x40) * 200) >> 8;
+        CHECK(px(*g, 110, 110) == (0x80000000u | want), "fog %08x, want R %u", px(*g, 110, 110), want);
     }
 
     if (failures) { std::printf("gs_draw_test: %d failures\n", failures); return 1; }

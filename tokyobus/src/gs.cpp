@@ -68,7 +68,7 @@ void Gs::write_privileged(uint32_t addr, uint64_t v) {
         if (v & (1u << 9)) {  // RESET
             for (auto& p : paths_) p.reset();
             queued_ = 0;
-            xfer_active_ = false;
+            xfer_active_ = xfer_started_ = false;
         }
         return;
     case 0x1010: imr_ = v & 0x7F00; return;
@@ -113,13 +113,25 @@ size_t Gs::gif_path(int path, std::span<const U128> q) {
 }
 
 void Gs::gif_image(std::span<const U128> q) {
-    if (!xfer_active_) qilin::rt::fatal("GS: IMAGE data with no host->local transfer started (TRXDIR)");
+    if (!xfer_active_) {
+        // More data than TRXREG's area, in a later IMAGE tag (or call): ignored, as the excess within one is. It
+        // stopped the game with "no transfer started", which wasn't so.
+        if (!xfer_started_) qilin::rt::fatal("GS: IMAGE data with no host->local transfer started (TRXDIR)");
+        if (!xfer_excess_said_) qilin::rt::log("GS: IMAGE data past the end of a transfer's area (TRXREG): ignored");
+        xfer_excess_said_ = true;
+        return;
+    }
     host_to_local(reinterpret_cast<const uint8_t*>(q.data()), q.size() * 16);
 }
 
+// PACKED ST's Q is the next vertices' Q at once, whether or not an RGBA follows it (and RGBA keeps it): a packet
+// may give RGBA first, then ST and XYZ per vertex (tbg2's attract captions: RGBA, ST, XYZ2, ST, XYZ2, Q 1.0 in each
+// ST), or ST and XYZ alone after one RGBA (a textured strip of one colour). Holding Q back until the next RGBA left
+// such vertices with the previous packet's Q (a 3D model's 1/w), the caption's texels sampled hundreds apart: noise.
 void Gs::gif_packed_st(uint64_t st, uint32_t q) {
     st_ = st;
     packed_q_ = q;
+    rgbaq_ = (rgbaq_ & 0xFFFFFFFFu) | uint64_t(q) << 32;
 }
 
 void Gs::gif_packed_rgba(uint64_t rgba) { rgbaq_ = (rgba & 0xFFFFFFFFu) | uint64_t(packed_q_) << 32; }
@@ -179,7 +191,8 @@ void Gs::write_register(uint32_t reg, uint64_t v) {
     case 0x52: trxreg_ = v; return;
     case 0x53: trxdir_ = v & 3; start_transfer(); return;
     case 0x54: {
-        if (!xfer_active_) qilin::rt::fatal("GS: HWREG write with no host->local transfer started");
+        if (!xfer_active_ && !xfer_started_) qilin::rt::fatal("GS: HWREG write with no host->local transfer started");
+        if (!xfer_active_) return;  // past the area's end: ignored, as IMAGE data is
         uint8_t b[8];
         std::memcpy(b, &v, 8);
         host_to_local(b, 8);
@@ -363,6 +376,7 @@ void Gs::start_transfer() {
     ++mem_->stamp;
     ++stats.transfers;
     xfer_active_ = false;
+    xfer_started_ = trxdir_ == 0;
     xfer_carry_.clear();
     xfer_x_ = 0;
     xfer_y_ = 0;
@@ -575,11 +589,13 @@ void Gs::local_to_local() {
     uint32_t rrw = bits(trxreg_, 0, 12), rrh = bits(trxreg_, 32, 12);
     if (psm_bits(spsm) != psm_bits(dpsm))
         qilin::rt::fatal("GS: local->local transfer between pixel formats 0x%02x and 0x%02x", spsm, dpsm);
-    // DIR: bit 0 right to left, bit 1 bottom to top (for overlapping areas).
+    // DIR (for overlapping areas), as the GS manual's TRXPOS lists it: 00 upper left to lower right, 01 lower left to
+    // upper right, 10 upper right to lower left, 11 lower right to upper left. Bit 0 is bottom to top, bit 1 right to
+    // left.
     for (uint32_t j = 0; j < rrh; ++j) {
-        uint32_t y = (dir & 2) ? rrh - 1 - j : j;
+        uint32_t y = (dir & 1) ? rrh - 1 - j : j;
         for (uint32_t k = 0; k < rrw; ++k) {
-            uint32_t x = (dir & 1) ? rrw - 1 - k : k;
+            uint32_t x = (dir & 2) ? rrw - 1 - k : k;
             uint32_t v = mem_->read(spsm, sbp, sbw, (ssax + x) & 2047, (ssay + y) & 2047);
             mem_->write(dpsm, dbp, dbw, (dsax + x) & 2047, (dsay + y) & 2047, v);
         }

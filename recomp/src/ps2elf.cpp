@@ -57,7 +57,8 @@ Elf parse_elf(std::span<const uint8_t> b, uint16_t expected_type) {
             if (s.type == kPtLoad || s.type == kPtMipsReginfo || s.type == kPtIopMod)
                 need(b, s.offset, s.file_size, std::format("segment {}", i));
             if (s.type == kPtLoad && s.file_size > s.memory_size) fail(std::format("segment {} has more file bytes than memory", i));
-            if (s.type == kPtLoad && uint64_t(s.vaddr) + s.memory_size > 0x100000000ull) fail(std::format("segment {} wraps the address space", i));
+            // (Ending at 4 GiB exactly wraps too: LoadedImage::end() would be 0.)
+            if (s.type == kPtLoad && uint64_t(s.vaddr) + s.memory_size >= 0x100000000ull) fail(std::format("segment {} wraps the address space", i));
             e.segments.push_back(s);
         }
     }
@@ -76,6 +77,8 @@ Elf parse_elf(std::span<const uint8_t> b, uint16_t expected_type) {
         }
         const Section& names = e.sections[shstrndx];
         if (names.type == kShtNobits) fail("the section name table has no bytes");
+        // (Only sections with bytes were checked above: a name table of type 0 is read too.)
+        need(b, names.offset, names.size, "the section name table");
         for (size_t i = 0; i < e.sections.size(); ++i) {
             Section& s = e.sections[i];
             const uint32_t at = name_at[i];

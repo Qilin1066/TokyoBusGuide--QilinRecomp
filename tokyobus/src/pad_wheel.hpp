@@ -73,7 +73,9 @@ float angle_of_axis(float axis, float rotation, float centre);
 float pedal_travel(float axis, float rest, float full, float deadzone_low, float deadzone_high);
 // One axis for both pedals (combined, as some wheels report them): -1..1 with `rest` the middle; the accelerator one
 // way (towards `accelerator_end`), the brake the other.
-void split_combined_pedals(float axis, float rest, float accelerator_end, float& accelerator, float& brake);
+void split_combined_pedals(float axis, float rest, float accelerator_end, float& accelerator, float& brake,
+                           float accelerator_low = 0.03f, float accelerator_high = 0.0f,
+                           float brake_low = 0.03f, float brake_high = 0.0f);
 
 // ---- The arithmetic of the force ----
 
@@ -96,5 +98,18 @@ ForceMix mix_force(const WheelForce& game, const ForceSettings& s);
 // For a wheel whose driver has a constant force and no spring or damper: all of it as one constant force at the
 // wheel's `position` (-1..1) turning at `velocity` (full lock per second).
 float software_force(const ForceMix& m, float position, float velocity);
+// What the device is sent: `m` in the game's direction (mix_force with ForceSettings::invert off), the spring and the
+// damper its driver hasn't (`native_spring`, `native_damper` false) made into the push from the wheel's `position`
+// and `velocity` (the game's direction too), then all of it turned to the device's: an axis that reads the other way
+// (`axis_inverted`, steering_invert) and a motor that turns the other way (`motor_inverted`, force_invert) each flip
+// the push and the spring's centre. (Flipping the game's push alone would leave a software spring pushing the wheel
+// away from the centre, to its lock.)
+struct DeviceForce {
+    float constant = 0.0f;       // -1..1, the device's direction
+    float spring_centre = 0.0f;  // for a native spring, the device's direction
+    bool operator==(const DeviceForce&) const = default;
+};
+DeviceForce device_force(const ForceMix& m, bool native_spring, bool native_damper, float position, float velocity,
+                         bool axis_inverted, bool motor_inverted);
 
 }  // namespace tokyobus

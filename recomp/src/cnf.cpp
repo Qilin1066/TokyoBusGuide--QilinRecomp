@@ -17,17 +17,21 @@ std::string_view trim(std::string_view s) {
 
 SystemCnf parse_system_cnf(std::span<const uint8_t> bytes) {
     if (bytes.size() > 4096) throw std::runtime_error("SYSTEM.CNF is too large (" + std::to_string(bytes.size()) + " bytes)");
-    const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    std::string_view text;
+    if (!bytes.empty()) text = std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
+    while (!text.empty() && text.back() == '\0') text.remove_suffix(1);
+    if (text.find('\0') != std::string_view::npos) throw std::runtime_error("SYSTEM.CNF contains an embedded NUL");
     SystemCnf cnf;
     size_t at = 0;
     int line_number = 0;
     while (at < text.size()) {
-        size_t end = text.find('\n', at);
-        if (end == std::string_view::npos) end = text.size();
+        const size_t end = text.find_first_of("\r\n", at);
         const std::string_view line = trim(text.substr(at, end - at));
-        at = end + 1;
+        at = end == std::string_view::npos ? text.size() : end + 1;
+        if (end != std::string_view::npos && text[end] == '\r' && at < text.size() && text[at] == '\n') ++at;
         ++line_number;
-        if (line.empty() || line.front() == '\0') continue;
+        if (line.empty() || line.front() == '#' || line.front() == ';') continue;
         const size_t eq = line.find('=');
         if (eq == std::string_view::npos)
             throw std::runtime_error("SYSTEM.CNF line " + std::to_string(line_number) + " has no '=': " + std::string(line));
@@ -44,6 +48,7 @@ SystemCnf parse_system_cnf(std::span<const uint8_t> bytes) {
     for (char& c : head) c = static_cast<char>(c >= 'a' && c <= 'z' ? c - 32 : c);
     if (head != "CDROM0:") throw std::runtime_error("BOOT2 is not on the disc: " + cnf.boot2);
     cnf.elf = disc::Disc::normalize(cnf.boot2);
+    if (cnf.elf == "/") throw std::runtime_error("SYSTEM.CNF BOOT2 names no executable");
     // "/SLPM_650.32" -> "SLPM-65032"
     std::string name = cnf.elf.substr(cnf.elf.rfind('/') + 1);
     for (char c : name) {

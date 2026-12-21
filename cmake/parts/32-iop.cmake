@@ -36,6 +36,26 @@ if(BUILD_TESTING OR NOT DEFINED BUILD_TESTING)
     add_executable(iop_test ${CMAKE_SOURCE_DIR}/tokyobus/tests/iop_test.cpp)
     target_link_libraries(iop_test PRIVATE tokyobus_iop qilin_warnings)
     add_test(NAME iop_test COMMAND iop_test "${CMAKE_CURRENT_BINARY_DIR}/iop_test_work")
+    # A disc the game can't read stops it with a clear message (rt::fatal), never a drive left "not ready".
+    foreach(fatal_case IN ITEMS
+            "no-image|no disc image was given"
+            "missing-image|can't be opened as an ISO 9660 disc image"
+            "invalid-image|can't be opened as an ISO 9660 disc image"
+            "raw-read|sceCdRead with data pattern 1"
+            "raw-chain|sceCdReadChain with data pattern 1"
+            "read-past-end|past the image's 30 sectors"
+            "chain-past-end|past the image's 30 sectors"
+            "fileio-cut-short|the disc image can't be read at sector 22"
+            "lgdev-short-receive|lgdev function 0x6 with 576 bytes sent and 32 to receive"
+            "lgdev-short-effect|lgdev function 0x7 with 116 bytes sent"
+            "rpc-huge-receive|answers into EE 0x00120000")
+        string(REPLACE "|" ";" fatal_parts "${fatal_case}")
+        list(GET fatal_parts 0 fatal_name)
+        list(GET fatal_parts 1 fatal_message)
+        add_test(NAME iop_test_fatal_${fatal_name}
+                 COMMAND iop_test "${CMAKE_CURRENT_BINARY_DIR}/iop_test_fatal_${fatal_name}" --fatal ${fatal_name})
+        set_tests_properties(iop_test_fatal_${fatal_name} PROPERTIES PASS_REGULAR_EXPRESSION "stopped: IOP: .*${fatal_message}")
+    endforeach()
 endif()
 
 if(QILIN_HOST)

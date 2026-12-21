@@ -61,6 +61,8 @@ bool g_exited = false;
 int g_exit_code = 0;
 
 std::atomic<uint64_t> g_vblanks{0}, g_interrupts{0}, g_lent{0};
+// The vertical blank's period (set_vblank_hz), read by the clock thread at each blank.
+std::atomic<int64_t> g_vblank_period_ns{static_cast<int64_t>(1e9 / kVblankHz)};
 
 // An interrupt pending this long while a guest thread runs without a delivery point is delivered alongside it. Well
 // under the vertical blank (22.5 lines, 1.43 ms): tbg1 spins on a flag its VBLANK_START handler sets and its
@@ -173,7 +175,7 @@ void vblank_start() {
 
 void clock_main() {
     profile_host_thread("clock");
-    const int64_t period = static_cast<int64_t>(1e9 / kVblankHz);
+    int64_t period = g_vblank_period_ns.load(std::memory_order_relaxed);
     const int64_t blank = static_cast<int64_t>(22.5 / kHblankHz * 1e9);  // the vertical blank: 22.5 lines
     int64_t next_start = now_ns() + period, next_end = INT64_MAX;
     Scheduler& s = scheduler();
@@ -182,6 +184,7 @@ void clock_main() {
         if (now >= next_start) {
             vblank_start();
             next_end = next_start + blank;
+            period = g_vblank_period_ns.load(std::memory_order_relaxed);  // (a new pace from this blank on)
             next_start += period;
             if (now > next_start + 4 * period) next_start = now + period;  // (a debugger's stop: no burst after)
         }
@@ -351,6 +354,14 @@ int32_t release_alarm(int32_t id) {
     g_alarms.erase(it);
     return 0;
 }
+
+double set_vblank_hz(double hz) {
+    if (!(hz >= 50.0 && hz <= 65.0)) hz = kVblankHz;  // (NaN too)
+    g_vblank_period_ns.store(static_cast<int64_t>(1e9 / hz), std::memory_order_relaxed);
+    return hz;
+}
+
+double vblank_hz() { return 1e9 / static_cast<double>(g_vblank_period_ns.load(std::memory_order_relaxed)); }
 
 void set_vsync_flag(uint32_t flag, uint32_t csr) {
     const std::lock_guard lk(g_kmutex);

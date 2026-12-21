@@ -1,6 +1,7 @@
 // The EE kernel, natively: its system calls (by number, kernel_syscalls.cpp), threads and semaphores (thread.hpp's
 // scheduler), interrupt handlers (INTC causes and DMAC channels) and alarms, run as guest functions, and the clock
-// thread that makes the vertical blank (59.94 Hz, NTSC), the timers' interrupts and the alarms happen.
+// thread that makes the vertical blank (59.94 Hz, NTSC; or a display's pace, set_vblank_hz), the timers' interrupts and
+// the alarms happen.
 //
 // Runtime code: no std::format.
 #pragma once
@@ -37,6 +38,12 @@ bool in_interrupt(const Cpu& cpu);
 void boot(const BootImage& image, const std::vector<std::string>& argv);
 int wait_exit();
 void request_exit(int code);  // Exit / LoadExecPS2 of nothing / the window closed
+
+// The vertical blanks' rate ([performance] frame_rate: the console's 59.94 Hz, or a display's near 60 Hz). A rate
+// outside 50-65 Hz (a display's refresh not known, a mistake) leaves the console's. Takes effect from the next blank.
+// Returns the rate now in use.
+double set_vblank_hz(double hz);
+double vblank_hz();
 
 // The clock thread alone (tests: interrupts and alarms without booting a game).
 void start_clock();

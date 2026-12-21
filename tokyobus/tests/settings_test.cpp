@@ -17,6 +17,9 @@
 #include "pause.hpp"
 #include "qilin/host/pad.hpp"
 #include "settings.hpp"
+#include "widescreen.hpp"
+#include <array>
+#include <cstring>
 
 using namespace tokyobus;
 namespace host = qilin::host;
@@ -67,6 +70,67 @@ HostInput keys(std::initializer_list<const char*> held) {
 }  // namespace
 
 int main() {
+    {
+        using qilin::rt::vu::Vu;
+        constexpr float near_w = 1.0f, stock_far = 101.0f;
+        constexpr float slope = (stock_far + near_w) / (stock_far - near_w);
+        constexpr float intercept = -2.0f * stock_far * near_w / (stock_far - near_w);
+        auto perspective = [](Vu& vu, int at, float direction) {
+            vu.vf[at + 2].f[2] = direction * slope;
+            vu.vf[at + 2].f[3] = 1.0f;
+            vu.vf[at + 3].f[2] = direction * intercept;
+        };
+        auto depth = [](const Vu& vu, unsigned at, float eye_w) {
+            return vu.vf[at + 2].f[2] + vu.vf[at + 3].f[2] / eye_w;
+        };
+        Vu first;
+        perspective(first, 1, 1.0f);
+        Widescreen original("tbg1");
+        original.set_draw_distance(16);
+        original.after_vu_run(first, 1, 0x0720 / 8);
+        check(std::fabs(depth(first, 1, near_w) + 1.0f) < 1e-6f, "the first game's near plane stays at the same depth");
+        check(std::fabs(depth(first, 1, 16.0f * stock_far) - 1.0f) < 1e-6f, "the first game clips at 16 times the original far plane");
+
+        Vu second;
+        perspective(second, 13, -1.0f);
+        for (int i = 0; i < 4; ++i) {
+            second.vf[1 + i].f[2] = second.vf[13 + i].f[2] * 50.0f + second.vf[13 + i].f[3] * 60.0f;
+            second.vf[1 + i].f[3] = second.vf[13 + i].f[3];
+        }
+        std::array<uint8_t, 4 * sizeof(second.vf[0])> screen{};
+        second.mem = screen.data();
+        second.mem_qwords = 4;
+        std::memcpy(screen.data(), second.vf + 1, screen.size());
+        Widescreen sequel("tbg2");
+        sequel.set_draw_distance(8);
+        sequel.after_vu_run(second, 1, 0);
+        check(std::fabs(depth(second, 13, 8.0f * stock_far) + 1.0f) < 1e-6f, "the sequel extends a reversed depth clip plane");
+        check(std::fabs(depth(second, 1, near_w) - 110.0f) < 1e-4f &&
+                  std::fabs(depth(second, 1, 8.0f * stock_far) - 10.0f) < 1e-4f,
+              "the sequel's screen depth follows both clip planes");
+        check(std::memcmp(screen.data(), second.vf + 1, screen.size()) == 0, "the sequel keeps the saved screen matrix in sync");
+
+        Settings parsed, back;
+        std::string error;
+        check(parse_settings("[display]\ndraw_distance = 16\n", parsed, error) &&
+                  parse_settings(settings_text(parsed), back, error) &&
+                  render_settings_of(back, 0).draw_distance == 16,
+              "the draw distance is saved and supplied to the renderer");
+    }
+    {
+        tokyobus::Settings display;
+        display.render_resolution = 3;
+        display.anisotropy = 8;
+        display.scaling = host::Scaling::stretch;
+        const std::string saved = tokyobus::settings_text(display);
+        tokyobus::set_original_display(display, true);
+        check(display.render_resolution == 1 && display.anisotropy == 1, "Original uses native resolution and filtering");
+        check(display.scaling == host::Scaling::fit, "Original preserves the picture's aspect ratio");
+        check(tokyobus::settings_text(display) == saved, "Original does not change the saved picture settings");
+        tokyobus::set_original_display(display, false);
+        check(display.render_resolution == 3 && display.anisotropy == 8, "leaving Original restores the enhanced settings");
+        check(display.scaling == host::Scaling::stretch, "leaving Original restores window fill");
+    }
     test_cross_game_settings();
     // ---- The file ----
     const Settings d = default_settings();
@@ -85,6 +149,7 @@ int main() {
     changed.smooth = false;
     changed.smaa = true, changed.fsr = true, changed.sharpness = 35, changed.anisotropy = 8, changed.render_resolution = 3;
     changed.texture_packs = false, changed.dump_textures = true, changed.aspect_ratio = "21:9", changed.frame_rate = kFrameRateDisplay;
+    changed.game_frame_rate = kGameFrameRate60;
     changed.hud = "stretched", changed.hud_placement = "custom", changed.hud_inset_x = 12, changed.hud_inset_y = 25;
     changed.look = host::Look::crt;
     changed.scanlines = 45, changed.mask = 0;
@@ -100,7 +165,8 @@ int main() {
     check(settings_text(back) == settings_text(changed), "changed settings read back differently");
     check(back.fullscreen && back.monitor == "DELL U2720Q" && back.scaling == host::Scaling::integer && !back.smooth &&
               back.look == host::Look::crt && back.scanlines == 45 && back.mask == 0 && back.smaa && back.fsr && back.sharpness == 35 &&
-              back.anisotropy == 8 && back.render_resolution == 3 && !back.texture_packs && back.dump_textures && back.aspect_ratio == "21:9" && back.frame_rate == kFrameRateDisplay,
+              back.anisotropy == 8 && back.render_resolution == 3 && !back.texture_packs && back.dump_textures && back.aspect_ratio == "21:9" && back.frame_rate == kFrameRateDisplay &&
+              back.game_frame_rate == kGameFrameRate60 && d.game_frame_rate == kGameFrameRateOriginal,
           "the window and the picture");
     check(!back.vsync && !back.low_latency && !back.match_refresh && back.variable_refresh && back.gpu == "NVIDIA GeForce RTX 4070" && back.performance_overlay,
           "vsync, the refresh, the device, the frame times");
@@ -117,7 +183,7 @@ int main() {
     }
     {
         Settings t;
-        check(parse_settings("[display]\npreset = desktop\nanisotropy = 4\n", t, error) && t.preset == "desktop" && t.render_resolution == 3 &&
+        check(parse_settings("[display]\npreset = desktop\nanisotropy = 4\n", t, error) && t.render_resolution == 3 &&
                   t.smaa && t.anisotropy == 4,
               "a preset, and a key after it overriding it");
         check(!parse_settings("[display]\npreset = ultra\n", t, error), "an unknown preset");
@@ -139,6 +205,7 @@ int main() {
     check(refused("[performance]\nvsync = yes\n", "line 2:"), "a switch that isn't true or false");
     check(refused("[display]\nvsync = true\n", "line 2:"), "vsync is [performance]'s now, not [display]'s");
     check(refused("[performance]\nframe_rate = 120\n", "line 2:"), "a frame rate there isn't");
+    check(refused("[performance]\ngame_frame_rate = 120\n", "line 2:"), "a game frame rate there isn't");
     check(refused("[display]\nrender_resolution = 5\n", "line 2:"), "a render resolution over 4");
     check(refused("[controls]\nrumble_strength = 101\n", "line 2:"), "a rumble over 100%");
     check(refused("[display]\n\nscanlines = 101\n", "line 3:"), "scanlines over 100");
@@ -300,6 +367,42 @@ int main() {
               "names with a #, a quote or a space at an end read back as they were");
         check(!parse_settings("[display]\nanisotropy = 3\n", t, error) && t.gpu == named.gpu, "a file that doesn't read leaves the settings given untouched");
     }
+    // ---- Keys named ',' or '#', the [controls] settings set twice, the MOZA SDK's path, frame_rate = display ----
+    {
+        // The menu binds a key by SDL's name: the comma key is ",", a UK keyboard's # key "#". Written as such, the list
+        // split at the comma and the # began a comment: the control didn't read at the next start.
+        Settings keyed = d;
+        keyed.controls[kCtlCross] = {{Binding::kKey, 0, ","}, {Binding::kKey, 0, "Keypad #"}, {Binding::kPad, host::kPadA, {}}};
+        keyed.controls[kCtlCircle] = {{Binding::kKey, 0, "#"}, {Binding::kKey, 0, "Keypad ,"}};
+        Settings t;
+        check(parse_settings(settings_text(keyed), t, error) && t.controls[kCtlCross] == keyed.controls[kCtlCross] &&
+                  t.controls[kCtlCircle] == keyed.controls[kCtlCircle],
+              "keys named ',' or '#' read back as they were bound");
+        check(settings_text(keyed).find("\ncross = key:Comma, key:Keypad Hash, pad:A\n") != std::string::npos, "and are spelt out in the file");
+        check(parse_settings("[controls]\ncross = key:comma\n", t, error) && t.controls[kCtlCross] == std::vector<Binding>{{Binding::kKey, 0, ","}},
+              "a spelt-out key in any case");
+        check(binding_label({Binding::kKey, 0, ","}) == ",", "the menu shows the key as SDL names it");
+        check(refused("[controls]\nrumble = true\nrumble = false\n", "line 3: 'rumble' is set twice"), "rumble set twice");
+        check(refused("[controls]\nstick_deadzone = 10\nstick_deadzone = 20\n", "line 3:"), "stick_deadzone set twice");
+        check(refused("[controls]\nrumble_strength = 10\nrumble_strength = 20\n", "line 3:"), "rumble_strength set twice");
+        // A path keeps its case (Linux and macOS tell them apart) and a # in it.
+        check(parse_settings("[wheel]\nmoza_sdk = /opt/MOZA/libMOZA_SDK.so\n", t, error) && t.wheel.moza_sdk == "/opt/MOZA/libMOZA_SDK.so",
+              "moza_sdk keeps its case");
+        Settings moza = d;
+        moza.wheel.moza_sdk = "C:\\Games #1\\MOZA\\MOZA_SDK.dll";
+        check(parse_settings(settings_text(moza), t, error) && t.wheel.moza_sdk == moza.wheel.moza_sdk, "a moza_sdk path with a # reads back");
+        check(parse_settings("[wheel]\nangle_source = MOZA\n", t, error) && t.wheel.angle_source == "moza", "the wheel's words still in any case");
+        // frame_rate = display: the vertical blanks paced by a display near 60 Hz; otherwise the console's own (0).
+        check(display_paced_hz(kFrameRateOriginal, 60.0) == 0.0, "original: the console's pace");
+        check(display_paced_hz(kFrameRateDisplay, 60.0) == 60.0 && display_paced_hz(kFrameRateDisplay, 59.94) == 59.94,
+              "display: a 60 Hz display's pace");
+        check(display_paced_hz(kFrameRateDisplay, 120.0) == 60.0 && display_paced_hz(kFrameRateDisplay, 239.76) == 59.94,
+              "display: a multiple of 60 Hz paces at its 60");
+        check(display_paced_hz(kFrameRateDisplay, 144.0) == 0.0 && display_paced_hz(kFrameRateDisplay, 75.0) == 0.0 &&
+                  display_paced_hz(kFrameRateDisplay, 50.0) == 0.0 && display_paced_hz(kFrameRateDisplay, 0.0) == 0.0 &&
+                  display_paced_hz(kFrameRateDisplay, std::numeric_limits<double>::quiet_NaN()) == 0.0,
+              "display: one not near 60 Hz (or not known) leaves the console's pace");
+    }
     // ---- The file in the data folder ----
     {
         // (Named outside the code page, as a Japanese or accented user name makes the data folder's.)
@@ -315,13 +418,17 @@ int main() {
         Settings edited = s;
         edited.look = host::Look::crt;
         edited.controls[kCtlCross] = {{Binding::kKey, 0, "Q"}};
+        { std::ofstream(dir / "tokyobus.ini.tmp") << "existing file"; }
         const Settings again = save_settings(dir, edited) ? load_settings(dir) : s;
         check(again.look == host::Look::crt && settings_text(again) == settings_text(edited), "saving, then loading, keeps a change");
-        check(!std::filesystem::exists(dir / "tokyobus.ini.tmp"), "the temporary file is gone");
+        check(file_text("tokyobus.ini.tmp") == "existing file", "saving does not reuse an existing temporary file");
         // A folder nothing can be written in (here: "inside" a file): the defaults, and the game goes on.
         { std::ofstream(dir / "not-a-folder") << "x"; }
-        const Settings unwritable = load_settings(dir / "not-a-folder");
+        std::vector<std::string> unwritable_notes;
+        const Settings unwritable = load_settings(dir / "not-a-folder", &unwritable_notes);
         check(settings_text(unwritable) == text, "a folder that can't be written: the defaults, without stopping");
+        check(unwritable_notes.size() == 1 && unwritable_notes.front().find("can't be written") != std::string::npos,
+              "a settings folder that can't be written reports that changes won't be saved");
         check(!save_settings(dir / "not-a-folder", edited), "and saving there says it failed");
         // A file with mistakes: the game starts, the good lines kept, the bad ones at their defaults.
         const std::string broken = "[display]\nlook = crt\nvsync = maybe\nanisotropy = 3\n[nonsense]\nvolume = 3\n[sound]\nvolume = 40\n"

@@ -13,6 +13,9 @@
 
 namespace qilin {
 
+inline constexpr const char kTbg1ProgramSha256[] = "28e9a95f45bc670f176e73215541ed2b8ab12088c32fd12145d285aa588e6cba";
+inline constexpr const char kTbg2ProgramSha256[] = "0d4640f3131ad1b778d944bd11bd68bfc9371d195a786363691498f3ef61c834";
+
 struct GameInfo {
     std::string_view key;     // "tbg1", "tbg2"
     std::string_view title;
@@ -24,6 +27,9 @@ struct GameInfo {
     // Files a trimmed image may lack (padding the game never reads), and files a folder must hold (disc paths).
     std::span<const std::string_view> padding;
     std::span<const std::string_view> required;
+    // Functions the port may run natively in place of the game's (the lifter gives them the redirect check, the
+    // machine registers the natives: tbg2's frame rate, docs/machine.md "Frame rate").
+    std::span<const uint32_t> port_entries;
 };
 
 std::span<const GameInfo> known_games();

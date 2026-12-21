@@ -105,6 +105,8 @@ void Pads::command(RpcCall& c) {
     }
     case 0x08: {  // scePadSetActAlign: 6 bytes at +12
         Port& p = port();
+        // (A request shorter than that was read past its end: what lay beyond became the motors' alignment.)
+        if (c.send.size() < 0xC + 6) rt::fatal("IOP: scePadSetActAlign with %zu bytes sent (its 6 bytes are at +12)", c.send.size());
         std::memcpy(p.align.data(), c.send.data() + 0xC, 6);
         c.ret(0x14, 1);
         return;

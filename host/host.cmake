@@ -55,6 +55,11 @@ if(QILIN_IOS)
     set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
     set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
     set(SDL_HIDAPI OFF CACHE BOOL "" FORCE)
+elseif(ANDROID)
+    # The game draws with Vulkan. SDL's OpenGL ES renderer would need
+    # libGLESv2 and libEGL in the link the phone makes of the game
+    # (DeviceBuild.java), which the APK's kit doesn't carry.
+    set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
 endif()
 FetchContent_Declare(SDL3 GIT_REPOSITORY https://github.com/libsdl-org/SDL GIT_TAG release-3.4.20 GIT_SHALLOW ON)
 FetchContent_Declare(VulkanHeaders GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers
@@ -161,7 +166,7 @@ function(qilin_host_library game title)
     if(arg_DATA_BESIDE)
         target_compile_definitions(qilin_host_${game} PRIVATE QILIN_DATA_BESIDE)
     endif()
-    target_link_libraries(qilin_host_${game} PUBLIC qilin_volk PRIVATE SDL3::SDL3-static qilin_warnings)
+    target_link_libraries(qilin_host_${game} PUBLIC qilin_volk PRIVATE SDL3::SDL3-static qilin_file_store qilin_warnings)
     if(QILIN_IOS)
         target_sources(qilin_host_${game} PRIVATE ${dir}/src/ios.cpp ${dir}/src/moltenvk.cpp)
     endif()
@@ -186,7 +191,10 @@ function(qilin_host_tests game)
     add_test(NAME qilin_pipeline_cache_test COMMAND qilin_pipeline_cache_test)
     set_tests_properties(qilin_pipeline_cache_test PROPERTIES SKIP_RETURN_CODE 77)
     # Controllers reach the game (SDL's virtual joysticks): opened at start-up
-    # and later, each taking its port by its first press.
+    # and later, each taking its port by its first press. On SDL's offscreen
+    # driver by default (nothing shown, no focus taken; skipped, 77, where Vulkan
+    # has no headless surface); a real window only with QILIN_WINDOW_TESTS=1 or
+    # QILIN_REQUIRE_GRAPHICS (CI's Test steps).
     add_executable(qilin_padtest ${dir}/tests/padtest.cpp)
     target_link_libraries(qilin_padtest PRIVATE qilin_host_${game} SDL3::SDL3-static qilin_warnings)
     add_test(NAME qilin_padtest COMMAND qilin_padtest)
@@ -201,6 +209,10 @@ function(qilin_host_tests game)
     target_link_libraries(qilin_paths_test PRIVATE qilin_host_${game} qilin_file_store qilin_warnings)
     add_test(NAME qilin_paths_test COMMAND qilin_paths_test)
     add_test(NAME qilin_paths_game_variable_test COMMAND qilin_paths_test --game-variable)
+    add_test(NAME qilin_paths_relative_test COMMAND qilin_paths_test --relative)
+    if(NOT WIN32 AND NOT APPLE)
+        add_test(NAME qilin_paths_xdg_test COMMAND qilin_paths_test --xdg-relative)
+    endif()
     if(WIN32)
         # The data folder without either variable, from each layout of a download or a build.
         if(arg_DATA_BESIDE)
@@ -235,8 +247,8 @@ function(qilin_host_tests game)
     target_link_libraries(qilin_capture_test PRIVATE qilin_warnings)
     add_test(NAME qilin_capture_test COMMAND qilin_capture_test)
 
-    # No window, no GPU: the frame times, the picture's layout, the sticks' dead zone.
-    foreach(name frame_times layout analog)
+    # No window, no GPU: the frame times, the picture's layout, the sticks' dead zone, the rumble's retries, the menu's Back+Start shortcut.
+    foreach(name frame_times layout analog rumble menu_shortcut)
         add_executable(qilin_${name}_test ${dir}/tests/${name}_test.cpp)
         target_include_directories(qilin_${name}_test PRIVATE ${dir}/include)
         target_link_libraries(qilin_${name}_test PRIVATE qilin_warnings)

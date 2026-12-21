@@ -1,3 +1,4 @@
+#include "qilin/host/image.hpp"
 // The texture packs' bounds (texture_packs.hpp): at most kPackPendingLoads reads at once (one asked for beyond that is
 // asked for again later), the replacements kept within the cache's bytes with the least recently used let go first,
 // and the largest side the device allows handed to the PNG reader. The reader is this test's own: each "PNG" is
@@ -46,6 +47,10 @@ bool load_png(const std::filesystem::path& file, uint32_t& width, uint32_t& heig
     return true;
 }
 bool save_png(const std::filesystem::path&, uint32_t, uint32_t, const uint32_t*, std::string&) { return true; }
+NewPng save_new_png(const std::filesystem::path& file, uint32_t width, uint32_t height, const uint32_t* pixels, std::string& error) {
+    return save_png(file, width, height, pixels, error) ? NewPng::written : NewPng::failed;
+}
+
 }  // namespace qilin::host
 
 int main(int argc, char** argv) {
@@ -70,6 +75,37 @@ int main(int argc, char** argv) {
         std::ofstream(root / "load" / names.back()) << "mock image";
     }
     constexpr size_t kImage = 64 * 64 * sizeof(uint32_t);
+
+    // Names: what pack_name writes reads back; anything else in a pack's folder (a README, a name cut short, a sign, a
+    // hash with a non-hex digit or of the wrong length, a size of 0) isn't taken for a replacement.
+    {
+        uint32_t w = 0, h = 0;
+        uint64_t hash = 0;
+        check(tokyobus::pack_hash(tokyobus::pack_name(640, 448, 0x0123456789abcdefull), w, h, hash) && w == 640 && h == 448 &&
+                  hash == 0x0123456789abcdefull,
+              "a pack name reads back");
+        check(tokyobus::pack_hash("64x32_0123456789ABCDEF.PNG", w, h, hash) && w == 64 && h == 32 && hash == 0x0123456789abcdefull,
+              "upper-case hex and extension");
+        const char* bad[] = {"readme.txt", "64x32_0123456789abcdef.jpg", "64x32_0123456789abcde.png",
+                             "64x32_0123456789abcdefa.png", "64x32_0123456789abcdeg.png", "x32_0123456789abcdef.png",
+                             "64x_0123456789abcdef.png", "0x32_0123456789abcdef.png", "64x+3_0123456789abcdef.png",
+                             "64x32_+123456789abcdef.png", "123456x32_0123456789abcdef.png", "64-32_0123456789abcdef.png"};
+        for (const char* name : bad) {
+            w = h = 7, hash = 7;
+            const bool taken = tokyobus::pack_hash(name, w, h, hash);
+            if (taken || w != 7 || h != 7 || hash != 7) std::fprintf(stderr, "taken: %s\n", name);
+            check(!taken && w == 7 && h == 7 && hash == 7, "a name that isn't a pack's is refused, untouched");
+        }
+    }
+    // Levels: each the rounded average of 2x2 of the one above; an odd or 1-wide side keeps its last texel.
+    {
+        std::vector<uint32_t> px = {0x00000000u, 0x04040404u, 0x08080808u, 0x0C0C0C0Cu};  // 4x1
+        check(tokyobus::mip_chain(px, 4, 1, 3) && px.size() == 4 + 2 + 1, "a 4x1 chain is 4 + 2 + 1 texels");
+        if (px.size() == 7)
+            check(px[4] == 0x02020202u && px[5] == 0x0A0A0A0Au && px[6] == 0x06060606u, "4x1 levels averaged");
+        std::vector<uint32_t> one = {0xFF000001u, 0xFF000002u, 0xFF000003u, 0xFF000005u};  // 2x2
+        check(tokyobus::mip_chain(one, 2, 2, 2) && one.size() == 5 && one[4] == 0xFF000003u, "2x2 to 1x1, rounded");
+    }
 
     check(tokyobus::pack_max_dimension(0) == 4096 && tokyobus::pack_max_dimension(16384) == 4096 &&
               tokyobus::pack_max_dimension(2048) == 2048,

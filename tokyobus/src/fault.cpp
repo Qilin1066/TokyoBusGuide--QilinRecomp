@@ -23,6 +23,7 @@
 #include <windows.h>
 #else
 #include <csignal>
+#include <ctime>
 #include <sys/mman.h>
 #include <unistd.h>
 #if __has_include(<execinfo.h>)
@@ -45,6 +46,22 @@ uintptr_t g_guest_base = 0;
 bool g_installed = false;
 
 FaultContext g_context;
+
+// One report at a time. A fault inside the report's own code (or a second thread faulting while the first reports) found
+// the handler again, which began a report over the one under way: on Windows it recursed until the stack was gone and
+// the program ended without a word. The second waits for the first to end the process, and ends it itself if that
+// doesn't come (the first was the same thread, stuck in its own report).
+std::atomic<bool> g_reporting{false};
+void begin_report() {
+    if (!g_reporting.exchange(true)) return;
+#if defined(_WIN32)
+    Sleep(2000);
+#else
+    const timespec two_seconds{2, 0};
+    nanosleep(&two_seconds, nullptr);  // (async-signal-safe)
+#endif
+    std::_Exit(70);
+}
 
 // The guest address a host address is, if it is in the guest's memory.
 bool to_guest(uintptr_t address, uint32_t& guest) {
@@ -100,7 +117,10 @@ void print_guest_stack(const uintptr_t* frames, size_t count) {
         }
 }
 
+// The report's first lines: the build (report.hpp's build_line: a report pasted on its own says what produced it), then
+// what stopped the game.
 void describe(const char* what, uintptr_t address, bool has_address) {
+    if (const char* build = qilin::rt::build_line(); *build) qilin::rt::crash_line("%s", build);
     if (uint32_t guest = 0; has_address && to_guest(address, guest))
         qilin::rt::crash_line("stopped: %s at guest address %08x, which is not memory the game has", what, guest);
     else if (has_address)
@@ -124,6 +144,7 @@ LONG WINAPI on_first_chance(EXCEPTION_POINTERS* info) {
 }
 
 LONG WINAPI on_exception(EXCEPTION_POINTERS* info) {
+    begin_report();
     const EXCEPTION_RECORD& record = *info->ExceptionRecord;
     switch (record.ExceptionCode) {
     case EXCEPTION_ACCESS_VIOLATION:
@@ -132,9 +153,12 @@ LONG WINAPI on_exception(EXCEPTION_POINTERS* info) {
     case EXCEPTION_STACK_OVERFLOW: describe("the host's stack is used up (the game's calls are too deep for it)", 0, false); break;
     case EXCEPTION_ILLEGAL_INSTRUCTION: describe("the host met an instruction it can't run", 0, false); break;
     case EXCEPTION_INT_DIVIDE_BY_ZERO: describe("a division by zero in host code", 0, false); break;
-    default:
-        qilin::rt::crash_line("stopped: the host raised exception %08lx", static_cast<unsigned long>(record.ExceptionCode));
+    default: {
+        char what[48];
+        std::snprintf(what, sizeof what, "the host raised exception %08lx", static_cast<unsigned long>(record.ExceptionCode));
+        describe(what, 0, false);
         break;
+    }
     }
     // Walk the stack from where it happened.
     CONTEXT context = *info->ContextRecord;
@@ -182,6 +206,7 @@ void on_signal(int signal, siginfo_t* info, void*) {
     // access it was the signal doesn't say portably: resolve is told a write.)
     if (uint32_t guest = 0; (signal == SIGSEGV || signal == SIGBUS) && to_guest(reinterpret_cast<uintptr_t>(info->si_addr), guest) && resolve(guest, true))
         return;
+    begin_report();
     describe(signal == SIGSEGV || signal == SIGBUS ? "an access" : signal == SIGILL ? "the host met an instruction it can't run" : "an arithmetic fault in host code",
              reinterpret_cast<uintptr_t>(info->si_addr), signal == SIGSEGV || signal == SIGBUS);
 #if defined(QILIN_HAS_BACKTRACE)
@@ -207,9 +232,16 @@ size_t capture_frames([[maybe_unused]] uintptr_t* frames, [[maybe_unused]] size_
 }
 
 void install() {
+    // The handler on a stack of its own (SA_ONSTACK): a used-up stack is then reported, where it had no room to run and
+    // the program ended without a word. This thread's here; each guest thread's is thread_host.cpp's.
+    alignas(16) static char main_stack[256 * 1024];
+    stack_t alternate{};
+    alternate.ss_sp = main_stack;
+    alternate.ss_size = sizeof main_stack;
+    if (sigaltstack(&alternate, nullptr) != 0) qilin::rt::log("tokyobus: no signal stack for this thread: a used-up stack won't be reported");
     struct sigaction action {};
     action.sa_sigaction = on_signal;
-    action.sa_flags = SA_SIGINFO;
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&action.sa_mask);
     for (const int signal : {SIGSEGV, SIGBUS, SIGILL, SIGFPE}) sigaction(signal, &action, nullptr);
 }
@@ -220,6 +252,7 @@ void install() {
 // convert): what it says, where the thread was, and the end, where the C++ runtime alone would end the program without
 // a word in the log.
 [[noreturn]] void on_terminate() {
+    begin_report();
     std::string what = "an error nothing caught (std::terminate)";
     if (const std::exception_ptr e = std::current_exception()) {
         try {

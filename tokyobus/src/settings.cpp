@@ -1,17 +1,16 @@
 // The settings file and the controller from its bindings (settings.hpp). Runtime code: no std::format.
 #include "settings.hpp"
+#include "qilin/host/settings_storage.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <fstream>
 #include <sstream>
 #include <set>
-#include <system_error>
 
+#include "qilin/host/file_store.hpp"
 #include "qilin/host/pad.hpp"
 #include "qilin/path.hpp"
-#include "qilin/rt/file.hpp"
 #include "qilin/rt/report.hpp"
 
 namespace tokyobus {
@@ -67,6 +66,26 @@ std::string lower(std::string s) {
     return s;
 }
 
+// SDL's names of the keys that have a ',' or a '#' in them (",", "#" on a UK keyboard, the keypad's): the file spells
+// them out, since a ',' separates a control's inputs and a '#' starts a comment. Written that way they read back; a
+// "key:," the menu used to write left the control unreadable at the next start.
+struct KeySpelling {
+    const char* sdl;   // as SDL names it (Binding::key)
+    const char* file;  // as the file writes it
+};
+constexpr KeySpelling kKeySpellings[] = {{",", "Comma"}, {"#", "Hash"}, {"Keypad ,", "Keypad Comma"}, {"Keypad #", "Keypad Hash"}};
+
+std::string key_in_file(const std::string& name) {
+    for (const KeySpelling& k : kKeySpellings)
+        if (name == k.sdl) return k.file;
+    return name;
+}
+std::string key_from_file(const std::string& name) {
+    for (const KeySpelling& k : kKeySpellings)
+        if (lower(name) == lower(k.file)) return k.sdl;
+    return name;
+}
+
 bool parse_binding(const std::string& text, Binding& b, std::string& why) {
     const std::string t = trim(text);
     if (lower(t) == "mouse") {
@@ -97,7 +116,7 @@ bool parse_binding(const std::string& text, Binding& b, std::string& why) {
             why = "key:" + name + " is kept for the program (Escape and F1 open the settings menu, F3 the frame times, F9 a capture, F11 is full screen)";
             return false;
         }
-        b = {Binding::kKey, 0, name};
+        b = {Binding::kKey, 0, key_from_file(name)};
         return true;
     }
     why = "'" + kind + "' isn't a kind of input (pad, key, mouse)";
@@ -135,7 +154,7 @@ bool key_reserved(const std::string& name) {
 std::string binding_text(const Binding& b) {
     switch (b.kind) {
         case Binding::kMouse: return "mouse";
-        case Binding::kKey: return "key:" + b.key;
+        case Binding::kKey: return "key:" + key_in_file(b.key);
         case Binding::kPad:
             if (const char* n = pad_button_name(b.pad)) return std::string("pad:") + n;
     }
@@ -187,7 +206,43 @@ Settings default_settings() {
     return s;
 }
 
-bool apply_preset(Settings& s, const std::string& name) {
+void set_original_display(Settings& s, bool original) {
+    if (original == bool(s.enhanced_display)) return;
+    if (original) {
+        s.enhanced_display = std::make_shared<Settings>(s);
+        s.anisotropy = 1;
+        s.smaa = false;
+        s.fsr = false;
+        s.smooth = false;
+        s.look = qilin::host::Look::plain;
+        s.render_resolution = 1;
+        s.frame_rate = kFrameRateOriginal;
+        s.texture_packs = false;
+        s.aspect_ratio = "4:3";
+        if (s.scaling == host::Scaling::stretch) s.scaling = host::Scaling::fit;
+        s.game_frame_rate = kGameFrameRateOriginal;
+        s.hud = Settings{}.hud;
+        s.hud_placement = "original";
+        return;
+    }
+    const auto enhanced = std::move(s.enhanced_display);
+    s.anisotropy = enhanced->anisotropy;
+    s.smaa = enhanced->smaa;
+    s.fsr = enhanced->fsr;
+    s.smooth = enhanced->smooth;
+    s.look = enhanced->look;
+    s.render_resolution = enhanced->render_resolution;
+    s.frame_rate = enhanced->frame_rate;
+    s.texture_packs = enhanced->texture_packs;
+    s.aspect_ratio = enhanced->aspect_ratio;
+    s.scaling = enhanced->scaling;
+    s.game_frame_rate = enhanced->game_frame_rate;
+    s.hud = enhanced->hud;
+    s.hud_placement = enhanced->hud_placement;
+}
+
+// Expand preset keys from older settings files.
+static bool read_legacy_preset(Settings& s, const std::string& name) {
     if (name == "original" || name == "low-end") {
         s.render_resolution = 1, s.anisotropy = 1, s.smaa = false, s.fsr = false;
     } else if (name == "desktop") {
@@ -195,7 +250,6 @@ bool apply_preset(Settings& s, const std::string& name) {
     } else {
         return false;
     }
-    s.preset = name;
     return true;
 }
 
@@ -214,7 +268,18 @@ host::Picture picture_of(const Settings& s) {
     return p;
 }
 
+double display_paced_hz(unsigned frame_rate, double display_hz) {
+    if (frame_rate != kFrameRateDisplay || !std::isfinite(display_hz) || display_hz <= 0.0) return 0.0;
+    // A display near 60 Hz, or one refreshing a whole number of times for each (120 Hz, 240 Hz): its pace.
+    for (int k = 1; k <= 4; ++k) {
+        const double hz = display_hz / k;
+        if (hz >= 59.5 && hz <= 60.5) return hz;
+    }
+    return 0.0;
+}
+
 const char* frame_rate_text(unsigned frame_rate) { return frame_rate == kFrameRateDisplay ? "display" : "original"; }
+const char* game_frame_rate_text(unsigned game_frame_rate) { return game_frame_rate == kGameFrameRate60 ? "60" : "original"; }
 
 namespace {
 
@@ -267,7 +332,10 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         const size_t eq = line.find('=');
         if (eq == std::string::npos) return fail("expected name = value");
         const std::string name = lower(trim(line.substr(0, eq)));
-        if (!section.empty() && section != "controls" && section != "?" && !scalar_seen.insert(section + "." + name).second)
+        // (Each of the DualShock's controls is checked by its own below; rumble, rumble_strength and stick_deadzone, as
+        // every other section's settings, here: a second line silently winning over the first was a mistake unsaid.)
+        const bool scalar = section != "controls" || name == "stick_deadzone" || name == "rumble" || name == "rumble_strength";
+        if (!section.empty() && scalar && section != "?" && !scalar_seen.insert(section + "." + name).second)
             return fail("'" + name + "' is set twice");
         if (section.empty()) return fail("'" + name + "' comes before any [section]");
         if (section == "?") return true;  // under a section that isn't one (said once, at its line)
@@ -288,7 +356,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         };
         if (section == "display") {
             if (name == "preset") {
-                if (!apply_preset(s, v)) return fail("the presets are original, low-end and desktop");
+                if (!read_legacy_preset(s, v)) return fail("the presets are original, low-end and desktop");
             } else if (name == "fullscreen") {
                 if (!boolean(s.fullscreen)) return false;
             } else if (name == "monitor") {
@@ -325,6 +393,11 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!number(s.hud_inset_x, 0, 25)) return false;
             } else if (name == "hud_inset_y") {
                 if (!number(s.hud_inset_y, 0, 25)) return false;
+            } else if (name == "draw_distance") {
+                unsigned multiplier = 1;
+                if (!number(multiplier, 1, 16)) return false;
+                if (multiplier & (multiplier - 1)) return fail("draw_distance is 1, 2, 4, 8 or 16");
+                s.draw_distance = multiplier;
             } else if (name == "anisotropy") {
                 unsigned a = 0;  // (not stored until it is known good: a refused 3 mustn't stay)
                 if (!number(a, 1, 16)) return false;
@@ -344,8 +417,8 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 s.gpu = value;
             } else {
                 return fail("[display] has no '" + name +
-                            "' (preset fullscreen monitor scaling smooth look scanlines mask render_resolution aspect_ratio hud "
-                            "hud_placement hud_inset_x hud_inset_y anisotropy texture_packs dump_textures smaa fsr sharpness gpu)");
+                            "' (fullscreen monitor scaling smooth look scanlines mask render_resolution aspect_ratio hud "
+                            "hud_placement hud_inset_x hud_inset_y draw_distance anisotropy texture_packs dump_textures smaa fsr sharpness gpu)");
             }
             return true;
         }
@@ -354,6 +427,10 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (v == "original") s.frame_rate = kFrameRateOriginal;
                 else if (v == "display") s.frame_rate = kFrameRateDisplay;
                 else return fail("frame_rate is original or display");
+            } else if (name == "game_frame_rate") {
+                if (v == "original") s.game_frame_rate = kGameFrameRateOriginal;
+                else if (v == "60") s.game_frame_rate = kGameFrameRate60;
+                else return fail("game_frame_rate is original or 60");
             } else if (name == "vsync") {
                 if (!boolean(s.vsync)) return false;
             } else if (name == "low_latency") {
@@ -365,7 +442,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
             } else if (name == "performance_overlay") {
                 if (!boolean(s.performance_overlay)) return false;
             } else {
-                return fail("[performance] has no '" + name + "' (frame_rate vsync low_latency match_refresh variable_refresh performance_overlay)");
+                return fail("[performance] has no '" + name + "' (frame_rate game_frame_rate vsync low_latency match_refresh variable_refresh performance_overlay)");
             }
             return true;
         }
@@ -385,7 +462,9 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         }
         if (section == "wheel") {
             std::string why;
-            if (!set_wheel_setting(s.wheel, name, v, why)) return fail(why);
+            // (A file's path as written: on Linux and macOS its case matters. Every other [wheel] value is a word or a
+            // device's GUID, read in lower case.)
+            if (!set_wheel_setting(s.wheel, name, name == "moza_sdk" ? std::string_view(value) : std::string_view(v), why)) return fail(why);
             return true;
         }
         if (section == "console") {
@@ -461,6 +540,11 @@ Settings parse_settings_keeping_going(const std::string& text, std::vector<std::
 }
 
 std::string settings_text(const Settings& s) {
+    if (s.enhanced_display) {
+        Settings saved = s;
+        set_original_display(saved, false);
+        return settings_text(saved);
+    }
     const auto b = [](bool v) { return v ? "true" : "false"; };
     // A value as the file holds it: in quotes where it has a # (else a comment), opens with a
     // quote, or begins or ends with white space (a tab too), which reading would trim. A line
@@ -480,10 +564,6 @@ std::string settings_text(const Settings& s) {
         "# quotes (device = \"Speakers #2\"), and a quote inside those twice.\n"
         "\n"
         "[display]\n"
-        "# A preset sets the enhancements below it: original (the game's own picture), low-end (the same, for a\n"
-        "# Raspberry Pi 4-class board), desktop (three times the game's resolution, 16x anisotropic filtering, SMAA).\n"
-        "# Keys after it override it.\n"
-        "preset = " + s.preset + "\n"
         "# Borderless full screen (F11 or Alt+Enter switch it), and on which display (its name; empty: the main one).\n"
         "fullscreen = " + std::string(b(s.fullscreen)) + "\n"
         "monitor = " + q(s.monitor) + "\n"
@@ -511,11 +591,11 @@ std::string settings_text(const Settings& s) {
         "hud_placement = " + s.hud_placement + "\n"
         "hud_inset_x = " + std::to_string(s.hud_inset_x) + "\n"
         "hud_inset_y = " + std::to_string(s.hud_inset_y) + "\n"
+        "# draw_distance: 1 (original), 2, 4, 8 or 16.\n"
+        "draw_distance = " + std::to_string(s.draw_distance) + "\n"
         "# anisotropy: texture filtering at least 1 (the game's own), 2, 4, 8 or 16: sharper roads at a slant.\n"
         "anisotropy = " + std::to_string(s.anisotropy) + "\n"
-        "# texture_packs: PNG files named <width>x<height>_<hash>.png in textures/load in the data folder (or in folders in\n"
-        "# it) are drawn in their textures' place, at any size. dump_textures: every texture drawn is saved there, so named,\n"
-        "# to textures/dump, once.\n"
+        "# texture_packs, dump_textures: not used yet (the renderer doesn't take texture packs or save its textures).\n"
         "texture_packs = " + b(s.texture_packs) + "\n"
         "dump_textures = " + b(s.dump_textures) + "\n"
         "# smaa: SMAA anti-aliasing (smooths jagged edges). fsr: AMD FSR 1 upscaling where the picture is shown\n"
@@ -530,6 +610,9 @@ std::string settings_text(const Settings& s) {
         "# frame_rate: original (an NTSC console's 59.94 frames a second) or display (paced by a display near\n"
         "# 60 Hz instead: no judder there, the game 0.1% faster).\n"
         "frame_rate = " + frame_rate_text(s.frame_rate) + "\n"
+        "# game_frame_rate: original (the game's own: Tokyo Bus Guide 2 drives at 30 frames a second) or 60\n"
+        "# (Tokyo Bus Guide 2 drives at 60 too, by its own frame-rate setting; Tokyo Bus Guide has its own only).\n"
+        "game_frame_rate = " + game_frame_rate_text(s.game_frame_rate) + "\n"
         "# vsync: true, no tearing; false, the lowest latency. low_latency: with vsync, at most one frame\n"
         "# waiting for the display.\n"
         "vsync = " + b(s.vsync) + "\n"
@@ -585,23 +668,10 @@ std::string settings_text(const Settings& s) {
 std::filesystem::path settings_file(const std::filesystem::path& folder) { return folder / "tokyobus.ini"; }
 
 bool save_settings(const std::filesystem::path& folder, const Settings& s) {
-    const std::filesystem::path file = settings_file(folder);
-    std::filesystem::path tmp = file;
-    tmp += ".tmp";  // (not through string(): a name outside the code page would throw there)
-    // Flushed to the disk and closed before it takes the old file's place; either failing leaves the old file as it was.
-    std::FILE* out = qilin::open_file(tmp, "wb");
-    if (!out) return false;
-    const std::string text = settings_text(s);
-    bool ok = std::fwrite(text.data(), 1, text.size(), out) == text.size();
-    ok = qilin::rt::sync_file(out) && ok;
-    ok = std::fclose(out) == 0 && ok;
-    std::error_code ec;
-    if (ok) {
-        std::filesystem::rename(tmp, file, ec);
-        ok = !ec;
-    }
-    if (!ok) std::filesystem::remove(tmp, ec);
-    return ok;
+    if (!s.save_allowed) return false;
+    const auto text = settings_text(s);
+    if (text.size() > qilin::settings_io::max_settings_bytes) return false;
+    return host::atomic_write(settings_file(folder), text);
 }
 
 float widescreen_factor(const Settings& s, float screen_aspect) {
@@ -623,6 +693,7 @@ RenderSettings render_settings_of(const Settings& s, float screen_aspect) {
     const bool custom = s.hud_placement == "custom";
     r.hud_inset_x = custom ? static_cast<float>(std::min(s.hud_inset_x, 25u)) / 100.0f : 0.0f;
     r.hud_inset_y = custom ? static_cast<float>(std::min(s.hud_inset_y, 25u)) / 100.0f : 0.0f;
+    r.draw_distance = s.draw_distance;
     r.anisotropy = s.anisotropy;
     r.texture_packs = s.texture_packs;
     r.dump_textures = s.dump_textures;
@@ -639,17 +710,8 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     const std::filesystem::path file = settings_file(folder);
     const std::string name = qilin::utf8_path(file);
     std::string text;
-    bool read = false;
-    {
-        std::ifstream in(file, std::ios::binary);
-        if (in) {
-            std::stringstream buf;
-            buf << in.rdbuf();
-            text = buf.str();
-            read = !in.bad() && !buf.bad();
-        }
-    }
-    if (read) {
+    bool missing = false;
+    if (qilin::settings_io::read_text(file, text, missing)) {
         Settings s;
         std::string error;
         if (parse_settings(text, s, error)) {
@@ -661,34 +723,44 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         // kept beside it as tokyobus.ini.bad.
         std::vector<std::string> errors;
         s = parse_settings_keeping_going(text, errors);
-        std::filesystem::path bad = file;
-        bad += ".bad";
-        std::error_code ec;
-        std::filesystem::copy_file(file, bad, std::filesystem::copy_options::overwrite_existing, ec);
+        const auto bad = qilin::settings_io::keep_bad_copy(file, text);
+        const bool backed_up = !bad.empty();
+        if (!backed_up)
+            qilin::rt::log("settings: cannot back up %s; the original file was kept", name.c_str());
         for (const std::string& e : errors) qilin::rt::log("settings: %s, %s: left at its default", name.c_str(), e.c_str());
-        const bool kept = !ec && save_settings(folder, s);
+        s.save_allowed = backed_up;
+        const bool kept = save_settings(folder, s);
         qilin::rt::log("settings: %zu line%s of %s didn't read%s", errors.size(), errors.size() == 1 ? "" : "s", name.c_str(),
-                       kept ? " (the file as it was is tokyobus.ini.bad; the rest is kept)" : "");
+                       kept ? " (the original is kept beside it; the rest is kept)" : "");
         if (problems) {
             problems->push_back("tokyobus.ini: " + std::to_string(errors.size()) + (errors.size() == 1 ? " line" : " lines") +
-                                " didn't read and went back to the default" + (kept ? " (the old file is tokyobus.ini.bad)" : "") + ":");
+                                " didn't read and went back to the default" + (backed_up ? " (the old file is " + qilin::utf8_path(bad.filename()) + ")" : "") + ":");
+            if (!kept) problems->push_back("  The settings file could not be repaired on disk.");
             for (size_t i = 0; i < errors.size() && i < 3; ++i) problems->push_back("  " + errors[i]);
             if (errors.size() > 3) problems->push_back("  ... (the log has the rest)");
+            if (!s.save_allowed) problems->push_back("  Settings changes won't be saved this run.");
         }
         return s;
     }
     // There, but it can't be read (another program has it, or the disk failed): stopping keeps it,
     // where going on would write the defaults over it.
-    std::error_code read_ec;
-    if (std::filesystem::exists(file, read_ec) || read_ec)
-        qilin::rt::fatal("cannot read %s (the existing settings have been kept)", name.c_str());
+    if (!missing) {
+        Settings s = default_settings();
+        s.save_allowed = false;
+        qilin::rt::log("settings: cannot read %s; using defaults and preserving the file", qilin::utf8_path(file).c_str());
+        if (problems)
+            problems->push_back(qilin::utf8_path(file.filename()) + " can't be read: playing with defaults, and changes won't be saved");
+        return s;
+    }
     const Settings s = default_settings();
     // A folder that can't be written (read-only, full) needn't stop the game: the defaults, said so.
-    if (!save_settings(folder, s))
+    if (!save_settings(folder, s)) {
         qilin::rt::log("settings: %s can't be written (a read-only or full folder?): playing with the defaults, and changes "
                        "made in the menu won't be kept", name.c_str());
-    else
+        if (problems) problems->push_back("tokyobus.ini can't be written. Settings changes won't be saved.");
+    } else {
         qilin::rt::log("settings: wrote the defaults to %s", name.c_str());
+    }
     return s;
 }
 

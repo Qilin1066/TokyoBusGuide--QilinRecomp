@@ -51,7 +51,11 @@ function(qilin_player_kit_macos)
         "libs = -Wl,-force_load,$kit/lib/libtokyobus_kit.a $kit/lib/libtokyobus_libs.a ${kit_system_text}\n")
     # The kit's archives linked with stand-ins for the lifted code, for both processors (CMAKE_OSX_ARCHITECTURES): they're
     # complete.
-    add_executable(tokyobus_kit_link_check ${CMAKE_SOURCE_DIR}/tools/player-kit/link_check.cpp)
+    # game_key.cpp as `qilin lift` writes it, from the same template (recomp/src/game_key.cpp.in): the stand-in
+    # doesn't define kTokyobusGameKey, so a link without it fails, as the player's would.
+    set(QILIN_GAME_KEY tbg1)
+    configure_file(${CMAKE_SOURCE_DIR}/recomp/src/game_key.cpp.in ${CMAKE_BINARY_DIR}/link_check/game_key.cpp @ONLY NEWLINE_STYLE LF)
+    add_executable(tokyobus_kit_link_check ${CMAKE_SOURCE_DIR}/tools/player-kit/link_check.cpp ${CMAKE_BINARY_DIR}/link_check/game_key.cpp)
     target_include_directories(tokyobus_kit_link_check PRIVATE ${CMAKE_SOURCE_DIR}/runtime/include)
     target_link_libraries(tokyobus_kit_link_check PRIVATE "-Wl,-force_load,${kit_runtime}" "${kit_archive}" ${kit_system_libraries})
     add_dependencies(tokyobus_kit_link_check tokyobus_kit)

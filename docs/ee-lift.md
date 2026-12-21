@@ -11,7 +11,7 @@ Files: `recomp/src/ee.{hpp,cpp}` (decoder, disassembler), `recomp/src/ee_cfg.{hp
 |---|---|
 | `qilin insns <game>` | count per mnemonic over the main code area (reached code and all words), words that don't decode. Exit 1 if a reached word doesn't decode. |
 | `qilin cfg <game> [--functions] [--disasm] [--dump lo:hi]` | the control-flow report: code areas, functions by origin, switches, indirect calls/jumps, every word accounted for. Exit 1 if any word is unknown. `--dump` prints every word of a range with `>` (function start) / `\|` (reached). |
-| `qilin lift <game> --out <dir> [--per-file N]` | writes `ee_lifted.hpp`, `ee_NNN.cpp`, `ee_functions.cpp`, `ee_lift_report.txt`. Exit 1 if a function can't be lifted. |
+| `qilin lift <game> --out <dir> [--per-file N]` | writes `ee_lifted.hpp`, `ee_NNN.cpp`, `ee_functions.cpp`, `ee_lift_report.txt`, and for a known disc `game_key.cpp` (`kTokyobusGameKey`, for the player kit's launcher, which compiles every `.cpp` there; the CMake build writes its own and compiles only `ee_*.cpp`). Exit 1 if a function can't be lifted. |
 | `qilin disasm <game>` / `qilin disasm <words.bin> --base <hex>` | objdump-style text of the code areas / of raw little-endian words (the verifier's input). |
 
 ## The decoder
@@ -142,6 +142,7 @@ mfc1/mtc1 are inline (`rT = sx(c.fpr[S])`); lq/sq move the two halves as two 8-b
   and `por rd,zero,rt` (GCC's 128-bit move) → a copy.
 - lwl/lwr/ldl/ldr/swl/swr/sdl/sdr, lqc2/sqc2 → small inline helpers in the generated `ee_lifted.hpp`.
 - `ee_functions.cpp`: `kEeFunctions[]` (every function the pass found, in address order) and `kEeFunctionCount`.
+- `game_key.cpp`: `kTokyobusGameKey` (`tbg1`, `tbg2`), main.cpp's choice of game, written only when its text changes.
 
 ### Non-local control (C++ exceptions)
 
@@ -183,6 +184,20 @@ patched_entries()`. Those functions alone start with `if (const q::GuestFn redir
 the patched entries (`kEePatchedEntries`): the machine compares the code with the ELF's at every FlushCache,
 redirects an entry that holds `j target; nop` and stops the game on any other change to code (docs/machine.md).
 tbg2 has no such patcher.
+
+### Entries the port replaces
+
+`GameInfo::port_entries` (`recomp/src/identify.cpp`, per build) lists functions the port may run natively instead
+(tbg2: `0x194fe0` and `0x1c3990`, its frame rate: docs/machine.md, "Frame rate"). `qilin lift` gives them the patched
+entries' redirect check (`Cfg::set_port_entries`; an address that isn't a function start stops the lift) and lists
+them in `ee_functions.cpp` as `kEePortEntries`/`kEePortEntryCount`; nothing else changes in the lifted code.
+
+tbg2's two are also found by their shape (`find_frame_rate`, `recomp/src/frame_rate_find.hpp`: the setter by its
+compare-and-store of n and its stores of the floats 1.0-6.0 in one word; the start of a frame as the main loop's call
+after its wait, given n, and after asking the setter for 1). For the pinned build the fixed addresses are the
+cross-check: a search that finds others stops the lift. For a build taken unchecked (`qilin lift --unchecked`,
+docs/tools.md) the search is how they are found, and finding no single answer stops the lift with the disc's hashes.
+On tbg2 1.02 it finds `0x194fe0` and `0x1c3990` (and the words `0x1e54740`, `0x1eaab8`), as fixed.
 
 ## Verification
 

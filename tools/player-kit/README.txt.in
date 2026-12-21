@@ -3,17 +3,20 @@
 
 @FULL_TITLE@ (@STUDIO@), recompiled to run natively: the game's own
 program translated into C++ and compiled for your PC, drawn with Vulkan.
-One download plays both games. The project is being brought up: the games
-don't run yet (the project's README on GitHub has how far it is).
+One download plays both games. The project is being brought up: Tokyo Bus
+Guide plays; Tokyo Bus Guide 2 reaches its courses and drives them at full
+speed, but its saves aren't checked yet (the project's README on GitHub has
+how far each is).
 
 No game data is included, and no PS2 BIOS. You need your own disc of
-either game: @RELEASE@. Another version of a disc is taken unchecked: if one
-stops, please report it.
+either game: @RELEASE@. Another version of either disc is refused (the
+launcher says which version it found, and where to report it): the game
+can't play it yet, so only these two are supported.
 
 
 Your disc
 ---------
-You need a disc image (.iso) of your own disc, made with any disc-copying
+You need a disc image (.iso, raw .bin or single-track .cue) of your own disc, made with any disc-copying
 program on a computer with a DVD drive (on Windows, for example ImgBurn's
 "Create image file from disc"; on Linux, dd from the drive). The launcher
 reads the disc's SYSTEM.CNF to tell the two games apart and checks the
@@ -28,7 +31,7 @@ Playing
 1. Unzip the download anywhere. Building the game needs about 2 GB free on
    that drive, and a few minutes the first time.
 2. Open the folder and double-click "Play @TITLE@.exe".
-3. Click "Choose your disc" and pick your disc image (.iso), or drag it
+3. Click "Choose your disc" and pick your disc image (.iso, .bin or .cue), or drag it
    onto the window.
 4. Wait for the first build. The game's code is recompiled from your disc and compiled with the compiler in this download, as many files
    at once as your PC's memory allows (each takes up to about
@@ -72,9 +75,9 @@ the console's time zone. Alt+Enter or F11: full screen. F3: frame
 times.
 
 Settings (tokyobus.ini) and the memory card are kept, for each game, in
-%LOCALAPPDATA%\qilin\tokyobus1 or
-tokyobus2, with the disc you chose and the build's
-cache of compiled files (build-cache).
+%LOCALAPPDATA%\qilin\tokyobus1 (Tokyo Bus Guide) or
+%LOCALAPPDATA%\qilin\tokyobus2 (Tokyo Bus Guide 2), with the disc you
+chose and the build's cache of compiled files (build-cache).
 
 
 What's in here

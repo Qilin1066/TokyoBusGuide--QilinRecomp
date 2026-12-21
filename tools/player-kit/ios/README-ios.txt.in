@@ -68,7 +68,7 @@ Building and installing
    CURRENT_PROJECT_VERSION (default this kit's version), QILIN_ENTITLEMENTS
    (above).
 4. Install it: xcrun devicectl device install app --device <device> <the .app>
-5. Copy the player's disc image (the .iso the game was built from) into
+5. Copy the player's disc image (the .iso or .bin the game was built from, with the .cue if used) into
    the app's Documents folder (devicectl device copy to, the app's data
    container), or with the Files app: On My iPad, the game's name. One disc
    image only: with none, or more than one, the game says so and waits

@@ -126,7 +126,7 @@ void Gs::setup_draw(DrawState& d) const {
         d.maxv = bits(c.clamp, 34, 10);
         d.lcm = bits(c.tex1, 0, 1);
         d.mag_linear = options.bilinear && bits(c.tex1, 5, 1);
-        d.min_linear = options.bilinear && (bits(c.tex1, 6, 3) & 1);
+        d.min_linear = options.bilinear && mmin_linear(c.tex1);
         d.l = static_cast<int>(bits(c.tex1, 19, 2));
         int k = static_cast<int>(bits(c.tex1, 32, 12));
         if (k & 0x800) k -= 0x1000;
@@ -365,6 +365,15 @@ int wrap(int i, uint32_t mode, uint32_t size, uint32_t mn, uint32_t mx) {
     return std::clamp(i, 0, int(size) - 1);
 }
 
+// A texel coordinate floored to an int. Q 0 (or nearly) puts S/Q out of int's range, and converting such a float (or
+// a NaN) is undefined behaviour: held to +-2^24, far outside any texture, which the wrap modes then bring in.
+int texel_floor(float f) {
+    constexpr float kLimit = 16777216.0f;
+    if (!(f >= -kLimit)) return std::isnan(f) ? 0 : -16777216;
+    if (f > kLimit) return 16777216;
+    return static_cast<int>(std::floor(f));
+}
+
 }  // namespace
 
 void Gs::fragment(const DrawState& d, int x, int y, uint32_t z, int r, int g, int b, int a, float u, float v,
@@ -388,11 +397,13 @@ void Gs::fragment(const DrawState& d, int x, int y, uint32_t z, int r, int g, in
             return t.texels[size_t(wrap(iy, d.wmt, t.h, d.minv, d.maxv)) * t.w + wrap(ix, d.wms, t.w, d.minu, d.maxu)];
         };
         if (!linear) {
-            c = at(static_cast<int>(std::floor(u)), static_cast<int>(std::floor(v)));
+            c = at(texel_floor(u), texel_floor(v));
         } else {
             float fu = u - 0.5f, fv = v - 0.5f;
-            int iu = static_cast<int>(std::floor(fu)), iv = static_cast<int>(std::floor(fv));
+            int iu = texel_floor(fu), iv = texel_floor(fv);
             float au = fu - float(iu), av = fv - float(iv);
+            if (!(au >= 0.0f && au <= 1.0f)) au = 0.0f;  // (held or NaN coordinates: no weights out of range)
+            if (!(av >= 0.0f && av <= 1.0f)) av = 0.0f;
             uint32_t c00 = at(iu, iv), c10 = at(iu + 1, iv), c01 = at(iu, iv + 1), c11 = at(iu + 1, iv + 1);
             c = 0;
             for (int s = 0; s < 32; s += 8) {

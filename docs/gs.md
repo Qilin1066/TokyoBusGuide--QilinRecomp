@@ -24,6 +24,9 @@ Files: `tokyobus/src/gif.{hpp,cpp}`, `gs.{hpp,cpp}`, `gs_draw.cpp`, `gs_mem.{hpp
 
 PACKED handles every descriptor: PRIM, RGBAQ (Q from the last packed ST), ST, UV, XYZF2/XYZ2 (ADC turns them into
 XYZF3/XYZ3), TEX0_x, CLAMP_x, FOG, XYZF3/XYZ3, A+D and NOP. 0xB writes nothing. PRE applies in PACKED only.
+A packed ST's Q is RGBAQ's Q at once, not only at the next RGBA: tbg2's attract captions send RGBA, then ST (Q 1.0)
+and XYZ2 per vertex, and with Q held back their sprites took the last 3D packet's Q and sampled noise
+(`gs_draw_test`, "packed ST's Q").
 REGLIST packs two registers per qword. The padding half is ignored, and A+D and NOP write nothing. IMAGE data goes
 to the transfer. A packet can be split across calls.
 
@@ -148,6 +151,10 @@ narrowed x, so the wider view is clipped at the new edges, not the old ones.
     16:9. The panels did not stay in their 2D frames, whether they were widened too, left alone, or placed as 2D
     (`path1_flat`): the mirror showed a black part inside its frame and the boarding view's panels were offset. Not
     enabled until the panels are understood.
+
+### Draw distance
+
+**Draw distance** scales the perspective far plane from 1x to 16x. Tokyo Bus Guide adjusts the clip matrix before the VU draws. Tokyo Bus Guide 2 also updates the matching screen-depth row, so the depth buffer and its clip tests use the same range.
 
 ## Settings mapping (part A)
 
@@ -295,6 +302,26 @@ two images, which are left in TRANSFER_SRC_OPTIMAL for `present_image`. SMAA/FSR
 - Primitives with identical state go into one draw.
 - Write-backs submit and wait, which is the only CPU/GPU stall.
 - vsync submits without waiting.
+
+### Anti-aliasing
+
+The renderer's own: supersampling by `render_resolution` (2-4x, or as the window holds), shown at the window's size
+by the host; SMAA 1x on the composed picture (the host's). MSAA was looked at (2026-12-12) and left out: every path
+that touches a target would need a multisampled form, and the GS's tricks lean on them every frame:
+- uploads from local memory go through a 1x staging image and `vkCmdBlitImage`, depth through
+  `vkCmdCopyBufferToImage`: neither takes a multisampled image, so both would become draws (depth through
+  `gl_FragDepth`);
+- write-backs (`vkCmdCopyImageToBuffer`) need a resolved image first, colour by `vkCmdResolveImage` (an average, where
+  the GS's sample at x.0 is what local memory should get), depth by a render pass's depth resolve (sample 0);
+- a target sampled as a texture (render-to-texture: tbg2's mirror and boarding panels, full-screen copies) and the
+  display's compose would read a resolved copy kept per target and made again whenever the target was drawn;
+- shader blending, DATE and feedback textures read a copy of the target as the framebuffer: per sample, that is a
+  multisampled copy read with `texelFetch(..., gl_SampleID)` and those pipelines run per sample (sample shading), so
+  each sample still reads what was there before it;
+- 16-bit targets' 5-bit values and alpha 0x80/0 averaged at edges, and every specialisation doubled by the sample
+  count (the pipeline cache).
+Supersampling has none of that (each scaled pixel is a real GS pixel, read back at x.0 as now) and costs only fill
+rate; a better downscale filter than the host's bilinear (host/, Toy Commander's) is where the gain is.
 
 ### Tests and tolerance
 

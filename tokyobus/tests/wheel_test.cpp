@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -47,6 +48,12 @@ void test_maths() {
     CHECK(a == 1.0f && b == 0.0f);
     split_combined_pedals(0.5f, 0.0f, -1.0f, a, b);
     CHECK(a == 0.0f && b > 0.45f && b < 0.5f);
+    split_combined_pedals(1.0f, 0.3f, -1.0f, a, b);
+    CHECK(a == 0.0f && b == 1.0f);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK(pedal_travel(nan, 1.0f, -1.0f, 0, 0) == 0.0f);
+    CHECK(steering_of_angle(nan, 540, 0) == 0.0f);
+    CHECK(angle_of_axis(nan, 900, 0) == 0.0f);
 
     // The wheel as the DualShock 2.
     WheelState w;
@@ -71,6 +78,9 @@ void test_maths() {
     const PadState q = apply_wheel_to_pad({}, w, m);
     CHECK((q.buttons & kPs2R2) && q.pressure[kPressR2] == 255 && !(q.buttons & kPs2Circle));
     CHECK(q.left_x == 128 + 64);
+    w.steering = w.accelerator = w.brake = nan;
+    w.buttons = 0;
+    CHECK(apply_wheel_to_pad(pad, w, {}) == pad);
 
     // Force: the player's spring and damper, the game's own replacing the spring, strength over all, inverted.
     ForceSettings s;
@@ -101,6 +111,22 @@ void test_maths() {
     CHECK(software_force(ForceMix{0, 1, 0, 0.2f, 0}, 0.5f, 0) == -0.2f);
     CHECK(software_force(ForceMix{0, 0, 0, 1, 0.5f}, 0, 1.0f) == -0.5f);
     CHECK(software_force(ForceMix{0.9f, 1, 0, 1, 0}, -0.5f, 0) == 1.0f);
+    s = {};
+    s.strength = nan;
+    CHECK(mix_force(g, s) == ForceMix{});
+    CHECK(software_force(ForceMix{0.25f, 1, 0, 1, 1}, nan, nan) == 0.25f);
+    // To the device: a software spring still centres the wheel with the axis read the other way (steering_invert)
+    // or the motor turning the other way (force_invert): the game's +0.5 is the device's -0.5, pushed back to +.
+    const ForceMix spring_only{0, 1, 0, 1, 0};
+    CHECK(device_force(spring_only, false, false, 0.5f, 0, false, false).constant < -0.49f);
+    CHECK(device_force(spring_only, false, false, 0.5f, 0, true, false).constant > 0.49f);
+    CHECK(device_force(spring_only, false, false, 0.5f, 0, false, true).constant > 0.49f);
+    CHECK(device_force(spring_only, false, false, 0.5f, 0, true, true).constant < -0.49f);
+    // A native spring stays the driver's; the game's push and the spring's centre turn with the device.
+    const ForceMix pushed{0.3f, 0.5f, 0.1f, 1, 0};
+    CHECK((device_force(pushed, true, true, 0.5f, 0, false, false) == DeviceForce{0.3f, 0.1f}));
+    CHECK((device_force(pushed, true, true, 0.5f, 0, true, false) == DeviceForce{-0.3f, -0.1f}));
+    CHECK((device_force(pushed, true, true, 0.5f, 0, true, true) == DeviceForce{0.3f, 0.1f}));
 }
 
 void test_settings() {
@@ -169,6 +195,8 @@ void test_settings() {
     CHECK(!set_wheel_setting(r, "force_strength", "101", error));
     CHECK(!set_wheel_setting(r, "button_nope", "none", error));
     CHECK(!set_wheel_setting(r, "steering", "axis:x", error));
+    CHECK(!set_wheel_setting(r, "steering", "button:x:0", error) && r.steering == s.steering);
+    CHECK(!set_wheel_setting(r, "accelerator", "axis:x:0:-1", error) && r.accelerator == s.accelerator);
     CHECK(!set_wheel_setting(r, "pad_accelerator", "extra1", error));
     CHECK(!set_wheel_setting(r, "tbg2_mode", "both", error));
     CHECK(!set_wheel_setting(r, "nope", "1", error));
@@ -262,6 +290,19 @@ void test_sdl(const char* moza_dll) {
         CHECK(near(w.steering, -135.0f / 450.0f * 540.0f / 270.0f, 0.01f));  // 1080 degrees: the axis is 162 of them
         SDL_SetJoystickVirtualButton(shifter, 3, false);
 
+        s.default_buttons = true;
+        s.buttons[kCtlCross] = WheelBinding{WheelBinding::Kind::button, input.devices()[1]->guid, "", 4, 0};
+        s.buttons[kCtlUp] = WheelBinding{WheelBinding::Kind::button, input.devices()[1]->guid, "", 5, 0};
+        input.configure(s);
+        SDL_UpdateJoysticks();
+        CHECK((input.poll().buttons & (kPs2Cross | kPs2Up)) == 0);
+        SDL_SetJoystickVirtualButton(shifter, 4, true);
+        SDL_SetJoystickVirtualButton(shifter, 5, true);
+        SDL_UpdateJoysticks();
+        CHECK((input.poll().buttons & (kPs2Cross | kPs2Up)) == (kPs2Cross | kPs2Up));
+        SDL_SetJoystickVirtualButton(shifter, 4, false);
+        SDL_SetJoystickVirtualButton(shifter, 5, false);
+
         // Force: no motor on a virtual joystick, so its rumble carries the game's push; none when paused.
         WheelForce g;
         g.constant_active = true;
@@ -287,6 +328,12 @@ void test_sdl(const char* moza_dll) {
         SDL_UpdateJoysticks();
         input.poll();
         CHECK(input.pedal_candidate().index == 2 && near(input.pedal_range().first, 1.0f) && near(input.pedal_range().second, -1.0f));
+        SDL_SetJoystickVirtualAxis(wheel, 2, 32767);
+        SDL_SetJoystickVirtualAxis(wheel, 1, -16384);
+        SDL_UpdateJoysticks();
+        input.poll();
+        CHECK(input.pedal_candidate().index == 2 && near(input.pedal_range().second, -1.0f));
+        SDL_SetJoystickVirtualAxis(wheel, 2, -32768);
         input.stop_listening();
         input.listen(WheelInput::Listen::button);
         SDL_SetJoystickVirtualButton(shifter, 6, true);
@@ -305,10 +352,37 @@ void test_sdl(const char* moza_dll) {
         SDL_UpdateJoysticks();
         CHECK(input.poll().brake == 1.0f);
 
-        // Off: nothing.
+        // A configured axis vanished or cannot be read: never treat it as a half-pressed pedal.
+        s.brake.axis.index = 9;
+        input.configure(s);
+        CHECK(input.poll().brake == 0.0f);
+        s.steering = steer;
+        s.steering.index = 9;
+        s.steering_centre = 0.25f;
+        input.configure(s);
+        CHECK(!input.poll().connected && input.angle() == 0.0f);
+        s.steering = steer;
+        s.combined_pedals = true;
+        s.accelerator.axis = {WheelBinding::Kind::axis, steer.device, "", 1, 0};
+        s.accelerator.deadzone_low = 45;
+        s.brake.deadzone_low = 0;
+        s.brake.deadzone_high = 0;
+        input.configure(s);
+        SDL_SetJoystickVirtualAxis(wheel, 1, -8192);
+        SDL_UpdateJoysticks();
+        CHECK(input.poll().accelerator == 0.0f);
+        SDL_SetJoystickVirtualAxis(wheel, 1, 8192);
+        SDL_UpdateJoysticks();
+        CHECK(near(input.poll().brake, 0.25f));
+
+        // Disabling the wheel takes effect before the next poll.
+        input.set_force(g);
+        CHECK(rumble.low > 0);
         s.enabled = false;
         input.configure(s);
-        CHECK(!input.poll().connected);
+        CHECK(rumble.low == 0);
+        input.set_force(g);
+        CHECK(rumble.low == 0 && !input.poll().connected);
     }
 
 #if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
@@ -341,6 +415,17 @@ void test_sdl(const char* moza_dll) {
             SDL_SetJoystickVirtualAxis(wheel, 0, 0);
             SDL_UpdateJoysticks();
             CHECK(near(input.poll().steering, 0.5f) && input.moza_status() == "MOZA physical angle is being read");
+            set_error(2);
+            SDL_SetJoystickVirtualAxis(wheel, 0, -9830);
+            SDL_UpdateJoysticks();
+            CHECK(near(input.poll().steering, -0.5f));
+            set_error(0);
+            m.moza_sdk += ".missing";
+            input.configure(m);
+            CHECK(near(input.poll().steering, -0.5f) && input.moza_status().find("could not load") != std::string::npos);
+            m.moza_sdk = moza_dll;
+            input.configure(m);
+            CHECK(near(input.poll().steering, 0.5f));
             SDL_UnloadObject(mock);
         }
     }
@@ -355,12 +440,77 @@ void test_sdl(const char* moza_dll) {
     SDL_QuitSubSystem(SDL_INIT_JOYSTICK);
 }
 
+void test_reconnect() {
+    if (!SDL_InitSubSystem(SDL_INIT_JOYSTICK)) {
+        CHECK(false);
+        return;
+    }
+    const SDL_JoystickID wheel_id = attach("Two-axis wheel", SDL_JOYSTICK_TYPE_WHEEL, 5, 2, 0, 0, nullptr);
+    const SDL_JoystickID duplicate = attach("Two-axis wheel", SDL_JOYSTICK_TYPE_WHEEL, 5, 2, 0, 0, nullptr);
+    const SDL_JoystickID gas_id = attach("External accelerator", SDL_JOYSTICK_TYPE_UNKNOWN, 6, 1, 0, 0, nullptr);
+    const SDL_JoystickID brake_id = attach("External brake", SDL_JOYSTICK_TYPE_UNKNOWN, 7, 1, 0, 0, nullptr);
+    SDL_Joystick* wheel = SDL_OpenJoystick(wheel_id);
+    SDL_Joystick* gas = SDL_OpenJoystick(gas_id);
+    SDL_Joystick* brake = SDL_OpenJoystick(brake_id);
+    CHECK(wheel && gas && brake && duplicate);
+    if (wheel && gas && brake && duplicate) {
+        SDL_SetJoystickVirtualAxis(wheel, 1, 32767);
+        SDL_SetJoystickVirtualAxis(gas, 0, 32767);
+        SDL_SetJoystickVirtualAxis(brake, 0, -32768);
+        SDL_UpdateJoysticks();
+        WheelSettings settings;
+        WheelInput input(settings);
+        CHECK(input.uses(wheel_id) && !input.uses(duplicate));
+        input.poll();
+        SDL_SetJoystickVirtualAxis(wheel, 1, -32768);
+        SDL_UpdateJoysticks();
+        CHECK(input.poll().accelerator == 1.0f && input.last().brake == 0.0f);
+        for (const auto& device : input.devices()) {
+            const WheelBinding axis{WheelBinding::Kind::axis, device->guid, device->name, 0, 0};
+            if (device->id == gas_id) settings.accelerator.axis = axis;
+            if (device->id == brake_id) settings.brake.axis = axis;
+        }
+        input.configure(settings);
+        CHECK(input.poll().accelerator == 0.0f && input.last().brake == 0.0f);
+        SDL_SetJoystickVirtualAxis(brake, 0, 0);
+        SDL_CloseJoystick(gas);
+        gas = nullptr;
+        CHECK(SDL_DetachVirtualJoystick(gas_id));
+        SDL_UpdateJoysticks();
+        CHECK(input.poll().accelerator == 0.0f && near(input.last().brake, 0.5f));
+        const SDL_JoystickID replacement = attach("External accelerator", SDL_JOYSTICK_TYPE_UNKNOWN, 6, 1, 0, 0, nullptr);
+        SDL_Joystick* replugged = SDL_OpenJoystick(replacement);
+        CHECK(replugged != nullptr);
+        if (replugged) {
+            SDL_SetJoystickVirtualAxis(replugged, 0, -32768);
+            SDL_UpdateJoysticks();
+            CHECK(input.poll().accelerator == 0.0f && near(input.last().brake, 0.5f));
+            SDL_SetJoystickVirtualAxis(replugged, 0, 32767);
+            SDL_UpdateJoysticks();
+            CHECK(input.poll().accelerator == 1.0f && near(input.last().brake, 0.5f));
+            SDL_CloseJoystick(replugged);
+        }
+        SDL_DetachVirtualJoystick(replacement);
+    }
+    if (gas) {
+        SDL_CloseJoystick(gas);
+        SDL_DetachVirtualJoystick(gas_id);
+    }
+    if (brake) SDL_CloseJoystick(brake);
+    if (wheel) SDL_CloseJoystick(wheel);
+    SDL_DetachVirtualJoystick(brake_id);
+    SDL_DetachVirtualJoystick(wheel_id);
+    SDL_DetachVirtualJoystick(duplicate);
+    SDL_QuitSubSystem(SDL_INIT_JOYSTICK);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     test_maths();
     test_settings();
     test_sdl(argc > 1 ? argv[1] : nullptr);
+    test_reconnect();
     SDL_Quit();
     if (failures) {
         std::fprintf(stderr, "wheel_test: %d failure(s)\n", failures);

@@ -23,7 +23,9 @@ if(TARGET qilin_launcher_stub)
     target_link_libraries(tokyobus_arm64_upgrade_test PRIVATE qilin_launcher_core qilin_warnings)
     qilin_tool(tokyobus_arm64_upgrade_test)
     add_test(NAME tokyobus_arm64_upgrade_test COMMAND tokyobus_arm64_upgrade_test "$<TARGET_FILE:qilin_launcher_stub>")
-    set_tests_properties(tokyobus_arm64_upgrade_test PROPERTIES TIMEOUT 120)
+    # About a second on an idle computer; 80 s measured in 18 Wheeler while other builds loaded every core (it starts a
+    # few dozen processes), so the limit is 18 Wheeler's generous 600 s rather than 120.
+    set_tests_properties(tokyobus_arm64_upgrade_test PROPERTIES TIMEOUT 600)
 endif()
 
 # What the lifted code is compiled with, in build-flags.txt: as the game's own build compiles it (cmake/toolchain.cmake:
@@ -57,7 +59,7 @@ foreach(library tokyobus_gs tokyobus_gs_vk tokyobus_iop tokyobus_sound_iop tokyo
         list(APPEND kit_libraries ${library})
     endif()
 endforeach()
-list(APPEND kit_libraries tokyobus_settings qilin_host_tokyobus qilin_rt qilin_report qilin_volk qilin_imgui SDL3-static freetype)
+list(APPEND kit_libraries tokyobus_settings qilin_host_tokyobus qilin_file_store qilin_rt qilin_report qilin_volk qilin_imgui SDL3-static freetype)
 set(kit_runtime "${CMAKE_BINARY_DIR}/kit/libtokyobus_kit.a")
 set(kit_archive "${CMAKE_BINARY_DIR}/kit/libtokyobus_libs.a")
 if(QILIN_IOS)
@@ -96,6 +98,11 @@ else()
         set(kit_ldflags "-static -O2 -Wl,--stack,8388608")
         set(kit_icon " $kit/lib/icon.o")
         set(kit_native "")  # the launcher's default, -march=native
+    elseif(ANDROID)
+        set(kit_system_libraries android log OpenSLES dl m)
+        set(kit_ldflags "")
+        set(kit_icon "")
+        set(kit_native "")
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # SDL3 loads X11, Wayland, the sound servers and Vulkan at run time: the game links only glibc's own libraries.
         set(kit_system_libraries -lm -ldl -lpthread -lrt)
@@ -123,7 +130,18 @@ else()
         "ldflags = ${kit_ldflags}\n"
         "libs = ${kit_whole_flags} $kit/lib/libtokyobus_libs.a${kit_icon} ${kit_system_text}\n")
     # Linked with stand-ins for the lifted code: the kit is complete.
-    add_executable(tokyobus_kit_link_check ${CMAKE_SOURCE_DIR}/tools/player-kit/link_check.cpp)
+    # game_key.cpp as `qilin lift` writes it, from the same template (recomp/src/game_key.cpp.in): the stand-in
+    # doesn't define kTokyobusGameKey, so a link without it fails, as the player's would.
+    set(QILIN_GAME_KEY tbg1)
+    configure_file(${CMAKE_SOURCE_DIR}/recomp/src/game_key.cpp.in ${CMAKE_BINARY_DIR}/link_check/game_key.cpp @ONLY NEWLINE_STYLE LF)
+    if(ANDROID)
+        add_library(tokyobus_kit_link_check SHARED ${CMAKE_SOURCE_DIR}/tools/player-kit/link_check.cpp
+                    ${CMAKE_BINARY_DIR}/link_check/game_key.cpp)
+        target_link_options(tokyobus_kit_link_check PRIVATE -Wl,--no-undefined -Wl,-z,max-page-size=16384)
+    else()
+        add_executable(tokyobus_kit_link_check ${CMAKE_SOURCE_DIR}/tools/player-kit/link_check.cpp
+                       ${CMAKE_BINARY_DIR}/link_check/game_key.cpp)
+    endif()
     target_include_directories(tokyobus_kit_link_check PRIVATE ${CMAKE_SOURCE_DIR}/runtime/include)
     target_link_libraries(tokyobus_kit_link_check PRIVATE -Wl,--whole-archive "${kit_runtime}" -Wl,--no-whole-archive
                           "${kit_archive}" ${kit_system_libraries})

@@ -16,7 +16,7 @@ struct SystemCnf {
     std::string serial;   // "SLPM-65032", from the ELF's name
     std::string version;  // VER (may be empty)
     std::string vmode;    // VMODE (may be empty)
-    std::vector<std::pair<std::string, std::string>> entries;  // every line, in order
+    std::vector<std::pair<std::string, std::string>> entries;  // each assignment, in order
 };
 
 SystemCnf parse_system_cnf(std::span<const uint8_t> text);

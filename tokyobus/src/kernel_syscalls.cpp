@@ -248,12 +248,8 @@ void syscall(Cpu& c, uint32_t pc) {
             return;
         case 0x04:  // Exit(code)
             qilin::rt::log("kernel: the game called Exit(%d)", static_cast<int32_t>(a0));
-            if (const char* path = std::getenv("TOKYOBUS_RAM_AT_EXIT")) {  // a development aid: RDRAM to a file
-                if (std::FILE* f = std::fopen(path, "wb")) {
-                    std::fwrite(m.ram(), 1, qilin::rt::ee::kRamSize, f);
-                    std::fclose(f);
-                }
-            }
+            // (TOKYOBUS_RAM_AT_EXIT is written once, at the end of the run in main.cpp: here it was written a first
+            // time too, unchecked and through a narrow path that fails for non-ASCII names on Windows.)
             end_game(s, self, static_cast<int32_t>(a0));
         case 0x06:  // LoadExecPS2(file, argc, argv)
             qilin::rt::fatal("LoadExecPS2(\"%s\"): running another executable is not implemented", m.guest_string(a0));
@@ -391,7 +387,12 @@ void syscall(Cpu& c, uint32_t pc) {
         // --- memory and the first thread ---
         case 0x3C: {  // SetupThread(gp, stack, stack_size, args, root)
             const uint32_t size = a2;
+            // (A size past RDRAM would wrap the stack's base round: the first thread's stack would be somewhere else.)
+            if (size > qilin::rt::ee::kRamSize)
+                qilin::rt::fatal("SetupThread(gp %08x, stack %08x, size %08x): a stack larger than RDRAM", a0, a1, size);
             const uint32_t base = a1 == 0xFFFFFFFFu ? qilin::rt::ee::kRamSize - size : a1;
+            if (!m.host(base, size))
+                qilin::rt::fatal("SetupThread(gp %08x, stack %08x, size %08x): the stack is not in RDRAM or the scratchpad", a0, a1, size);
             g_main_stack = base;
             if (self) {
                 const std::lock_guard lk(s.m);
@@ -400,17 +401,21 @@ void syscall(Cpu& c, uint32_t pc) {
                 self->gp = a0;
             }
             if (a3) {
-                // struct { int argc; char* argv[16]; char payload[256]; }
-                const uint32_t argc = static_cast<uint32_t>(std::min<size_t>(g_argv.size(), 16));
-                wr32(a3, argc);
-                uint32_t at = a3 + 4 + 16 * 4;
-                for (uint32_t i = 0; i < argc; ++i) {
-                    const std::string& a = g_argv[i];
-                    if (at + a.size() + 1 > a3 + 4 + 64 + 256) break;
-                    std::memcpy(m.host(at, static_cast<uint32_t>(a.size() + 1)), a.c_str(), a.size() + 1);
-                    wr32(a3 + 4 + i * 4, at);
+                // struct { int argc; char* argv[16]; char payload[256]; }: argc counts the arguments that fit (an
+                // argv[i] past them was left unset, and argc said it was there).
+                constexpr uint32_t kBlock = 4 + 16 * 4 + 256;
+                uint8_t* const block = m.host(a3, kBlock);
+                if (!block) qilin::rt::fatal("SetupThread: its argument block at %08x is not in RDRAM", a3);
+                const uint32_t most = static_cast<uint32_t>(std::min<size_t>(g_argv.size(), 16));
+                uint32_t argc = 0, at = 4 + 16 * 4;  // (offsets in the block)
+                for (; argc < most; ++argc) {
+                    const std::string& a = g_argv[argc];
+                    if (a.size() + 1 > kBlock - at) break;
+                    std::memcpy(block + at, a.c_str(), a.size() + 1);
+                    wr32(a3 + 4 + argc * 4, a3 + at);
                     at += static_cast<uint32_t>(a.size() + 1);
                 }
+                wr32(a3, argc);
             }
             ret32(c, static_cast<int32_t>(base + size - kThreadContextBytes));
             return;
@@ -428,6 +433,16 @@ void syscall(Cpu& c, uint32_t pc) {
             const uint32_t func = rd32(a0 + 4), stack = rd32(a0 + 8), size = rd32(a0 + 12), gp = rd32(a0 + 16);
             const int32_t prio = static_cast<int32_t>(rd32(a0 + 20));
             const uint32_t attr = rd32(a0 + 28), option = rd32(a0 + 32);
+            // A priority outside 0-127 is refused, as ChangeThreadPriority refuses it (one past 127 made a thread no
+            // other could ever preempt or one that never ran). The kernel keeps a thread's context at the top of its
+            // stack: a stack smaller than that, or not in memory, would have it written somewhere else at the start.
+            if (prio < 0 || prio > 127) {
+                ret32(c, -1);
+                return;
+            }
+            if (size < kThreadContextBytes || !m.host(stack, size))
+                qilin::rt::fatal("CreateThread(entry %08x): its stack %08x of %08x bytes is %s", func, stack, size,
+                                 size < kThreadContextBytes ? "smaller than the thread's context (0x2a0 bytes)" : "not in RDRAM or the scratchpad");
             const std::lock_guard lk(s.m);
             Thread* t = s.new_thread();
             if (!t) {
@@ -584,7 +599,7 @@ void syscall(Cpu& c, uint32_t pc) {
         case 0x35: case -0x36: {  // (i)CancelWakeupThread(id)
             const std::lock_guard lk(s.m);
             Thread* t = a0 == 0 ? self : s.thread(static_cast<int32_t>(a0));
-            if (!t) {
+            if (!t || t->state == ThreadState::Free) {  // (a deleted thread's slot: not a thread)
                 ret32(c, -1);
                 return;
             }
@@ -718,7 +733,9 @@ void syscall(Cpu& c, uint32_t pc) {
             }
             const uint32_t words[6] = {static_cast<uint32_t>(sm->count), static_cast<uint32_t>(sm->max), static_cast<uint32_t>(sm->init),
                                        static_cast<uint32_t>(sm->waiters.size()), sm->attr, sm->option};
-            for (unsigned i = 0; i < 6; ++i) wr32(a1 + i * 4, words[i]);
+            // (No block given: the status alone. Written at 0 it went over the kernel's own memory there.)
+            if (a1)
+                for (unsigned i = 0; i < 6; ++i) wr32(a1 + i * 4, words[i]);
             ret32(c, static_cast<int32_t>(a0));
             return;
         }

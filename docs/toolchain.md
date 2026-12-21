@@ -21,8 +21,9 @@ The tools and tests are never built for LTO or PGO.
 **Windows.** `tools/build-tokyobus.ps1` builds `build-game` with clang-cl 19 or newer when Visual Studio's "C++ Clang
 Compiler for Windows" (or LLVM's installer) is there, through Ninja, with lld-link; otherwise with Visual Studio's own
 compiler. `-Compiler msvc` or `-Compiler clang` chooses; a build folder stays with the compiler it was set up with. It
-compiles as many files at once as free memory allows; the per-file memory it assumes (8 GB for MSVC, 3 GB for Clang)
-is RR7's and is still to be measured on these games' lifted files.
+compiles as many files at once as free memory allows (2 GB kept back), assuming 3 GB a file for MSVC and 1 GB for
+Clang, measured on these games' largest lifted files (MSVC peaked at 1.8 GB on tbg1's largest VU program, Clang at
+0.3 GB).
 
 **A Raspberry Pi.** `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQILIN_CPU=pi4` (or `pi5`).
 

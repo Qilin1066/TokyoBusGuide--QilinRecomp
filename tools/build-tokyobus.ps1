@@ -3,7 +3,7 @@
 # VU microprograms) and builds the game from it. Run it again after a `git pull`: only what changed is rebuilt.
 #
 #   powershell -ExecutionPolicy Bypass -File tools\build-tokyobus.ps1 [-Disc <path.iso>] [-Run] [-Pull] [-Play]
-#                [-ChooseDisc] [-Compiler auto|clang|msvc]
+#                [-ChooseDisc] [-Compiler auto|clang|msvc] [-Unchecked]
 #
 # On Windows, "Play Tokyo Bus Guide.bat" and "Update Tokyo Bus Guide.bat" in the project folder run this for you:
 # Play starts the game played last (building it first if it isn't built), Update gets the latest code from GitHub
@@ -21,6 +21,11 @@
 # installer, a new build uses it (clang-cl, through Ninja); -Compiler msvc or clang says which. A build folder made
 # with one compiler stays with it: to change, delete build-game and build again.
 #
+# -Unchecked takes another version of either disc (its program isn't the one this project has checked: identify
+# says so), unchecked, as Ridge Racer 7's recompiler takes other releases: the recompiler finds what it needs by itself
+# (its control flow, and tbg2's frame-rate functions by their shape), and stops at the first thing it can't handle with
+# a message naming the disc, its version and its hashes. Please report that message (an issue on GitHub).
+#
 # The lifted code (build-game\gen-tbg1, gen-tbg2) and the executables are derived from your disc: they stay on this
 # PC.
 #
@@ -31,7 +36,8 @@ param(
     [switch]$Pull,     # get the latest code first (Update Tokyo Bus Guide.bat)
     [switch]$Play,     # start the game if it's built (Play Tokyo Bus Guide.bat); else build it, then start it
     [switch]$ChooseDisc,
-    [ValidateSet("auto", "clang", "msvc")][string]$Compiler = "auto"   # the game's compiler: auto takes Clang if it is installed
+    [ValidateSet("auto", "clang", "msvc")][string]$Compiler = "auto",   # the game's compiler: auto takes Clang if it is installed
+    [switch]$Unchecked   # build another version of either disc, unchecked (qilin lift --unchecked)
 )
 $ErrorActionPreference = "Stop"
 trap {   # any failure: say what in one red line, and end with an error code
@@ -53,17 +59,18 @@ $onWindows = ($PSVersionTable.PSEdition -eq "Desktop") -or $IsWindows   # Window
 $exe = if ($onWindows) { ".exe" } else { "" }
 function Find-Built([string]$name) {
     # (Visual Studio's build puts it in Release, Ninja's in the folder itself.)
-    return @((Join-Path $build "Release/$name$exe"), (Join-Path $build "$name$exe")) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    return @((Join-Path $build "Release/$name$exe"), (Join-Path $build "$name$exe")) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 }
 
-if ($Play -and -not $Disc -and -not $ChooseDisc -and (Test-Path $lastFile)) {
-    $key = (Get-Content $lastFile -Raw).Trim()
+if ($Play -and -not $Disc -and -not $ChooseDisc -and (Test-Path -LiteralPath $lastFile)) {
+    $key = (Get-Content -LiteralPath $lastFile -Raw).Trim()
     $built = Find-Built "tokyobus_$key"
     $discFile = Get-DiscFile $key
-    if ($built -and (Test-Path $discFile)) {
-        $last = (Get-Content $discFile -Raw).Trim()
-        if (Test-Path $last) {
-            Start-Process -FilePath $built -ArgumentList "`"$last`"" -WorkingDirectory (Split-Path -Parent $built)
+    if ($built -and (Test-Path -LiteralPath $discFile)) {
+        $last = (Get-Content -LiteralPath $discFile -Raw).Trim()
+        if (Test-Path -LiteralPath $last) {
+            # (-WorkingDirectory reads wildcards: a project folder named with [ ] is escaped.)
+            Start-Process -FilePath $built -ArgumentList "`"$last`"" -WorkingDirectory ([WildcardPattern]::Escape((Split-Path -Parent $built)))
             exit 0
         }
     }
@@ -83,7 +90,7 @@ function Invoke-Step([string]$what, [string]$exe, [string[]]$arguments) {
 function Add-Tool([string]$name, [string[]]$folders) {
     if (Get-Command $name -ErrorAction SilentlyContinue) { return $true }
     foreach ($f in $folders) {
-        if ($f -and (Test-Path (Join-Path $f "$name.exe"))) {
+        if ($f -and (Test-Path -LiteralPath (Join-Path $f "$name.exe"))) {
             $env:PATH = "$f;$env:PATH"
             return $true
         }
@@ -93,11 +100,14 @@ function Add-Tool([string]$name, [string[]]$folders) {
 if ($onWindows) {
     $vs = ""
     $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path $vswhere) { $vs = & $vswhere -latest -products * -property installationPath | Select-Object -First 1 }
+    if (Test-Path -LiteralPath $vswhere) { $vs = & $vswhere -latest -products * -property installationPath | Select-Object -First 1 }
     $ide = if ($vs) { Join-Path $vs "Common7\IDE\CommonExtensions\Microsoft" } else { "" }
     $haveCmake = Add-Tool "cmake" @($(if ($ide) { Join-Path $ide "CMake\CMake\bin" }), (Join-Path $env:ProgramFiles "CMake\bin"))
+    # Git for -Pull (Update Tokyo Bus Guide.bat): Git for Windows, or the one Visual Studio brings, as analyse-game.ps1 finds it.
+    $haveGit = Add-Tool "git" @((Join-Path $env:ProgramFiles "Git\cmd"), $(if ($ide) { Join-Path $ide "TeamFoundation\Team Explorer\Git\cmd" }))
     if (-not $vs) { throw "Visual Studio 2022 wasn't found. Install it (the free Community edition) with 'Desktop development with C++'." }
     if (-not $haveCmake) { throw "CMake wasn't found. In the Visual Studio Installer, add 'C++ CMake tools for Windows'." }
+    if ($Pull -and -not $haveGit) { throw "Git wasn't found. Install Git for Windows (git-scm.com), or add 'Git for Windows' in the Visual Studio Installer." }
 } elseif (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
     throw "CMake isn't installed."
 }
@@ -111,8 +121,10 @@ function Find-ClangCl {
     $onPath = Get-Command clang-cl -ErrorAction SilentlyContinue
     if ($onPath) { $candidates += $onPath.Source }
     foreach ($c in $candidates) {
-        if (-not (Test-Path $c)) { continue }
+        if (-not (Test-Path -LiteralPath $c)) { continue }
+        $ErrorActionPreference = "Continue"   # (a line on stderr would stop Windows PowerShell 5.1 here: see identify below)
         $version = (& $c --version 2>$null | Select-Object -First 1)
+        $ErrorActionPreference = "Stop"
         if ($version -match "clang version (\d+)\." -and [int]$Matches[1] -ge 19) { return $c }
     }
     return ""
@@ -120,9 +132,9 @@ function Find-ClangCl {
 $cache = Join-Path $build "CMakeCache.txt"
 $madeWith = ""   # the compiler an existing build folder was set up for
 $madeClang = ""
-if (Test-Path $cache) {
-    $generator = Select-String -Path $cache -Pattern "^CMAKE_GENERATOR:\w+=(.*)$" | Select-Object -First 1
-    $made = Select-String -Path $cache -Pattern "^CMAKE_CXX_COMPILER:\w+=(.*)$" | Select-Object -First 1
+if (Test-Path -LiteralPath $cache) {
+    $generator = Select-String -LiteralPath $cache -Pattern "^CMAKE_GENERATOR:\w+=(.*)$" | Select-Object -First 1
+    $made = Select-String -LiteralPath $cache -Pattern "^CMAKE_CXX_COMPILER:\w+=(.*)$" | Select-Object -First 1
     if ($generator -and $generator.Matches[0].Groups[1].Value -match "^Visual Studio") {
         $madeWith = "msvc"   # (this script sets up Visual Studio's builds with its own compiler)
     } elseif ($made -and $made.Matches[0].Groups[1].Value -match "clang") {
@@ -139,7 +151,7 @@ if ($onWindows) {
     }
     $use = if ($madeWith) { $madeWith } elseif ($Compiler -ne "auto") { $Compiler } else { "" }
     if ($madeWith -eq "clang") {
-        if (-not (Test-Path $madeClang)) { throw "build-game was set up with $madeClang, which isn't there any more: delete the folder build-game and build again." }
+        if (-not (Test-Path -LiteralPath $madeClang)) { throw "build-game was set up with $madeClang, which isn't there any more: delete the folder build-game and build again." }
         $clangCl = $madeClang
     } elseif ($use -ne "msvc") {
         $clangCl = Find-ClangCl
@@ -153,7 +165,7 @@ if ($onWindows) {
             throw "Ninja wasn't found (Visual Studio's 'C++ CMake tools for Windows' brings it)."
         }
         $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
-        if (-not (Test-Path $vcvars)) { throw "Visual Studio's vcvars64.bat isn't there ($vcvars)." }
+        if (-not (Test-Path -LiteralPath $vcvars)) { throw "Visual Studio's vcvars64.bat isn't there ($vcvars)." }
         foreach ($line in (& cmd.exe /c "`"$vcvars`" >nul && set")) {
             if ($line -match "^([^=]+)=(.*)$") { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2]) }
         }
@@ -165,23 +177,27 @@ if ($onWindows) {
 
 if ($Pull) {
     Write-Host "== Getting the latest code" -ForegroundColor Cyan
+    # (A project downloaded as a ZIP has no Git history to update from: git's own "not a git repository" says less.)
+    if (-not (Test-Path -LiteralPath (Join-Path $root ".git"))) {
+        throw "this project folder wasn't made with 'git clone', so it can't be updated in place. Download the latest code again (or clone it with Git), then use Play Tokyo Bus Guide.bat."
+    }
     & git -C $root pull --ff-only
     if ($LASTEXITCODE -ne 0) { throw "git pull failed (exit code $LASTEXITCODE). If you changed files in the project folder, that's why." }
 }
 
 # Your disc: the one given, else the one played last, else ask.
-if (-not $Disc -and -not $ChooseDisc -and (Test-Path $lastFile)) {
-    $lastKey = (Get-Content $lastFile -Raw).Trim()
+if (-not $Disc -and -not $ChooseDisc -and (Test-Path -LiteralPath $lastFile)) {
+    $lastKey = (Get-Content -LiteralPath $lastFile -Raw).Trim()
     $discFile = Get-DiscFile $lastKey
-    if (Test-Path $discFile) { $Disc = (Get-Content $discFile -Raw).Trim() }
+    if (Test-Path -LiteralPath $discFile) { $Disc = (Get-Content -LiteralPath $discFile -Raw).Trim() }
 }
-if (-not $Disc -or -not (Test-Path $Disc)) {
+if (-not $Disc -or -not (Test-Path -LiteralPath $Disc)) {
     if ($Disc) { Write-Host "$Disc isn't there any more: choose your disc again." -ForegroundColor Yellow }
     if (-not $onWindows) { throw "give your disc image with -Disc <path.iso>" }
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.OpenFileDialog
-    $dialog.Title = "Choose your disc image of Tokyo Bus Guide or Tokyo Bus Guide 2 (.iso)"
-    $dialog.Filter = "PlayStation 2 disc images (*.iso)|*.iso|All files (*.*)|*.*"
+    $dialog.Title = "Choose your disc image of Tokyo Bus Guide or Tokyo Bus Guide 2 (.iso, .bin or .cue)"
+    $dialog.Filter = "PlayStation 2 disc images (*.iso;*.bin;*.cue)|*.iso;*.bin;*.cue|All files (*.*)|*.*"
     if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { throw "no disc chosen" }
     $Disc = $dialog.FileName
 }
@@ -189,11 +205,11 @@ $Disc = (Resolve-Path -LiteralPath $Disc).Path
 
 # The tools first: the lifted code doesn't exist yet, so the game isn't part of this configuration.
 $configure = @("-S", $root, "-B", $build)
-if ($onWindows -and -not (Test-Path $cache)) {
+if ($onWindows -and -not (Test-Path -LiteralPath $cache)) {
     if ($clangCl) {
         $configure += @("-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=$clangCl", "-DCMAKE_CXX_COMPILER=$clangCl")
         $lld = Join-Path (Split-Path -Parent $clangCl) "lld-link.exe"
-        if (Test-Path $lld) { $configure += "-DCMAKE_LINKER=$lld" }
+        if (Test-Path -LiteralPath $lld) { $configure += "-DCMAKE_LINKER=$lld" }
     } else {
         $configure += @("-G", "Visual Studio 17 2022", "-A", "x64")
     }
@@ -206,38 +222,55 @@ if (-not $qilin) { throw "built, but qilin$exe isn't where it should be" }
 
 # Which game the disc is, as the players' launcher checks it (qilin identify's JSON: the disc's product number).
 Write-Host "== Checking your disc" -ForegroundColor Cyan
+# (Its reasons for a developer go to stderr: under "Stop", Windows PowerShell 5.1 would stop at the first such line, even
+# discarded, before the player's message in the JSON is shown.)
+$ErrorActionPreference = "Continue"
 $answer = (& $qilin identify $Disc --json 2>$null | Out-String)
+$ErrorActionPreference = "Stop"
 $identified = $null
 try { $identified = $answer | ConvertFrom-Json } catch { throw "qilin identify gave no answer for $Disc ($answer)" }
+if (-not $identified) { throw "qilin identify gave no answer for $Disc" }
 $game = $games | Where-Object { $_.Id -eq $identified.id } | Select-Object -First 1
 if (-not $game) {
     $why = if ($identified.message) { $identified.message } else { "it isn't SLPM-65032 or SLPM-65982" }
     throw "this disc isn't one this project builds: $why"
 }
-# The right game but an unusable copy (an incomplete dump, a different version): identify says why.
+# The right game but an unusable copy (an incomplete dump, a different version): identify says why. With -Unchecked, a
+# different version of the right game (whole: nothing missing, not trimmed) goes on, unchecked.
+$uncheckedBuild = $false
 if ($identified.ok -ne $true) {
     $why = if ($identified.message) { $identified.message } else { "qilin identify refused it" }
-    throw $why
+    $otherVersion = $identified.game -and ($identified.truncated -ne $true) -and (@($identified.missing).Count -eq 0)
+    if (-not ($Unchecked -and $otherVersion)) {
+        if ($otherVersion) { $why += " To try the recompiler on it anyway, build with -Unchecked (the game itself stops at start: it is made from the supported program)." }
+        throw $why
+    }
+    $uncheckedBuild = $true
+    Write-Host "$why Going on unchecked (-Unchecked): if a step stops, please report its message." -ForegroundColor Yellow
+} else {
+    Write-Host $identified.message
 }
-Write-Host $identified.message
 $key = $game.Key
 $gen = Join-Path $build "gen-$key"
-Set-Content -Path (Get-DiscFile $key) -Value $Disc -Encoding UTF8
-Set-Content -Path $lastFile -Value $key -Encoding UTF8
+Set-Content -LiteralPath (Get-DiscFile $key) -Value $Disc -Encoding UTF8
+Set-Content -LiteralPath $lastFile -Value $key -Encoding UTF8
 
 # Your disc's program, to C++: the EE's code, then the VU microprograms it uploads.
-Invoke-Step "Recompiling $($game.Title)'s program (the EE)" $qilin @("lift", $Disc, "--out", $gen)
-Invoke-Step "Translating its VU microprograms" $qilin @("vu", $Disc, "--out", $gen)
+$uncheckedArgs = if ($uncheckedBuild) { @("--unchecked") } else { @() }
+Invoke-Step "Recompiling $($game.Title)'s program (the EE)" $qilin (@("lift", $Disc, "--out", $gen) + $uncheckedArgs)
+Invoke-Step "Translating its VU microprograms" $qilin (@("vu", $Disc, "--out", $gen) + $uncheckedArgs)
 
 # How many of the game's files to compile at once: one per core, but no more
-# than the memory free now holds. The counts are the PS3 sister project's
-# measurements (its heaviest lifted file took Visual Studio's compiler 4 GB;
-# 8 GB are counted for each, 2 GB kept back; Clang a quarter of that: 3 GB),
-# still to be measured on these games' lifted files. Visual Studio's
-# count is given through _CL_ (which comes after the project's own /MP) at build
-# time, so a different count never rebuilds anything; Ninja's is its own.
+# than the memory free now holds, 2 GB kept back. Measured on these games'
+# largest lifted files (/O2): Visual Studio's compiler peaked at 1.8 GB on
+# tbg1's largest VU program and 0.2-0.4 GB on the largest EE files, so 3 GB
+# are counted for each; Clang at 0.3 GB, so 1 GB. (The PS3 sister project's 8
+# and 3 GB, taken before, held a 16 GB PC to one file at a time.) Visual
+# Studio's count is given through _CL_ (which comes after the project's own
+# /MP) at build time, so a different count never rebuilds anything; Ninja's is
+# its own.
 $jobs = 1
-$perJobGB = if ($clangCl) { 3 } else { 8 }
+$perJobGB = if ($clangCl) { 1 } else { 3 }
 if ($onWindows) {
     $cores = [Environment]::ProcessorCount
     $os = Get-CimInstance Win32_OperatingSystem
@@ -261,5 +294,11 @@ Write-Host "It is made from your disc: keep it on this PC."
 if ($Run) {
     Write-Host "== Starting the game" -ForegroundColor Cyan
     & $program $Disc
-    exit $LASTEXITCODE
+    # (Exit code 3, not the game's own: the .bat files tell a game that stopped on an error from a build that did.)
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host ""
+        Write-Host "The game stopped with an error (exit code $LASTEXITCODE). Its message is above, and in tokyobus.log in the game's data folder." -ForegroundColor Yellow
+        exit 3
+    }
+    exit 0
 }

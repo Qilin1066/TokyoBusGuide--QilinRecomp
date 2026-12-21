@@ -7,6 +7,12 @@
 // Needs a window: skips (exit 77) where there's no display or no Vulkan 1.3
 // (with QILIN_REQUIRE_GRAPHICS set, as in CI under Xvfb and Mesa, that is a
 // failure instead).
+// Runs headless by default: SDL's offscreen video driver (a window that is
+// never shown, on a Vulkan headless surface), its keyboard focus given as a
+// video driver gives it, so a plain ctest shows nothing and takes no focus;
+// where Vulkan has no VK_EXT_headless_surface (most Windows drivers) it skips
+// (77). A real window only with QILIN_WINDOW_TESTS=1 or QILIN_REQUIRE_GRAPHICS
+// (CI, which has no desktop to disturb, sets them). Billy Hatcher's convention.
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
@@ -14,7 +20,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <atomic>
+#include <limits>
 #include <string>
+#include <vector>
 
 #include "qilin/host/display.hpp"
 #include "qilin/host/vulkan.hpp"
@@ -23,8 +31,21 @@
 // point as its video backends so virtual controllers work on a CI desktop
 // that cannot activate a window. Display still enforces its normal focus gate.
 extern "C" bool SDL_SetKeyboardFocus(SDL_Window* window);
+extern "C" void SDL_SetMouseFocus(SDL_Window* window);
 
 namespace {
+// Whether the Vulkan loader SDL loaded offers an instance extension.
+bool has_instance_extension(const char* name) {
+    const auto get = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+    const auto list = get ? reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(get(nullptr, "vkEnumerateInstanceExtensionProperties")) : nullptr;
+    uint32_t n = 0;
+    if (!list || list(nullptr, &n, nullptr) != VK_SUCCESS) return false;
+    std::vector<VkExtensionProperties> extensions(n);
+    if (list(nullptr, &n, extensions.data()) != VK_SUCCESS) return false;
+    for (uint32_t i = 0; i < n; ++i)
+        if (std::strcmp(extensions[i].extensionName, name) == 0) return true;
+    return false;
+}
 int g_failures = 0;
 void check(bool ok, const char* what) {
     std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
@@ -34,7 +55,7 @@ void check(bool ok, const char* what) {
 struct Rumble {
     std::atomic<unsigned> calls{0}, level{0};
 };
-SDL_JoystickID attach_pad(const char* name, Rumble* rumble = nullptr) {
+SDL_JoystickID attach_pad(const char* name, Rumble* rumble = nullptr, bool gyro = false) {
     SDL_VirtualJoystickDesc desc;
     SDL_INIT_INTERFACE(&desc);
     desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
@@ -43,6 +64,12 @@ SDL_JoystickID attach_pad(const char* name, Rumble* rumble = nullptr) {
     desc.vendor_id = 0x045e;  // Microsoft
     desc.product_id = 0x0b12; // Xbox Series controller
     desc.name = name;
+    const SDL_VirtualJoystickSensorDesc gyro_desc{SDL_SENSOR_GYRO, 100.0f};
+    if (gyro) {
+        desc.nsensors = 1;
+        desc.sensors = &gyro_desc;
+        desc.SetSensorsEnabled = [](void*, bool) { return true; };
+    }
     if (rumble) {
         desc.userdata = rumble;
         desc.Rumble = [](void* data, Uint16 low, Uint16 high) {
@@ -52,7 +79,13 @@ SDL_JoystickID attach_pad(const char* name, Rumble* rumble = nullptr) {
             return true;
         };
     }
-    return SDL_AttachVirtualJoystick(&desc);
+    const auto id = SDL_AttachVirtualJoystick(&desc);
+    if (SDL_Joystick* joystick = SDL_OpenJoystick(id)) {
+        SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -32768);
+        SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -32768);
+        SDL_CloseJoystick(joystick);
+    }
+    return id;
 }
 
 // Poll until the buttons are `want` (events take a pass or two to arrive).
@@ -67,6 +100,10 @@ bool reaches(qilin::host::Display& d, uint32_t want) {
 }  // namespace
 
 int main() {
+    // A real window only where that is asked for; otherwise the offscreen driver: nothing is shown
+    // on somebody's desktop and no focus is taken from it.
+    const bool headless = !std::getenv("QILIN_WINDOW_TESTS") && !std::getenv("QILIN_REQUIRE_GRAPHICS");
+    if (headless) SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "offscreen", SDL_HINT_OVERRIDE);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::printf("padtest: no display here (%s): skipped\n", SDL_GetError());
         return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77;  // CI under Xvfb and Mesa: a skip is a failure
@@ -76,6 +113,14 @@ int main() {
     if (!SDL_Vulkan_LoadLibrary(nullptr)) {
         std::printf("padtest: no Vulkan here (%s): skipped\n", SDL_GetError());
         return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77;  // CI under Xvfb and Mesa: a skip is a failure
+    }
+    // The offscreen window's surface is VK_EXT_headless_surface, which Mesa's drivers have and most
+    // Windows drivers don't: without it Display couldn't make its window (a fatal stop), so a skip.
+    if (headless && !has_instance_extension("VK_EXT_headless_surface")) {
+        std::puts("padtest: this Vulkan has no headless surface (VK_EXT_headless_surface): skipped "
+                  "(QILIN_WINDOW_TESTS=1 uses a real window)");
+        SDL_Vulkan_UnloadLibrary();
+        return 77;
     }
     SDL_Vulkan_UnloadLibrary();
     const SDL_JoystickID first = attach_pad("Virtual Xbox controller");
@@ -98,7 +143,90 @@ int main() {
         SDL_SetKeyboardFocus(test_window);
         check(d.focused(), "test window has input focus");
 
+        SDL_Window* const other_window = SDL_CreateWindow("Unrelated window", 64, 64, SDL_WINDOW_HIDDEN);
+        check(other_window != nullptr, "create an unrelated SDL window");
+        if (other_window) {
+            SDL_Event close{};
+            close.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+            close.window.windowID = SDL_GetWindowID(other_window);
+            check(SDL_PushEvent(&close) && d.poll(), "another window can close without quitting the game");
+            const SDL_WindowID other_id = SDL_GetWindowID(other_window);
+            const SDL_WindowID game_id = SDL_GetWindowID(test_window);
+            unsigned foreign_keys = 0, foreign_wheels = 0, game_keys = 0, game_wheels = 0;
+            d.set_event_hook([&](const void* raw) {
+                const auto& event = *static_cast<const SDL_Event*>(raw);
+                if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_SPACE) {
+                    if (event.key.windowID == other_id) ++foreign_keys;
+                    if (event.key.windowID == game_id) ++game_keys;
+                }
+                if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                    if (event.wheel.windowID == other_id) ++foreign_wheels;
+                    if (event.wheel.windowID == game_id) ++game_wheels;
+                }
+                return false;
+            });
+            SDL_Event key{};
+            key.type = SDL_EVENT_KEY_DOWN;
+            key.key.windowID = other_id;
+            key.key.key = SDLK_F11;
+            const bool fullscreen = d.fullscreen();
+            check(SDL_PushEvent(&key) && d.poll() && d.fullscreen() == fullscreen,
+                  "F11 sent to a different window leaves the game window alone");
+            if (d.fullscreen() != fullscreen) d.set_fullscreen(fullscreen);
+            key.key.key = SDLK_SPACE;
+            check(SDL_PushEvent(&key), "queue a key for the other window");
+            key.key.windowID = game_id;
+            check(SDL_PushEvent(&key), "queue a key for the game window");
+            SDL_Event wheel{};
+            wheel.type = SDL_EVENT_MOUSE_WHEEL;
+            wheel.wheel.windowID = other_id;
+            check(SDL_PushEvent(&wheel), "queue a scroll for the other window");
+            wheel.wheel.windowID = game_id;
+            check(SDL_PushEvent(&wheel), "queue a scroll for the game window");
+            check(d.poll() && foreign_keys == 0 && game_keys == 1, "the game hook receives only its own keyboard input");
+            check(foreign_wheels == 0 && game_wheels == 1, "the game hook receives only its own mouse input");
+            d.set_event_hook({});
+            SDL_DestroyWindow(other_window);
+        }
+        SDL_Event motion{};
+        motion.type = SDL_EVENT_MOUSE_MOTION;
+        motion.motion.windowID = SDL_GetWindowID(test_window);
+        motion.motion.xrel = 8;
+        SDL_SetKeyboardFocus(nullptr);
+        check(SDL_PushEvent(&motion) && d.poll(), "process queued motion after focus loss");
+        float dx = -1, dy = -1;
+        d.mouse_delta(dx, dy);
+        check(dx == 0 && dy == 0, "queued relative motion is suppressed once focus is lost");
+        SDL_SetKeyboardFocus(test_window);
+
         namespace h = qilin::host;
+        d.poll();
+        const auto density = SDL_GetWindowPixelDensity(test_window);
+        motion.motion.xrel = std::numeric_limits<float>::quiet_NaN();
+        motion.motion.yrel = 3;
+        check(SDL_PushEvent(&motion), "queue invalid movement on one axis");
+        motion.motion.xrel = 2;
+        motion.motion.yrel = 4;
+        check(SDL_PushEvent(&motion) && d.poll(), "queue valid movement after the invalid event");
+        d.mouse_delta(dx, dy);
+        check(dx == 2 * density && dy == 7 * density,
+              "nonfinite movement cannot erase other movement in the same poll");
+
+        SDL_SetMouseFocus(test_window);
+        d.poll();
+        SDL_Event click{};
+        click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+        click.button.windowID = SDL_GetWindowID(test_window);
+        click.button.button = SDL_BUTTON_LEFT;
+        click.button.x = 24;
+        click.button.y = 36;
+        check(SDL_PushEvent(&click), "queue a mouse press");
+        click.type = SDL_EVENT_MOUSE_BUTTON_UP;
+        check(SDL_PushEvent(&click) && d.poll(), "queue its release before polling");
+        float px = 0, py = 0;
+        check((d.buttons() & h::kPadClick) && d.mouse_moved(px, py),
+              "a quick click supplies its own position and is visible for one poll");
+        check(reaches(d, 0) && !(d.buttons() & h::kPadClick), "the quick click clears at the next poll");
         check(reaches(d, 0), "connected before the window: nothing held");
         SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_SOUTH, true);
         check(reaches(d, h::kPadA), "A (south) reaches the game: the pad was opened at start-up");
@@ -115,11 +243,38 @@ int main() {
         check(reaches(d, h::kPadB | h::kPadRB), "B and RB together");
         SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_EAST, false);
         SDL_SetJoystickVirtualButton(j, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false);
+        check(reaches(d, 0), "pad is neutral before the tap");
+        SDL_Event tap{};
+        tap.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+        tap.gbutton.which = first;
+        tap.gbutton.button = SDL_GAMEPAD_BUTTON_WEST;
+        check(SDL_PushEvent(&tap), "queue a gamepad press");
+        tap.type = SDL_EVENT_GAMEPAD_BUTTON_UP;
+        check(SDL_PushEvent(&tap) && d.poll(), "queue both gamepad edges before polling");
+        check((d.buttons() & h::kPadX) && (d.pad_state(0).buttons & h::kPadX),
+              "a gamepad tap appears in both aggregate and per-port buttons");
+        check(d.poll() && !(d.buttons() & h::kPadX) && !(d.pad_state(0).buttons & h::kPadX),
+              "the gamepad tap expires at the next poll");
+        SDL_Event trigger{};
+        trigger.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+        trigger.gaxis.which = first;
+        trigger.gaxis.axis = SDL_GAMEPAD_AXIS_LEFT_TRIGGER;
+        trigger.gaxis.value = 28000;
+        check(SDL_PushEvent(&trigger), "queue a trigger squeeze");
+        trigger.gaxis.value = 0;
+        check(SDL_PushEvent(&trigger) && d.poll(), "release the trigger before polling");
+        check((d.buttons() & h::kPadLT) && d.pad_state(0).lt > 0.8f && d.pad_state(0).rt == 0,
+              "a quick trigger squeeze reaches both digital and analog input");
+        check(d.poll() && !(d.buttons() & h::kPadLT) && d.pad_state(0).lt == 0,
+              "the trigger squeeze expires at the next poll");
         SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, -32767);
         SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 32767);
         check(reaches(d, h::kPadLeft | h::kPadRT), "the left stick as the D-pad, the trigger as a button");
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, -15500);
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -1768);
+        check(reaches(d, h::kPadLeft | h::kPadRT), "the menu retains its held stick direction and trigger through jitter");
         SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, 0);
-        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0);
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -32768);
         check(reaches(d, 0), "let go");
 
         // A second controller, pressed: port B's, port A's staying where it is.
@@ -179,11 +334,16 @@ int main() {
         SDL_SetJoystickVirtualButton(j4, SDL_GAMEPAD_BUTTON_EAST, true);
         for (int i = 0; i < 10; ++i) { d.poll(); SDL_Delay(5); }
         check(d.pad_state(2).connected && d.pad_state(3).connected, "four ports filled");
-        const SDL_JoystickID waiting = attach_pad("Waiting fifth controller");
+        const SDL_JoystickID late = attach_pad("Waiting controller attached first");
+        SDL_Joystick* jl = SDL_OpenJoystick(late);
+        const SDL_JoystickID waiting = attach_pad("Waiting controller pressed first");
         SDL_Joystick* jw = SDL_OpenJoystick(waiting);
         SDL_SetJoystickVirtualButton(jw, SDL_GAMEPAD_BUTTON_NORTH, true);
         for (int i = 0; i < 10; ++i) { d.poll(); SDL_Delay(5); }
         SDL_SetJoystickVirtualButton(jw, SDL_GAMEPAD_BUTTON_NORTH, false);
+        SDL_SetJoystickVirtualButton(jl, SDL_GAMEPAD_BUTTON_BACK, true);
+        d.poll();
+        SDL_SetJoystickVirtualButton(jl, SDL_GAMEPAD_BUTTON_BACK, false);
         d.poll();
         SDL_CloseJoystick(j2);
         SDL_DetachVirtualJoystick(second);
@@ -196,15 +356,100 @@ int main() {
         for (int i = 0; i < 20 && !(d.pad_state(0).buttons & h::kPadY); ++i) { d.poll(); SDL_Delay(5); }
         check((d.pad_state(0).buttons & h::kPadY) && !(d.pad_state(1).buttons & h::kPadY) &&
               !(d.pad_state(2).buttons & h::kPadY) && !(d.pad_state(3).buttons & h::kPadY),
-              "fifth controller's own input reaches only its newly assigned port");
+              "the earliest press claims the freed port even when that controller connected later");
         check(d.pad_state(1).connected && d.pad_state(2).connected && d.pad_state(3).connected, "other controllers keep their ports");
         SDL_SetKeyboardFocus(nullptr);
         d.poll();
         check(!d.focused() && d.buttons() == 0 && d.pad_state(0).buttons == 0, "focus loss suppresses controller input");
+        check(d.pad_state(0).connected && d.pad_state(0).controller_instance == waiting,
+              "focus loss preserves the physical controller's connection ID");
         SDL_SetKeyboardFocus(test_window);
         check(reaches(d, h::kPadY | h::kPadA | h::kPadB), "focus restoration resumes held controller input");
-        SDL_CloseJoystick(j3); SDL_CloseJoystick(j4); SDL_CloseJoystick(jw);
-        SDL_CloseJoystick(jo);
+        Rumble spare_rumble;
+        const SDL_JoystickID spare = attach_pad("Unassigned rumble controller", &spare_rumble);
+        d.poll();
+        d.rumble(true);
+        d.poll();
+        check(spare_rumble.level.load() > 0, "global rumble reaches a controller without a port");
+        d.reset_player_order();
+        d.poll();
+        check(spare_rumble.level.load() == 0, "resetting controller order stops rumble on unassigned controllers");
+        SDL_DetachVirtualJoystick(spare);
+        d.poll();
+
+        // Give an assigned controller to the game's wheel reader. The next
+        // waiting pad must be able to claim its port without an unplug.
+        SDL_SetJoystickVirtualButton(j3, SDL_GAMEPAD_BUTTON_SOUTH, false);
+        SDL_SetJoystickVirtualButton(j4, SDL_GAMEPAD_BUTTON_EAST, false);
+        SDL_SetJoystickVirtualButton(jw, SDL_GAMEPAD_BUTTON_NORTH, false);
+        d.poll();
+        SDL_SetJoystickVirtualButton(jo, SDL_GAMEPAD_BUTTON_WEST, true);
+        d.poll();
+        SDL_SetJoystickVirtualButton(j3, SDL_GAMEPAD_BUTTON_SOUTH, true);
+        SDL_SetJoystickVirtualButton(j4, SDL_GAMEPAD_BUTTON_EAST, true);
+        SDL_SetJoystickVirtualButton(jw, SDL_GAMEPAD_BUTTON_NORTH, true);
+        d.poll();
+        check(d.pad_state(3).connected, "all four ports are occupied before the replacement queues");
+        SDL_SetJoystickVirtualButton(jl, SDL_GAMEPAD_BUTTON_BACK, true);
+        d.poll();
+        const auto exclude = static_cast<uint32_t>(other);
+        unsigned replacement_port = 4;
+        for (unsigned port = 0; port < 4; ++port)
+            if (d.pad_state(port).buttons & h::kPadX) replacement_port = port;
+        check(replacement_port < 4, "the controller to be excluded has a port");
+        d.set_pad_excluded([exclude](uint32_t id) { return id == exclude; });
+        d.poll();
+        check(replacement_port < 4 && d.pad_state(replacement_port).connected &&
+                  (d.pad_state(replacement_port).buttons & h::kPadBack) && !(d.buttons() & h::kPadX),
+              "a controller used as a wheel no longer takes up a gamepad port");
+        SDL_CloseJoystick(j3);
+        SDL_DetachVirtualJoystick(third);
+        d.poll();
+        d.set_pad_excluded({});
+        d.poll();
+        const auto has_wheel_on_port = [&] {
+            for (unsigned port = 0; port < 4; ++port)
+                if (d.pad_state(port).buttons & h::kPadX) return true;
+            return false;
+        };
+        check((d.buttons() & h::kPadX) && !has_wheel_on_port(),
+              "returning a wheel to gamepad input does not join on its stale press");
+        SDL_SetJoystickVirtualButton(jo, SDL_GAMEPAD_BUTTON_WEST, false);
+        for (int i = 0; i < 20 && (d.buttons() & h::kPadX); ++i) { d.poll(); SDL_Delay(5); }
+        check(!(d.buttons() & h::kPadX), "returning controller releases its button");
+        SDL_SetJoystickVirtualButton(jo, SDL_GAMEPAD_BUTTON_WEST, true);
+        for (int i = 0; i < 20 && !has_wheel_on_port(); ++i) { d.poll(); SDL_Delay(5); }
+        check(has_wheel_on_port(), "a fresh press on the returning controller can join");
+        SDL_CloseJoystick(j4); SDL_CloseJoystick(jw);
+        SDL_CloseJoystick(jo); SDL_CloseJoystick(jl);
+
+        const SDL_JoystickID motion_first = attach_pad("First motion controller", nullptr, true);
+        const SDL_JoystickID motion_second = attach_pad("Second motion controller", nullptr, true);
+        SDL_Joystick* jm1 = SDL_OpenJoystick(motion_first);
+        SDL_Joystick* jm2 = SDL_OpenJoystick(motion_second);
+        float gx = 0, gy = 0, gz = 0;
+        d.has_gyro();  // ask Display to enable the sensors on the next poll
+        d.poll();
+        check(jm1 && jm2 && d.has_gyro(), "the virtual motion sensors are available");
+        if (jm1 && jm2) {
+            const float bad[3] = {std::numeric_limits<float>::quiet_NaN(), 0, 0};
+            const float good[3] = {0.5f, -1.0f, 2.0f};
+            check(SDL_SendJoystickVirtualSensorData(jm1, SDL_SENSOR_GYRO, SDL_GetTicksNS(), bad, 3) &&
+                      SDL_SendJoystickVirtualSensorData(jm2, SDL_SENSOR_GYRO, SDL_GetTicksNS(), good, 3),
+                  "queue a nonfinite sample followed by a valid one on the other sensor");
+            d.poll();
+            check(d.gyro(gx, gy, gz) && gx == good[0] && gy == good[1] && gz == good[2],
+                  "gyroscope input falls back to the first finite sample");
+            check(SDL_SendJoystickVirtualSensorData(jm2, SDL_SENSOR_GYRO, SDL_GetTicksNS(), bad, 3),
+                  "queue a nonfinite sample on both sensors");
+            d.poll();
+            check(!d.gyro(gx, gy, gz) && gx == 0 && gy == 0 && gz == 0,
+                  "no finite gyroscope sample is reported as unavailable");
+        }
+        if (jm1) SDL_CloseJoystick(jm1);
+        if (jm2) SDL_CloseJoystick(jm2);
+        SDL_DetachVirtualJoystick(motion_first);
+        SDL_DetachVirtualJoystick(motion_second);
 
         // Exercise the window-backed Vulkan path while this test owns a window.
         // Hiding a window must not count attempted uploads as presented frames.
@@ -227,6 +472,35 @@ int main() {
         check(SDL_SetWindowSize(test_window, 640, 360) && SDL_ShowWindow(test_window), "resize and show the Vulkan window");
         check(show_pixel(), "presentation resumes after the window returns");
         check(d.frame_times().size() == frames, "time spent hidden does not become a frame interval");
+
+        // The app may skip all draws while hidden. Send both visibility
+        // events together without hiding the native test window.
+        SDL_Event visibility{};
+        visibility.window.windowID = SDL_GetWindowID(test_window);
+        visibility.type = SDL_EVENT_WINDOW_HIDDEN;
+        check(SDL_PushEvent(&visibility), "queue hide without an intervening present");
+        visibility.type = SDL_EVENT_WINDOW_SHOWN;
+        check(SDL_PushEvent(&visibility), "queue show before the same poll");
+        const auto before_visibility_gap = d.frame_times().size();
+        check(show_pixel() && d.frame_times().size() == before_visibility_gap,
+              "a visibility gap with no draw is not counted as a slow frame");
+        // A present that is dropped (its wait for the GPU, the previous
+        // present or a swapchain image timed out, or the surface went out of
+        // date) restarts timing, so on a loaded machine the frame after a
+        // shown one can be a retry that rightly adds nothing. Check a pair
+        // of presents that were both shown, with no poll (no window event)
+        // between them, and retry the pair when the second was dropped.
+        const auto consecutive_frames_count = [&] {
+            for (int i = 0; i < 12; ++i) {
+                if (!show_pixel()) return false;
+                const auto before = d.frame_times().size();
+                d.present(1, 1, pixel, 16.0f / 9.0f, 0);
+                if (d.take_present_stats().presents) return d.frame_times().size() == before + 1;
+                SDL_Delay(5);
+            }
+            return false;
+        };
+        check(consecutive_frames_count(), "consecutive visible frames still contribute to timing");
 
         // A renderer-owned image uses the two submission slots in the
         // window path. Also switch to an effect and back with work queued.
