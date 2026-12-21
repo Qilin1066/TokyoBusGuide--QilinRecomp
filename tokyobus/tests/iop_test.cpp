@@ -227,7 +227,7 @@ fs::path make_iso(const fs::path& dir, bool raw_mode2 = false) {
     std::ofstream file(p, std::ios::binary);
     if (raw_mode2) {
         std::array<uint8_t, 2352> sector{};
-        std::fill_n(sector.begin() + 1, 10, 0xff);
+        std::fill_n(sector.begin() + 1, 10, uint8_t{0xff});
         sector[15] = 2;
         for (std::size_t offset = 0; offset < img.size(); offset += kSectorSize) {
             std::copy_n(img.data() + offset, kSectorSize, sector.data() + 24);
