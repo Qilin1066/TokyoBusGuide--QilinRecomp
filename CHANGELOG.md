@@ -4,6 +4,12 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-22
+
+- Expand PS2 disc compatibility and graphics settings.
+- Verify raw disc and IOP fixtures with Windows builds.
+- Redact local profile paths in crash reports and GPU captures.
+
 ## [0.2.3] - 2026-12-18
 
 ### Changed

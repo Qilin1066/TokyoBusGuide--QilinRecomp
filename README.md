@@ -12,7 +12,7 @@ time, for any of the PS2's processors.
 
 ## Your disc
 
-A reissue with the same boot executable can use the existing build even if its disc ID or boot filename changed. The port checks the executable's SHA-256 before running it.
+**Expanded disc support.** Reissues can use either Japanese build in the table when the disc's boot executable has the matching SHA-256, even if the disc ID or boot filename differs. The launcher also reads a single raw 2352-byte Mode 1 or Mode 2 Form 1 data track from a standalone BIN or its CUE sheet.
 
 **Supported releases** (the Japanese discs; the recompiler's known games, `recomp/src/identify.cpp`):
 
