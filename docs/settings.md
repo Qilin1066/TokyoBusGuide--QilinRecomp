@@ -22,7 +22,7 @@ running with this data folder" on stderr and in a message box (none with `TOKYOB
 
 | Section | Keys (default) |
 |---|---|
-| `[display]` | `preset` (original; low-end; desktop sets render 3x, anisotropy 16, SMAA), `fullscreen`, `monitor`, `scaling`, `smooth`, `look`, `scanlines`, `mask`, `render_resolution` (1; 1-4 or `window`), `aspect_ratio` (4:3; 16:9, 16:10, 21:9, 32:9, auto), `hud` (middle; edges, stretched), `hud_placement` (original; custom with `hud_inset_x`, `hud_inset_y` 0-25), `anisotropy` (1), `texture_packs` (true) and `dump_textures` (read, not used yet: the GS renderer has no texture packs), `smaa`, `fsr`, `sharpness` (80), `gpu` |
+| `[display]` | `preset` (original; low-end; desktop sets render 3x, anisotropy 16, SMAA), `fullscreen`, `monitor`, `scaling`, `smooth`, `look`, `scanlines`, `mask`, `render_resolution` (1; 1-4 or `window`), `aspect_ratio` (4:3; 16:9, 16:10, 21:9, 32:9, auto), `hud` (middle; edges, stretched), `hud_placement` (original; custom with `hud_inset_x`, `hud_inset_y` 0-25), `anisotropy` (1), `texture_packs` (true: replacements from `textures/load`) and `dump_textures` (false: each texture drawn saved once to `textures/dump`), both applied at once through `render_changed`, with the menu's Reload through `Hooks::reload_texture_packs`, `smaa`, `fsr`, `sharpness` (80), `gpu` |
 | `[performance]` | `frame_rate` (original: the console's 59.94 Hz; display: the vertical blanks paced by a display near 60 Hz or a multiple, the console's pace kept on any other), `game_frame_rate` (original; 60: tbg2 only, docs/machine.md "Frame rate"), `vsync`, `low_latency`, `match_refresh`, `variable_refresh`, `performance_overlay` |
 | `[controls]` | `rumble` (true), `rumble_strength` (100), `stick_deadzone` (15), and one line per DualShock 2 control: a list of `pad:<button>`, `key:<name>`, `mouse` (the keys SDL names `,` and `#` written `key:Comma` and `key:Hash`, the keypad's `key:Keypad Comma` and `key:Keypad Hash`) |
 | `[sound]` | `volume` (100), `stereo` (true), `mute_unfocused`, `device` |
@@ -84,8 +84,8 @@ and the request kept (said in the log). Checked by `tokyobus_save_history_test`.
   size, the lifted function table (to name the function a fault is in), a resolver for guarded pages and a thread
   describer. `TOKYOBUS_DUMP` writes a dump.
 - `trace.*`: the recorder for `TOKYOBUS_TRACE=<vertical blanks>` (enter/leave, threads, waits, vertical blanks, DMA
-  and frames to a `TBGTRACE` file). Not wired into the game yet: nothing calls `trace::start`, `at_vblank` or `note`,
-  so setting `TOKYOBUS_TRACE` records nothing.
+  and frames to a `TBGTRACE` file, `trace.bin`, written at the last blank asked for or at the run's end;
+  docs/machine.md).
 - `host_profile.*`: `TOKYOBUS_PROFILE` samples host threads and reports the busiest places
   (`TOKYOBUS_PROFILE_LINES`).
 - `texture_packs.*`: `pack_key(bytes_hash, psm, clut_hash)` names a GS texture by its contents, its pixel format and

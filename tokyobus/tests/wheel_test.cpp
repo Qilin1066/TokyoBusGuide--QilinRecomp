@@ -375,6 +375,20 @@ void test_sdl(const char* moza_dll) {
         SDL_UpdateJoysticks();
         CHECK(near(input.poll().brake, 0.25f));
 
+        // A 270-degree wheel left at the 540-degree range: the axis's end is the game's full lock (it was half).
+        s.rotation = 270.0f;
+        s.steering_range = 540.0f;
+        s.steering_invert = false;
+        s.steering_centre = 0.0f;
+        input.configure(s);
+        SDL_SetJoystickVirtualAxis(wheel, 0, 32767);
+        SDL_UpdateJoysticks();
+        CHECK(near(input.poll().steering, 1.0f));
+        SDL_SetJoystickVirtualAxis(wheel, 0, -16384);
+        SDL_UpdateJoysticks();
+        CHECK(near(input.poll().steering, -0.5f, 0.01f));
+        SDL_SetJoystickVirtualAxis(wheel, 0, 0);
+
         // Disabling the wheel takes effect before the next poll.
         input.set_force(g);
         CHECK(rumble.low > 0);

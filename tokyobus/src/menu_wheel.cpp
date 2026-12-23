@@ -28,11 +28,25 @@ void meter(const char* label, float value, bool centred) {
     ImGui::TextUnformatted(label);
 }
 
-bool percent(const char* label, unsigned& v) {
+bool percent(const char* label, unsigned& v, int most = 100) {
     int x = static_cast<int>(v);
-    if (!ImGui::SliderInt(label, &x, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) return false;
+    if (!ImGui::SliderInt(label, &x, 0, most, "%d%%", ImGuiSliderFlags_AlwaysClamp)) return false;
     v = static_cast<unsigned>(x);
     return true;
+}
+
+// A binding as the page shows it, with the device's name. The file keeps only the device's GUID, so after a restart
+// a binding read "Button 4" with no word of which device: the name is the connected device's, or said missing.
+std::string described(const WheelBinding& b, const WheelInput& input) {
+    if (b.empty() || !b.name.empty()) return b.describe();
+    WheelBinding named = b;
+    for (const auto& d : input.devices())
+        if (d->guid == b.device) {
+            named.name = d->name;
+            break;
+        }
+    if (named.name.empty()) named.name = "a device not connected";
+    return named.describe();
 }
 
 // The listening state between frames: which control is waiting for "Find it".
@@ -41,6 +55,12 @@ struct Waiting {
 } waiting;
 
 }  // namespace
+
+void wheel_page_closed(WheelInput& input) {
+    if (waiting.what < 0) return;
+    input.stop_listening();
+    waiting.what = -1;
+}
 
 bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
     bool changed = false;
@@ -56,8 +76,8 @@ bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
     {
         const std::string current = s.steering.empty()
                                         ? (steer.empty() ? std::string("Automatic: no wheel connected")
-                                                         : "Automatic: " + steer.describe())
-                                        : s.steering.describe();
+                                                         : "Automatic: " + described(steer, input))
+                                        : described(s.steering, input);
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22.0f);
         if (ImGui::BeginCombo("Wheel device", current.c_str())) {
             if (ImGui::Selectable("Automatic (the first wheel)", s.steering.empty())) {
@@ -96,8 +116,12 @@ bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
         }
     }
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
-    changed |= ImGui::SliderFloat("Wheel rotation (lock to lock, as the wheel is set)", &s.rotation, 90.0f, 3600.0f,
-                                  "%.0f degrees", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::SliderFloat("Wheel rotation (lock to lock, as the wheel is set)", &s.rotation, 90.0f, 3600.0f,
+                           "%.0f degrees", ImGuiSliderFlags_AlwaysClamp)) {
+        // (The range can't be more than the wheel turns: the slider below stops there, and the file's value follows.)
+        if (s.angle_source != "moza") s.steering_range = std::min(s.steering_range, std::max(s.rotation, 30.0f));
+        changed = true;
+    }
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
     changed |= ImGui::SliderFloat("Steering range (the wheel's turn for the bus's full lock)", &s.steering_range, 30.0f,
                                   std::max(s.rotation, 30.0f), "%.0f degrees", ImGuiSliderFlags_AlwaysClamp);
@@ -121,7 +145,7 @@ bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
     auto pedal = [&](const char* name, PedalSettings& p, int which, float value) {
         ImGui::PushID(name);
         ImGui::Text("%s: %s", name, p.axis.empty() ? (s.combined_pedals ? "(none)" : "(the wheel's own, if it has it)")
-                                                   : p.axis.describe().c_str());
+                                                   : described(p.axis, input).c_str());
         ImGui::SameLine();
         if (waiting.what == which) {
             const auto [rest, far] = input.pedal_range();
@@ -148,9 +172,14 @@ bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
             ImGui::SameLine();
             if (ImGui::Button("Clear")) { p = PedalSettings{}; changed = true; }
         }
-        if (!s.combined_pedals || which == 1) {
-            changed |= percent("Dead zone, released", p.deadzone_low);
-            changed |= percent("Dead zone, floored", p.deadzone_high);
+        // (At most 45% each: the travel is never cut by more, so a higher setting did nothing more.)
+        changed |= percent("Dead zone, released", p.deadzone_low, 45);
+        changed |= percent("Dead zone, floored", p.deadzone_high, 45);
+        if (s.combined_pedals) {
+            // One axis for both: the brake's side has dead zones of its own (the file's brake_deadzone_*), which the page
+            // didn't show.
+            changed |= percent("Brake's side: dead zone, released", s.brake.deadzone_low, 45);
+            changed |= percent("Brake's side: dead zone, floored", s.brake.deadzone_high, 45);
         }
         meter(name, value, false);
         ImGui::PopID();
@@ -164,7 +193,8 @@ bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
     changed |= ImGui::Checkbox("The wheel's own buttons and D-pad as a PlayStation wheel's", &s.default_buttons);
     if (ImGui::BeginTable("wheelbuttons", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
         for (unsigned i = 0; i < kWheelButtonCount; ++i) {
-            if (i >= 16 && !tbg2) continue;  // only tbg2 reads the Driving Force's extra two
+            // Only tbg2's own wheel support reads the Driving Force's extra two (as the controller, nothing does).
+            if (i >= 16 && (!tbg2 || s.tbg2_mode == "pad")) continue;
             ImGui::PushID(static_cast<int>(i));
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -172,7 +202,7 @@ bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
             ImGui::TableNextColumn();
             const bool down = input.read(s.buttons[i]) >= 0.5f;
             ImGui::TextColored(down ? ImVec4(0.4f, 1, 0.4f, 1) : ImGui::GetStyleColorVec4(ImGuiCol_Text), "%s",
-                               s.buttons[i].describe().c_str());
+                               described(s.buttons[i], input).c_str());
             ImGui::TableNextColumn();
             if (waiting.what == 10 + static_cast<int>(i)) {
                 ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "Press it...");

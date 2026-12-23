@@ -241,9 +241,15 @@ WheelState WheelInput::poll(float seconds) {
         }
         if (const auto a = moza_.read()) degrees = static_cast<float>(*a);
     }
+    // The range of the wheel's turn that gives the game's full lock. An axis spans `rotation` degrees and no more: a
+    // range beyond it (a 270-degree wheel left at the 540 default, or the rotation lowered after the range was set)
+    // never reached the game's full lock, which an axis's end now gives. (MOZA's physical angle has no such end.)
+    float range = settings_.steering_range;
     if (settings_.enabled && !degrees) {
-        if (const auto raw = read_axis(steering, steer))
+        if (const auto raw = read_axis(steering, steer)) {
             degrees = angle_of_axis(*raw, settings_.rotation, settings_.steering_centre);
+            range = std::min(range, settings_.rotation);
+        }
     }
     if (!degrees) {
         if (force_device_) close_haptics();
@@ -254,7 +260,7 @@ WheelState WheelInput::poll(float seconds) {
     }
     w.connected = true;
     angle_ = *degrees * (settings_.steering_invert ? -1.0f : 1.0f);
-    w.steering = steering_of_angle(angle_, settings_.steering_range, settings_.steering_deadzone);
+    w.steering = steering_of_angle(angle_, range, settings_.steering_deadzone);
     velocity_ = sampled_steering_ == steering->id && std::isfinite(seconds) && seconds > 0.0f
         ? std::clamp((w.steering - last_position_) / seconds / 2.0f, -1.0f, 1.0f)
         : 0.0f;

@@ -15,5 +15,8 @@ namespace tokyobus {
 
 // Draws the page; true when it changed `s` (it has already given them to `input`: input.configure(s)).
 bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2);
+// The menu closed: a "Find it" or "Bind" still waiting is cancelled, so what is turned or pressed while driving isn't
+// taken as the binding when the page is next shown.
+void wheel_page_closed(WheelInput& input);
 
 }  // namespace tokyobus

@@ -122,14 +122,18 @@ int main() {
         display.render_resolution = 3;
         display.anisotropy = 8;
         display.scaling = host::Scaling::stretch;
+        display.draw_distance = 8;
         const std::string saved = tokyobus::settings_text(display);
         tokyobus::set_original_display(display, true);
         check(display.render_resolution == 1 && display.anisotropy == 1, "Original uses native resolution and filtering");
         check(display.scaling == host::Scaling::fit, "Original preserves the picture's aspect ratio");
+        check(display.draw_distance == 1 && render_settings_of(display, 0).draw_distance == 1,
+              "Original draws as far as the console did");
         check(tokyobus::settings_text(display) == saved, "Original does not change the saved picture settings");
         tokyobus::set_original_display(display, false);
         check(display.render_resolution == 3 && display.anisotropy == 8, "leaving Original restores the enhanced settings");
         check(display.scaling == host::Scaling::stretch, "leaving Original restores window fill");
+        check(display.draw_distance == 8, "leaving Original restores the draw distance");
     }
     test_cross_game_settings();
     // ---- The file ----

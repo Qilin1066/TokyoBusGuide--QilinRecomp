@@ -369,6 +369,7 @@ void Menu::close() {
     open_ = opening_ = peek_ = false;
     preview_input_.clear();
     capture_ = -1;
+    if (hooks_.wheel) wheel_page_closed(*hooks_.wheel);
     drawn_ = false;
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags = (io.ConfigFlags | ImGuiConfigFlags_NavEnableGamepad) & ~ImGuiConfigFlags_NoMouse;
@@ -572,8 +573,16 @@ bool Menu::script(const std::string& action) {
             qilin::rt::log("TOKYOBUS_MENU: %s: %s", action.c_str(), done ? error.c_str() : "no such setting");
             return false;
         }
+        // (What isn't in the file stays as it was: Original's comparison, and whether saving is allowed this run, so a
+        // file that couldn't be read isn't overwritten after all. A setting that only the menu's own control applied
+        // is applied as it does: the sticks' dead zone, the wheel's settings.)
+        next.save_allowed = s_.save_allowed;
+        const bool original = bool(s_.enhanced_display);
         s_ = next;
+        if (original) set_original_display(s_, true);
         display_.set_picture(picture_of(s_));
+        display_.set_stick_deadzone(s_.stick_deadzone);
+        if (hooks_.wheel) hooks_.wheel->configure(s_.wheel);
         render_changed();
         if (hooks_.game_frame_rate_changed) hooks_.game_frame_rate_changed(s_.game_frame_rate);
         controls_changed_ = true;
@@ -645,7 +654,7 @@ void Menu::finish_capture(bool exiting) {
     std::string info = title_ + " (Tokyo Bus Guide QilinRecomp " + TOKYOBUS_VERSION + ")\n";
     info += "graphics device: " + display_.device_name() + "\n";
     info += "render resolution: " + (s_.render_resolution ? std::to_string(s_.render_resolution) + "x" : std::string("the window's")) +
-            " (as set; it takes effect at a start)\n";
+            " (as set)\n";
     if (hooks_.capture_info) info += hooks_.capture_info();
     const qilin::host::FrameTimes::Summary ft = display_.frame_times().summary();
     char line[192];
@@ -871,17 +880,17 @@ void Menu::picture_page() {
     ImGui::TextDisabled("(any key or button comes back)");
 
     ImGui::SeparatorText("Texture packs");
-    // The GS renderer doesn't take replacements or save its textures yet (texture_packs.hpp isn't wired to it, and the
-    // game gives no reload hook): shown, not offered, so a player isn't left wondering why nothing changes.
-    ImGui::BeginDisabled(!hooks_.reload_texture_packs);
+    // The two ticks reach the GS renderer at once through render_changed, as the other Picture settings do; Reload reads
+    // textures/load again (Hooks::reload_texture_packs), offered only where the game gives that hook.
     if (ImGui::Checkbox("Texture packs", &s_.texture_packs)) render_changed();
     ImGui::SameLine();
+    ImGui::BeginDisabled(!hooks_.reload_texture_packs || !s_.texture_packs);
     if (ImGui::Button("Reload") && hooks_.reload_texture_packs) hooks_.reload_texture_packs();
+    ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Checkbox("Save the textures drawn", &s_.dump_textures)) render_changed();
-    ImGui::EndDisabled();
-    if (hooks_.reload_texture_packs) ImGui::TextDisabled("(textures/load and textures/dump in the data folder: <width>x<height>_<hash>.png)");
-    else ImGui::TextDisabled("Not available yet: the game's textures can't be replaced or saved.");
+    ImGui::TextDisabled("(replacements from textures/load, the textures drawn saved once to textures/dump, in the data folder: "
+                        "<width>x<height>_<hash>.png)");
 
     ImGui::SeparatorText("Graphics device");
     const std::string chosen = s_.gpu.empty() ? "The best one" : s_.gpu;

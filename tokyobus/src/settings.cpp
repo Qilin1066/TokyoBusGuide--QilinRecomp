@@ -223,6 +223,7 @@ void set_original_display(Settings& s, bool original) {
         s.game_frame_rate = kGameFrameRateOriginal;
         s.hud = Settings{}.hud;
         s.hud_placement = "original";
+        s.draw_distance = 1;  // (the game's own far plane: a longer one shows what the console never drew)
         return;
     }
     const auto enhanced = std::move(s.enhanced_display);
@@ -239,6 +240,7 @@ void set_original_display(Settings& s, bool original) {
     s.game_frame_rate = enhanced->game_frame_rate;
     s.hud = enhanced->hud;
     s.hud_placement = enhanced->hud_placement;
+    s.draw_distance = enhanced->draw_distance;
 }
 
 // Expand preset keys from older settings files.
@@ -577,10 +579,10 @@ std::string settings_text(const Settings& s) {
         "scanlines = " + std::to_string(s.scanlines) + "\n"
         "mask = " + std::to_string(s.mask) + "\n"
         "# render_resolution: the game drawn 1 to 4 times its own resolution each way (2: 1280 by 896), or window\n"
-        "# (as many times as the window's height holds). From the next start.\n"
+        "# (as many times as the window's height holds). Applies at once.\n"
         "render_resolution = " + (s.render_resolution == 0 ? std::string("window") : std::to_string(s.render_resolution)) + "\n"
         "# aspect_ratio: 4:3 (the game's), 16:9, 16:10, 21:9 (ultrawide, 64:27), 32:9, or auto (the screen's own\n"
-        "# shape, at least 4:3): the streets seen wider, not stretched. From the next start.\n"
+        "# shape, at least 4:3): the streets seen wider, not stretched. Applies at once (Tokyo Bus Guide 2 stays 4:3).\n"
         "aspect_ratio = " + s.aspect_ratio + "\n"
         "# hud: on a picture wider than 4:3, where the 2D goes: edges (each part of the driving HUD at the nearer\n"
         "# side; the menus stay in the middle), middle (all of it in the middle 4:3) or stretched (the whole width,\n"
@@ -595,7 +597,8 @@ std::string settings_text(const Settings& s) {
         "draw_distance = " + std::to_string(s.draw_distance) + "\n"
         "# anisotropy: texture filtering at least 1 (the game's own), 2, 4, 8 or 16: sharper roads at a slant.\n"
         "anisotropy = " + std::to_string(s.anisotropy) + "\n"
-        "# texture_packs, dump_textures: not used yet (the renderer doesn't take texture packs or save its textures).\n"
+        "# texture_packs: replacements from textures/load in the data folder; dump_textures: every texture drawn\n"
+        "# saved once to textures/dump (<width>x<height>_<hash>.png), to make a pack from. Both apply at once.\n"
         "texture_packs = " + b(s.texture_packs) + "\n"
         "dump_textures = " + b(s.dump_textures) + "\n"
         "# smaa: SMAA anti-aliasing (smooths jagged edges). fsr: AMD FSR 1 upscaling where the picture is shown\n"

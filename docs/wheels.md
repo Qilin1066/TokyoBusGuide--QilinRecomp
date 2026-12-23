@@ -33,7 +33,8 @@ in its own software (900 degrees: the axis's ends are 450 degrees each way). The
 those degrees give the game's full lock (540 by default: 270 each way; a bus's wheel turns far, but a full 900 is
 tiring for a game whose lock is reached often). A **centre dead zone** (degrees) and a centre reading
 (`steering_centre`, "This is the centre" on the page) correct a wheel that rests off-centre; `steering_invert` turns
-the other way. Beyond the range the game's lock holds (no wrapping). `steering_of_angle`/`angle_of_axis` in
+the other way. Beyond the range the game's lock holds (no wrapping). With the axis as the angle source the range is at most the rotation (an axis
+turns no further: a 270-degree wheel left at 540 reaches the game's full lock at its stops). `steering_of_angle`/`angle_of_axis` in
 `pad_wheel.hpp`.
 
 **MOZA physical angle** (`angle_source = moza`, 64-bit Windows only): as APB's, the player's own `MOZA_SDK.dll`
@@ -49,14 +50,16 @@ of the travel): "Find and calibrate" on the page listens for the axis moved most
 player presses it all the way and lets go. Unbound pedals on a device SDL calls a wheel are its axes 1 and 2
 (most bases with their own pedals), released where first seen. **Combined** pedals (one axis for both, old
 wheels): the accelerator's side and the brake's are either side of the resting reading. Inverted pedals need
-nothing: `rest` above or below `full` both work. `pedal_travel`/`split_combined_pedals`.
+nothing: `rest` above or below `full` both work. Dead zones are at most 45% at each end (the page's sliders stop there; the
+file's 0-100 is applied as at most 45); combined pedals have the brake side's own (`brake_deadzone_*`), on the page too. `pedal_travel`/`split_combined_pedals`.
 
 ## Buttons
 
 The steering device's own buttons map by default (`default_buttons`) as a PlayStation-layout wheel's (G29/T300's
 order: cross, square, circle, triangle, R1, L1, R2, L2, select, start, R3, L3; its first hat the D-pad). Any of the
 DualShock's 16 buttons (and tbg2's two extras) can be bound to any device's button, hat direction, or axis pressed
-past half way (a handbrake): `button_<name>`. "Bind" listens for a newly pressed button or hat (held ones are
+past half way (a handbrake): `button_<name>`. The page names each binding's device (the connected one with that GUID, or "a device not
+connected"); a "Find it" or "Bind" still waiting when the menu closes is cancelled. "Bind" listens for a newly pressed button or hat (held ones are
 ignored) or an axis moved past 0.6.
 
 ## Force feedback
