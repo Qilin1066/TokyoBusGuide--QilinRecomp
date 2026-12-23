@@ -20,9 +20,21 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Development: `TOKYOBUS_HEADLESS=gpu` (and `run_smoke.ps1 -Headless -Gpu`) runs a game on the GPU renderer with no
   window, its pictures read back for the shots, at about the window's speed.
 - Development: `TOKYOBUS_SHOT_RAM=1` also saves the console's memory at each `TOKYOBUS_SHOT_AT` picture, beside its shot.
+- Development: `TOKYOBUS_SPEED=<n>` runs a headless game's clock n times as fast as the host's, and
+  `TOKYOBUS_CLOCK=chains` times a script by Tokyo Bus Guide 2's own frames, so scripted runs are shorter and land on
+  the same screens however fast the host is. `run_smoke.ps1 -Mode Tbg2Card` saves from Tokyo Bus Guide 2's Options
+  and checks the card holds it.
+- `qilin vu` reports, for each program, what is still in flight across its block boundaries and stops on a read that
+  the translation would answer with a newer value than the console (neither game has one).
 
 ### Fixed
 
+- Widescreen with the HUD at the edges: only the driving HUD moves to the sides now. The title screens, menus, course
+  card, passengers' talk and the pause menu were torn into strips with black between them (at 21:9, Tokyo Bus Guide
+  2's pause menu showed its labels cut in two); they stay whole in the middle, and the custom HUD placement's insets
+  no longer move them either.
+- Development: `TOKYOBUS_SHOT_RAM` no longer holds the renderer while it writes each 32 MiB dump, which made the game
+  drop frames and a scripted run reach other screens than without it.
 - Tokyo Bus Guide in widescreen: the boarding view's panels stay in their frames. The left panel had a black strip
   and the inside view spilled past its frame; each panel's view is now drawn as at 4:3 and placed with its frame.
 - Widescreen: 2D the games slide in from beyond the screen's edge no longer shows in the side bars.
