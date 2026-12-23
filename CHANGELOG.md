@@ -19,6 +19,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - RecompLauncher: render resolution for both games, and aspect ratio for both games, can be set from the frontend.
 - Development: `TOKYOBUS_HEADLESS=gpu` (and `run_smoke.ps1 -Headless -Gpu`) runs a game on the GPU renderer with no
   window, its pictures read back for the shots, at about the window's speed.
+- Development: `TOKYOBUS_SOUND_TRACE=<file>` writes the sound chip's key ons and offs, cuts and the sound modules'
+  commands, each with its frame in `TOKYOBUS_WAV`'s file.
 - Development: `TOKYOBUS_SHOT_RAM=1` also saves the console's memory at each `TOKYOBUS_SHOT_AT` picture, beside its shot.
 - Development: `TOKYOBUS_SPEED=<n>` runs a headless game's clock n times as fast as the host's, and
   `TOKYOBUS_CLOCK=chains` times a script by Tokyo Bus Guide 2's own frames, so scripted runs are shorter and land on
@@ -32,6 +34,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Sound: Tokyo Bus Guide 2's music and sound effects had only four of the sound chip's voices between them, so notes
+  cut each other off mid-sound (the menu music stopping dead when a sound played, a sound stopped by the music's next
+  chord) and the music took the voices of the spoken streams; they have the voices the game gives them now, and the
+  game's reverb reaches them.
+- Sound: Tokyo Bus Guide's guide voices and jingles ended with a short click (a 0.6 ms pulse before a load).
 - Widescreen: Tokyo Bus Guide's pause dimmed only part of a wide picture (the middle 4:3 with the HUD in the middle;
   a wedge over the upper left and a band in the middle with it at the edges), leaving the rest of the street bright;
   it dims the whole picture now, as at 4:3. Strips and fans of 2D are
