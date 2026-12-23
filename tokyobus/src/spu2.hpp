@@ -185,8 +185,12 @@ private:
         Reverb reverb;
         bool effect_on = false;
         uint32_t reverb_pos = 0;            // words from ESA
-        int32_t reverb_in_l = 0, reverb_in_r = 0, reverb_out_l = 0, reverb_out_r = 0, reverb_prev_l = 0, reverb_prev_r = 0;
-        int32_t reverb_cur_l = 0, reverb_cur_r = 0;  // the last computed output (reverb_prev_*: the one before it)
+        // The reverb runs at 24 kHz between two 39-tap low-pass filters, as the hardware's does: the 48 kHz input
+        // filtered then taken every other sample, the 24 kHz output zero-stuffed back to 48 kHz then filtered.
+        std::array<int32_t, 64> reverb_hist_l{}, reverb_hist_r{};  // the input, 48 kHz
+        std::array<int32_t, 64> reverb_up_l{}, reverb_up_r{};      // the output, zero-stuffed to 48 kHz
+        uint32_t reverb_n = 0;              // 48 kHz samples into the rings
+        int32_t reverb_out_l = 0, reverb_out_r = 0;
         bool reverb_phase = false;
         std::vector<int16_t> input;         // sound data input ring (stereo frames)
         size_t input_read = 0, input_count = 0;
@@ -194,6 +198,7 @@ private:
     };
     void core_tick(unsigned index, int32_t ext_l, int32_t ext_r, int32_t& out_l, int32_t& out_r);
     void reverb_tick(Core& core, int32_t in_l, int32_t in_r);
+    static void reverb_clear_state(Core& core);
     static uint32_t reverb_words(const Core& core);
     int16_t reverb_read(const Core& core, uint32_t word_offset) const;
     void reverb_write(Core& core, uint32_t word_offset, int32_t value);

@@ -38,6 +38,7 @@ struct Snd2Server::Instance {
     int id = 0;
     uint32_t handle = 0;
     unsigned slot = 0, group = 0, bank = 0, type = 0;
+    unsigned port = 0;  // the port it was played on: its fader is this instance's
     double volume = 127, vol_step = 0;  // 0..127
     int vol_ticks = 0;
     bool stop_at_zero = false;
@@ -431,6 +432,7 @@ void Snd2Server::play_se(unsigned port_no, unsigned se, unsigned volume, unsigne
     auto in = std::make_unique<Instance>();
     in->id = next_instance_++;
     in->handle = handle, in->slot = slot, in->bank = static_cast<unsigned>(port.bank), in->type = entry[0];
+    in->port = port_no;
     in->group = (entry[5] + port.group_base) & 0xff;
     in->pan = static_cast<int>(pan);
     in->base_volume = entry[4] * volume / 127;
@@ -470,6 +472,7 @@ void Snd2Server::play_se(unsigned port_no, unsigned se, unsigned volume, unsigne
         auto image = std::make_shared<std::vector<uint8_t>>(bank.strm.begin() + start, bank.strm.begin() + end);
         r.pcm = pcm_->open_memory(image, r.base_volume * 0x10000u / 127, pan);
         if (r.pcm < 0) r.ending = true;
+        else apply(r);  // the port's fader from the start
         return;
     }
     default: qilin::rt::fatal("LIBSND2: SE %u has entry type %u (known: 0 sequence, 4 HD note, 5 PCM)", se, r.type);
@@ -521,17 +524,16 @@ void Snd2Server::stop_instance(Instance& in) {
 }
 
 void Snd2Server::apply(Instance& in) {
+    // The port's fader is the one the instance was played on (it was the first port showing the instance's bank, so
+    // a sound on a second port sharing that bank followed the other port's fader), and it scales PCM streams too
+    // (a port fade-out left a streamed sound at full volume).
+    const double fader = std::clamp(fader_[in.port & 15], 0.0, 127.0) / 127;
     if (in.pcm >= 0 && pcm_) {
-        pcm_->set_volume(static_cast<uint32_t>(in.pcm), static_cast<uint32_t>(std::clamp(in.volume, 0.0, 127.0) * in.base_volume / 127 * 0x10000 / 127), 0);
+        pcm_->set_volume(static_cast<uint32_t>(in.pcm), static_cast<uint32_t>(std::clamp(in.volume, 0.0, 127.0) * in.base_volume / 127 * fader * 0x10000 / 127), 0);
         return;
     }
     Spu2& spu = sys_.spu();
-    const unsigned port_no = [&] {
-        for (unsigned p = 0; p < 16; ++p)
-            if (ports_[p].bank == static_cast<int>(in.bank)) return p;
-        return 0u;
-    }();
-    const double inst = std::clamp(in.volume, 0.0, 127.0) / 127 * in.base_volume / 127 * fader_[port_no] / 127;
+    const double inst = std::clamp(in.volume, 0.0, 127.0) / 127 * in.base_volume / 127 * fader;
     for (OwnedVoice& v : voices_) {
         if (v.owner != in.id) continue;
         const double ch = in.chvol[v.channel] / 127.0 * in.expr[v.channel] / 127.0;

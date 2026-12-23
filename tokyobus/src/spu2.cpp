@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <numbers>
 
 #include "qilin/rt/report.hpp"
 
@@ -22,6 +23,38 @@ unsigned voice_of(uint16_t id, const char* call) {
 constexpr int32_t kFilters[5][2] = {{0, 0}, {60, 0}, {115, -52}, {98, -55}, {122, -60}};
 
 int32_t clamp16(int32_t v) { return std::clamp(v, -0x8000, 0x7fff); }
+
+// The reverb's resampling filter: 39 taps, a half-band low-pass (cut-off at a quarter of 48 kHz), computed here (a
+// windowed sinc, Blackman window) rather than copied, in 1/32768ths summing to 32768. Every other tap but the centre
+// is 0, so the zero-stuffed output's two phases each sum to half: doubled, a steady level passes unchanged.
+constexpr int kReverbTaps = 39;
+const std::array<int32_t, kReverbTaps>& reverb_fir() {
+    static const std::array<int32_t, kReverbTaps> table = [] {
+        std::array<double, kReverbTaps> h{};
+        double sum = 0;
+        for (int k = 0; k < kReverbTaps; ++k) {
+            const int n = k - kReverbTaps / 2;
+            const double ideal = n == 0 ? 0.5 : (n % 2 ? std::sin(std::numbers::pi * n / 2) / (std::numbers::pi * n) : 0.0);
+            const double t = 2 * std::numbers::pi * k / (kReverbTaps - 1);
+            h[k] = ideal * (0.42 - 0.5 * std::cos(t) + 0.08 * std::cos(2 * t));
+            sum += h[k];
+        }
+        std::array<int32_t, kReverbTaps> q{};
+        int32_t total = 0;
+        for (int k = 0; k < kReverbTaps; ++k) total += q[k] = static_cast<int32_t>(std::lround(h[k] / sum * 32768.0));
+        q[kReverbTaps / 2] += 32768 - total;  // the rounding to the centre tap
+        return q;
+    }();
+    return table;
+}
+
+// One output of the filter over the 64-entry ring ending at `n`.
+int32_t reverb_filter(const std::array<int32_t, 64>& ring, uint32_t n) {
+    const auto& h = reverb_fir();
+    int64_t acc = 0;
+    for (int k = 0; k < kReverbTaps; ++k) acc += int64_t{h[k]} * ring[(n - static_cast<uint32_t>(k)) & 63];
+    return static_cast<int32_t>(acc >> 15);
+}
 
 }  // namespace
 
@@ -318,7 +351,11 @@ void Spu2::set_core_attr(uint16_t id, uint16_t value) {
     if (attr == 0 || attr > kSpdifMode) qilin::rt::fatal("SPU2: sceSdSetCoreAttr with an unknown attribute 0x%04x", id);
     Core& c = cores_[id & 1];
     c.attr[attr] = value;
-    if (attr == kEffectEnable) c.effect_on = value != 0;
+    if (attr == kEffectEnable) {
+        // Switched on: the resampling filters start from silence, not from what they held when it went off.
+        if (value != 0 && !c.effect_on) reverb_clear_state(c);
+        c.effect_on = value != 0;
+    }
 }
 
 uint16_t Spu2::get_core_attr(uint16_t id) const {
@@ -383,8 +420,7 @@ void Spu2::set_effect_attr(unsigned core, unsigned mode, int16_t depth_l, int16_
     const uint32_t bytes = std::max<uint32_t>(p.size * 8, 16);
     c.esa = (c.eea + 1 - std::min(bytes, c.eea + 1)) & ~1u;
     c.reverb_pos = 0;
-    c.reverb_in_l = c.reverb_in_r = c.reverb_out_l = c.reverb_out_r = c.reverb_prev_l = c.reverb_prev_r = 0;
-    c.reverb_cur_l = c.reverb_cur_r = 0;
+    reverb_clear_state(c);
     if (mode & 0x100)
         for (uint32_t a = c.esa; a <= c.eea; ++a) ram_[a & (kRamBytes - 1)] = 0;
 }
@@ -502,9 +538,11 @@ void Spu2::core_tick(unsigned index, int32_t ext_l, int32_t ext_r, int32_t& out_
         sample = (sample * v.adsr.level()) >> 15;
         v.out = sample;
 
+        // The step: PITCH, scaled by the previous voice's output under PMON (kept to 16 bits), then capped at
+        // 0x4000 (four times: two octaves up). It was capped at 0x3fff, a hair flat at the top, and PMON's wrap lost.
         uint32_t step = v.pitch;
-        if ((c.pmon >> i) & 1) step = static_cast<uint32_t>((static_cast<int64_t>(step) * (prev_out + 0x8000)) >> 15);
-        step = std::min<uint32_t>(step, 0x3fff);
+        if ((c.pmon >> i) & 1) step = static_cast<uint32_t>((static_cast<int64_t>(step) * (prev_out + 0x8000)) >> 15) & 0xffff;
+        if (step > 0x3fff) step = 0x4000;
         v.counter += step;
         while (v.counter >= 0x1000) {
             v.counter -= 0x1000;
@@ -589,51 +627,57 @@ void Spu2::reverb_write(Core& c, uint32_t off, int32_t value) {
     ram_[(a + 1) & (kRamBytes - 1)] = static_cast<uint8_t>(v >> 8);
 }
 
+void Spu2::reverb_clear_state(Core& c) {
+    c.reverb_hist_l.fill(0), c.reverb_hist_r.fill(0), c.reverb_up_l.fill(0), c.reverb_up_r.fill(0);
+    c.reverb_n = 0;
+    c.reverb_out_l = c.reverb_out_r = 0;
+    c.reverb_phase = false;
+}
+
 void Spu2::reverb_tick(Core& c, int32_t in_l, int32_t in_r) {
-    // Every other sample the work runs on the two inputs' average; the output in between is the mean of the last two.
-    c.reverb_in_l += in_l;
-    c.reverb_in_r += in_r;
+    // The input goes through the low-pass and every other sample is worked on; the outputs, zero-stuffed back to
+    // 48 kHz, go through it again (it was a two-sample average in and the mean of the last two out: the input's
+    // upper half folded back into the reverb as noise, and the tail had steps between its samples).
+    const uint32_t n = c.reverb_n++ & 63;
+    c.reverb_hist_l[n] = in_l;
+    c.reverb_hist_r[n] = in_r;
     c.reverb_phase = !c.reverb_phase;
-    if (c.reverb_phase) {
-        c.reverb_out_l = (c.reverb_prev_l + c.reverb_cur_l) / 2;
-        c.reverb_out_r = (c.reverb_prev_r + c.reverb_cur_r) / 2;
-        return;
-    }
-    const Reverb& r = c.reverb;
-    auto mul = [](int32_t a, int32_t b) { return (a * b) >> 15; };
-    const int32_t lin = mul(c.reverb_in_l / 2, r.vLIN), rin = mul(c.reverb_in_r / 2, r.vRIN);
-    c.reverb_in_l = c.reverb_in_r = 0;
+    int32_t y_l = 0, y_r = 0;
     const uint32_t size = reverb_words(c);
-    if (!size) return;
-    auto prev = [size](uint32_t a) { return (a + size - 1) % size; };
+    if (!c.reverb_phase && size) {
+        const Reverb& r = c.reverb;
+        auto mul = [](int32_t a, int32_t b) { return (a * b) >> 15; };
+        const int32_t lin = mul(clamp16(reverb_filter(c.reverb_hist_l, n)), r.vLIN);
+        const int32_t rin = mul(clamp16(reverb_filter(c.reverb_hist_r, n)), r.vRIN);
+        auto prev = [size](uint32_t a) { return (a + size - 1) % size; };
 
-    const int32_t lsame = reverb_read(c, prev(r.mLSAME)), rsame = reverb_read(c, prev(r.mRSAME));
-    const int32_t ldiff = reverb_read(c, prev(r.mLDIFF)), rdiff = reverb_read(c, prev(r.mRDIFF));
-    reverb_write(c, r.mLSAME, mul(lin + mul(reverb_read(c, r.dLSAME), r.vWALL) - lsame, r.vIIR) + lsame);
-    reverb_write(c, r.mRSAME, mul(rin + mul(reverb_read(c, r.dRSAME), r.vWALL) - rsame, r.vIIR) + rsame);
-    reverb_write(c, r.mLDIFF, mul(lin + mul(reverb_read(c, r.dRDIFF), r.vWALL) - ldiff, r.vIIR) + ldiff);
-    reverb_write(c, r.mRDIFF, mul(rin + mul(reverb_read(c, r.dLDIFF), r.vWALL) - rdiff, r.vIIR) + rdiff);
+        const int32_t lsame = reverb_read(c, prev(r.mLSAME)), rsame = reverb_read(c, prev(r.mRSAME));
+        const int32_t ldiff = reverb_read(c, prev(r.mLDIFF)), rdiff = reverb_read(c, prev(r.mRDIFF));
+        reverb_write(c, r.mLSAME, mul(lin + mul(reverb_read(c, r.dLSAME), r.vWALL) - lsame, r.vIIR) + lsame);
+        reverb_write(c, r.mRSAME, mul(rin + mul(reverb_read(c, r.dRSAME), r.vWALL) - rsame, r.vIIR) + rsame);
+        reverb_write(c, r.mLDIFF, mul(lin + mul(reverb_read(c, r.dRDIFF), r.vWALL) - ldiff, r.vIIR) + ldiff);
+        reverb_write(c, r.mRDIFF, mul(rin + mul(reverb_read(c, r.dLDIFF), r.vWALL) - rdiff, r.vIIR) + rdiff);
 
-    int32_t lout = mul(r.vCOMB1, reverb_read(c, r.mLCOMB1)) + mul(r.vCOMB2, reverb_read(c, r.mLCOMB2)) +
-                   mul(r.vCOMB3, reverb_read(c, r.mLCOMB3)) + mul(r.vCOMB4, reverb_read(c, r.mLCOMB4));
-    int32_t rout = mul(r.vCOMB1, reverb_read(c, r.mRCOMB1)) + mul(r.vCOMB2, reverb_read(c, r.mRCOMB2)) +
-                   mul(r.vCOMB3, reverb_read(c, r.mRCOMB3)) + mul(r.vCOMB4, reverb_read(c, r.mRCOMB4));
-    auto apf = [&](int32_t x, uint32_t m, uint32_t d, int16_t v) {
-        const int32_t delayed = reverb_read(c, (m + size - d % size) % size);
-        x = clamp16(x - mul(v, delayed));
-        reverb_write(c, m, x);
-        return clamp16(mul(x, v) + delayed);
-    };
-    lout = apf(clamp16(lout), r.mLAPF1, r.dAPF1, r.vAPF1);
-    rout = apf(clamp16(rout), r.mRAPF1, r.dAPF1, r.vAPF1);
-    lout = apf(lout, r.mLAPF2, r.dAPF2, r.vAPF2);
-    rout = apf(rout, r.mRAPF2, r.dAPF2, r.vAPF2);
-    // The two last computed outputs (not the in-between one shown last: averaging that in again smeared the tail).
-    c.reverb_prev_l = c.reverb_cur_l;
-    c.reverb_prev_r = c.reverb_cur_r;
-    c.reverb_cur_l = c.reverb_out_l = lout;
-    c.reverb_cur_r = c.reverb_out_r = rout;
-    c.reverb_pos = (c.reverb_pos + 1) % size;
+        int32_t lout = mul(r.vCOMB1, reverb_read(c, r.mLCOMB1)) + mul(r.vCOMB2, reverb_read(c, r.mLCOMB2)) +
+                       mul(r.vCOMB3, reverb_read(c, r.mLCOMB3)) + mul(r.vCOMB4, reverb_read(c, r.mLCOMB4));
+        int32_t rout = mul(r.vCOMB1, reverb_read(c, r.mRCOMB1)) + mul(r.vCOMB2, reverb_read(c, r.mRCOMB2)) +
+                       mul(r.vCOMB3, reverb_read(c, r.mRCOMB3)) + mul(r.vCOMB4, reverb_read(c, r.mRCOMB4));
+        auto apf = [&](int32_t x, uint32_t m, uint32_t d, int16_t v) {
+            const int32_t delayed = reverb_read(c, (m + size - d % size) % size);
+            x = clamp16(x - mul(v, delayed));
+            reverb_write(c, m, x);
+            return clamp16(mul(x, v) + delayed);
+        };
+        lout = apf(clamp16(lout), r.mLAPF1, r.dAPF1, r.vAPF1);
+        rout = apf(clamp16(rout), r.mRAPF1, r.dAPF1, r.vAPF1);
+        y_l = apf(lout, r.mLAPF2, r.dAPF2, r.vAPF2);
+        y_r = apf(rout, r.mRAPF2, r.dAPF2, r.vAPF2);
+        c.reverb_pos = (c.reverb_pos + 1) % size;
+    }
+    c.reverb_up_l[n] = y_l;
+    c.reverb_up_r[n] = y_r;
+    c.reverb_out_l = clamp16(2 * reverb_filter(c.reverb_up_l, n));
+    c.reverb_out_r = clamp16(2 * reverb_filter(c.reverb_up_r, n));
 }
 
 void Spu2::tick(int32_t& left, int32_t& right) {

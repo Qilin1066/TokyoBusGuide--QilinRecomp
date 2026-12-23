@@ -147,6 +147,19 @@ static void test_voice() {
 
 static std::vector<uint8_t> fake_libsd();
 
+// The pitch step's top is 0x4000 (four samples an output): PITCH 0xffff moves exactly 280 samples (ten blocks) in 70
+// outputs. Capped at 0x3fff it fell a sample short (nine blocks and 27 samples).
+static void test_pitch_cap() {
+    Spu2 spu;
+    spu.set_param(0x200, 0xffff);
+    spu.set_addr(0x2040, 0x1000);
+    spu.set_switch(0x1500, 1);
+    std::vector<int16_t> out(2 * 70);
+    spu.render(out.data(), 70);
+    CHECK(spu.voice_on(0, 0));
+    CHECK(spu.get_addr(0x2240) == 0x1000 + 10 * 16);
+}
+
 // Key on and key off latched for the same sample: a key off written after the key on still releases the voice
 // (it was dropped: the note held for ever); a key on after a key off restarts it.
 static void test_key_order() {
@@ -626,6 +639,62 @@ static void test_snd2() {
     }
 }
 
+// A port's fader is the fader of what was played on it: two ports showing the same bank, the second's sounds
+// followed the first port's fader (silent here, the first faded to 0).
+static void test_snd2_port_fader() {
+    FakeDisc disc;
+    disc.add("\\MODULES\\LIBSD.IRX", fake_libsd());
+    std::vector<uint8_t> saf(0x10 + 12, 0);
+    saf[0x10] = 4, saf[0x11] = 0, saf[0x12] = 72, saf[0x14] = 127, saf[0x15] = 1;
+    std::vector<uint8_t> bank;
+    add_chunk(bank, "SAF ", saf);
+    add_chunk(bank, "HD  ", make_hd());
+    add_chunk(bank, "BD  ", make_adpcm(3, true));
+    add_chunk(bank, "END ", {});
+    disc.add("\\SOUND.FPD", bank);
+    SoundSystem sys(disc);
+    FakeIop iop;
+    sys.set_iop(&iop);
+    Snd2Server snd(sys, nullptr);
+    snd.start();
+    std::vector<uint8_t> init(0x100, 0), recv(0x40, 0);
+    put_le(init, 0, 0xff), put_le(init, 8, 0x21e52480), put_le(init, 0x10, 0x20000), put_le(init, 0x14, 0x100000);
+    put_le(init, 0x20, 0x1ffff), put_le(init, 0x24, 0x1fffff);
+    sys.call(kLibSnd2RpcId, 0x9010, init, recv);
+    const uint32_t buf = get_le(recv, 0);
+    uint32_t serial = 0;
+    auto send = [&](std::vector<uint32_t> words) {
+        std::vector<uint8_t> b(0x400, 0);
+        put_le(b, 0, ++serial);
+        for (size_t i = 0; i < words.size(); ++i) put_le(b, 4 + 4 * i, words[i]);
+        put_le(b, 0x3ec, static_cast<uint32_t>(words.size()));
+        std::memcpy(&iop.iop[buf], b.data(), b.size());
+    };
+    std::vector<int16_t> out(2 * 400);
+    send({2u << 28 | 0u << 23 | 1u << 22 | 1u, 0x10000, 0});
+    sys.render(out.data(), 200);
+    snd.wait_idle();
+    sys.render(out.data(), 200);
+    CHECK(snd.bank_loaded(0));
+    // Ports 3 and 4 on bank 0; port 3's fader to 0 at once; SE 0 played on port 4.
+    send({5u << 28 | 3u << 24, 5u << 28 | 4u << 24, 15u << 28 | 1u << 23 | 3u << 16 | 0u,
+          6u << 28 | 4u << 24 | 0u << 15 | 127u << 8 | 64u, 8u << 21});
+    sys.render(out.data(), 400);
+    auto loudest = [&] {
+        std::lock_guard g(sys.lock());
+        unsigned v = 0;
+        for (unsigned i = 0; i < 8; ++i)
+            if (sys.spu().voice_on(0, i)) v = std::max<unsigned>(v, sys.spu().get_param(static_cast<uint16_t>(i << 1)));
+        return v;
+    };
+    CHECK(snd.instance_state(8) == 1);
+    CHECK(loudest() > 0);
+    // Port 4's own fader does silence it.
+    send({15u << 28 | 1u << 23 | 4u << 16 | 0u});
+    sys.render(out.data(), 400);
+    CHECK(loudest() == 0);
+}
+
 // ---- LIBPCM: a mono 'PCM ' stream ----
 static void test_pcm() {
     FakeDisc disc;
@@ -927,6 +996,7 @@ int main(int argc, char** argv) {
     std::printf("%s\n", "envelope"), std::fflush(stdout), test_envelope();
     std::printf("%s\n", "voice"), std::fflush(stdout), test_voice();
     std::printf("%s\n", "key order"), std::fflush(stdout), test_key_order();
+    std::printf("%s\n", "pitch cap"), std::fflush(stdout), test_pitch_cap();
     std::printf("%s\n", "reverb area"), std::fflush(stdout), test_reverb_area();
     std::printf("%s\n", "input"), std::fflush(stdout), test_input();
     std::printf("%s\n", "noise"), std::fflush(stdout), test_noise();
@@ -934,6 +1004,7 @@ int main(int argc, char** argv) {
     std::printf("%s\n", "reverb"), std::fflush(stdout), test_reverb();
     std::printf("%s\n", "hd/sq"), std::fflush(stdout), test_hd_sq();
     std::printf("%s\n", "libsnd2"), std::fflush(stdout), test_snd2();
+    std::printf("%s\n", "libsnd2 port fader"), std::fflush(stdout), test_snd2_port_fader();
     std::printf("%s\n", "libpcm"), std::fflush(stdout), test_pcm();
     std::printf("%s\n", "libpcm stereo"), std::fflush(stdout), test_pcm_stereo();
     std::printf("%s\n", "libstm"), std::fflush(stdout), test_stm();

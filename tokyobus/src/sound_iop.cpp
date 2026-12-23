@@ -3,6 +3,7 @@
 
 #include <cstring>
 #include <mutex>
+#include <algorithm>
 #include <utility>
 
 #include "cdvd.hpp"
@@ -30,19 +31,32 @@ public:
         return true;
     }
     bool read(uint32_t lba, uint64_t offset, std::span<uint8_t> bytes) override {
+        if (bytes.empty()) return true;
         std::lock_guard g(m_);
         open();
-        uint64_t done = 0;
+        // The sectors the bytes lie in, read in one go (a 128 KiB BGM chunk was 64 reads of one sector each), and a
+        // read error or a range past the image answered false, as SoundDisc says (it ended the program instead,
+        // where LIBSND2's bank load reports the error to the game).
+        const uint64_t first = uint64_t{lba} + offset / iop::kSectorSize;
+        const uint64_t in = offset % iop::kSectorSize;
+        const uint64_t count = (in + bytes.size() + iop::kSectorSize - 1) / iop::kSectorSize;
+        if (first + count > disc_.sectors()) return false;
         uint8_t sector[iop::kSectorSize];
-        while (done < bytes.size()) {
-            const uint64_t at = offset + done;
-            const auto lsn = static_cast<uint32_t>(lba + at / iop::kSectorSize);
-            if (lsn >= disc_.sectors()) return false;
-            disc_.read(lsn, 1, sector);
-            const uint64_t in = at % iop::kSectorSize;
-            const uint64_t n = std::min<uint64_t>(iop::kSectorSize - in, bytes.size() - done);
-            std::memcpy(bytes.data() + done, sector + in, n);
-            done += n;
+        uint64_t lsn = first;
+        size_t done = 0;
+        if (in) {  // the head, inside the first sector
+            if (!disc_.try_read(static_cast<uint32_t>(lsn++), 1, sector)) return false;
+            done = static_cast<size_t>(std::min<uint64_t>(iop::kSectorSize - in, bytes.size()));
+            std::memcpy(bytes.data(), sector + in, done);
+        }
+        if (const size_t whole = (bytes.size() - done) / iop::kSectorSize) {  // whole sectors, straight in
+            if (!disc_.try_read(static_cast<uint32_t>(lsn), static_cast<uint32_t>(whole), bytes.data() + done)) return false;
+            lsn += whole;
+            done += whole * iop::kSectorSize;
+        }
+        if (done < bytes.size()) {  // the tail
+            if (!disc_.try_read(static_cast<uint32_t>(lsn), 1, sector)) return false;
+            std::memcpy(bytes.data() + done, sector, bytes.size() - done);
         }
         return true;
     }
