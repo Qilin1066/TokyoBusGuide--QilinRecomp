@@ -614,7 +614,7 @@ std::string settings_text(const Settings& s) {
         "# (as many times as the window's height holds). Applies at once.\n"
         "render_resolution = " + (s.render_resolution == 0 ? std::string("window") : std::to_string(s.render_resolution)) + "\n"
         "# aspect_ratio: 4:3 (the game's), 16:9, 16:10, 21:9 (ultrawide, 64:27), 32:9, or auto (the screen's own\n"
-        "# shape, at least 4:3): the streets seen wider, not stretched. Applies at once (Tokyo Bus Guide 2 stays 4:3).\n"
+        "# shape, at least 4:3): the streets seen wider, not stretched. Applies at once.\n"
         "aspect_ratio = " + s.aspect_ratio + "\n"
         "# hud: on a picture wider than 4:3, where the 2D goes: edges (each part of the driving HUD at the nearer\n"
         "# side; the menus stay in the middle), middle (all of it in the middle 4:3) or stretched (the whole width,\n"

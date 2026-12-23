@@ -100,10 +100,11 @@ void Gs::setup_draw(DrawState& d) const {
     d.sc = bits(c.alpha, 4, 2);
     d.sd = bits(c.alpha, 6, 2);
     d.fix = bits(c.alpha, 32, 8);
-    d.scx0 = static_cast<int>(bits(c.scissor, 0, 11));
-    d.scx1 = static_cast<int>(bits(c.scissor, 16, 11));
-    d.scy0 = static_cast<int>(bits(c.scissor, 32, 11));
-    d.scy1 = static_cast<int>(bits(c.scissor, 48, 11));
+    const uint64_t scissor = draw_scissor_ ? *draw_scissor_ : c.scissor;  // (widescreen's placed scissor)
+    d.scx0 = static_cast<int>(bits(scissor, 0, 11));
+    d.scx1 = static_cast<int>(bits(scissor, 16, 11));
+    d.scy0 = static_cast<int>(bits(scissor, 32, 11));
+    d.scy1 = static_cast<int>(bits(scissor, 48, 11));
     d.fba = c.fba & 1;
     d.colclamp = colclamp_ & 1;
     d.pabe = pabe_ & 1;

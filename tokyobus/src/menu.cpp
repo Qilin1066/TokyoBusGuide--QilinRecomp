@@ -801,7 +801,7 @@ void Menu::picture_page() {
         int aspect = 0;
         for (int i = 0; i < 6; ++i)
             if (s_.aspect_ratio == kAspectNames[i]) aspect = i;
-        // (A game without a widened projection, tbg2, stays 4:3 whatever is chosen: shown, not offered.)
+        // (A game without a widened projection stays 4:3 whatever is chosen: shown, not offered.)
         ImGui::BeginDisabled(!hooks_.widescreen_supported);
         if (ImGui::Combo("Aspect ratio", &aspect, kAspects, 6)) s_.aspect_ratio = kAspectNames[aspect], render_changed();
         if (hooks_.widescreen_supported) ImGui::TextDisabled("Wider: the streets seen wider, not stretched.");

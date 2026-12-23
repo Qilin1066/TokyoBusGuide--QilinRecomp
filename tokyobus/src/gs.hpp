@@ -189,6 +189,9 @@ private:
     void draw_queued(const Vertex* v);
     // widescreen: a 2D primitive's vertices placed for the wider picture (hud_place), in place.
     // A strip's or fan's later triangles are placed as its first was (one piece, whatever thirds they reach into).
+    // Under a scissor narrower than the frame, everything drawn in it is placed as one piece the size of the
+    // scissor's box, on the frame's width: a panel stays in its frame. The scissor is placed with the primitive
+    // (place_scissor_), so 2D the game draws off the screen or the panel stays out of view.
     void place_2d(Vertex* v, unsigned n, const Context& c, bool continues);
     void raise(uint32_t csr_bit);
     void load_clut(uint64_t tex0);
@@ -214,6 +217,11 @@ private:
     bool path1_2d_ = false;  // gif_path's, for the PATH1 packet being fed
     bool place_set_ = false, place_keep_ = false;  // place_2d's for the strip/fan being drawn
     HudPlace place_;  // the GIF path being fed (widescreen's flat_paths)
+    // place_2d's scissor, placed with the primitive; the drawing uses it (draw_scissor_ while the software renderer
+    // draws one).
+    uint64_t place_scissor_ = 0;
+    const uint64_t* draw_scissor_ = nullptr;
+    float screen_top_ = 0, screen_bottom_ = 0;  // the last full-width scissor's (12.4; equal: none seen yet)
 
     // General registers.
     Context ctx_[2];

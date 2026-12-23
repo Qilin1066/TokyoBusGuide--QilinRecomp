@@ -54,8 +54,8 @@ driving a practice course, at 60 frames a second presented with the game's own 3
 GTX 1080 Ti, at 1x, 2x and 4x), with its music and sounds, the F1 menu, and widescreen (the streets seen wider, the
 HUD kept in shape). **Tokyo Bus Guide 2 (tbg2, 1.02)** boots to its title, goes through its menus to driving a
 course (the first stop's boarding and the street), with its menu music and sounds and the F1 menu, at its own 30 game
-frames a second on the street (docs/machine.md, "tbg2"); widescreen stays 4:3 for it, and its memory card saves and
-wheels are not checked yet. What exists:
+frames a second on the street (docs/machine.md, "tbg2"), and widescreen (its mirror and boarding panels kept in
+their frames); its memory card saves and wheels are not checked yet. What exists:
 
 - the scaffold, the host layer (window, Vulkan, sound output, controllers), the settings file and the F1 settings menu,
   the players' launcher and downloads, and CI;

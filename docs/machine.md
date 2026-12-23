@@ -264,7 +264,7 @@ and L2 (or L1) by pressure (docs/wheels.md); with the course's talk tapped throu
 from 5200 the bus drives off at once, 10 to 17 km/h within two seconds (the game's penalties for a sudden start and for
 doors left open: Cross shuts the doors first), and L2 brings it back to a stop (2026-12-23). The view at the first stop
 looked like a dark canopy over streaked blue glass, the camera looking up, on both renderers: VU1's clipper never
-clipped (docs/vu.md, "FCSET under a CLIP judgement in flight"). Fixed, picture 4700 is the bus seen from behind at
+clipped (docs/vu.md, "MAC / status / clip flags"). Fixed, picture 4700 is the bus seen from behind at
 the stop under its shelter, the exhibition hall's station ahead, and with R2 alone the bus drives straight on at
 33 km/h by picture 5450 while the road bends right: the kerb it meets is the game's (steer), not the camera. Choosing RETIRE stopped at an SSD voice-stream status of handle 0 (now answered,
 docs/sound.md). What it took, beyond the allocator patches:

@@ -235,6 +235,19 @@ int main() {
         CHECK(px(*g, 160, 121) == 0x80FF0000 && px(*g, 190, 121) == 0, "widescreen: a PATH3 triangle narrowed");
         tri(1, 140);
         CHECK(px(*g, 170, 141) == 0x80FF0000 && px(*g, 160, 141) == 0, "widescreen: a PATH1 triangle (3D) left alone");
+        // Under a scissor narrower than the frame (a panel, x 64-127), 2D is placed as one piece the scissor's size
+        // on the whole frame (about 128: 64..128 -> 80..128) and the scissor with it, so what it draws stays inside
+        // the placed panel: a sprite 40..150 -> 37..145, cut to 80..127. (Narrowed about the scissor's own middle, 96,
+        // it would cover 64..127.)
+        g->write_register(0x40, uint64_t(64) | uint64_t(127) << 16 | uint64_t(160) << 32 | uint64_t(170) << 48);
+        sprite(*g, 40, 162, 150, 166, 0, rgbaq(255, 255, 0, 0x80));
+        CHECK(px(*g, 81, 163) == 0x8000FFFF && px(*g, 126, 163) == 0x8000FFFF, "widescreen: a panel's sprite placed");
+        CHECK(px(*g, 70, 163) == 0 && px(*g, 79, 163) == 0 && px(*g, 128, 163) == 0, "widescreen: a panel's scissor placed");
+        g->write_register(0x40, uint64_t(255) << 16 | uint64_t(255) << 48);
+        // 2D the game draws off the screen (x 260..300, past 256) stays off it: narrowed it would reach 227..257, but
+        // the screen's scissor is placed too (0..256 -> 32..224).
+        sprite(*g, 260, 180, 300, 184, 0, rgbaq(255, 0, 255, 0x80));
+        CHECK(px(*g, 230, 181) == 0 && px(*g, 250, 181) == 0, "widescreen: 2D off the screen stays off it");
     }
 
     // Host->local transfers (the row fast path in Gs::host_to_local) against pixel-by-pixel writes: every uploaded

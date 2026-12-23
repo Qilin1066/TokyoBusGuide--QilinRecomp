@@ -237,10 +237,32 @@ void Gs::place_2d(Vertex* v, unsigned n, const Context& c, bool continues) {
             y0 = std::min(y0, v[i].y), y1 = std::max(y1, v[i].y);
         }
         const uint32_t fbp = bits(c.frame, 0, 9);
-        place_keep_ = !options.sprite_classifier || options.sprite_classifier(x0, x1, fbp);
         const float left = float(bits(c.scissor, 0, 11) * 16), right = float((bits(c.scissor, 16, 11) + 1) * 16);
         const float top = float(bits(c.scissor, 32, 11) * 16), bottom = float((bits(c.scissor, 48, 11) + 1) * 16);
-        place_ = hud_place(options, left, right, top, bottom, x0, x1, y0, y1);
+        const float frame_w = float(bits(c.frame, 16, 6) * 64 * 16);
+        const bool panel = frame_w > 0.0f && (left > 0.0f || right < frame_w);
+        const int32_t bx0 = static_cast<int32_t>(left), bx1 = static_cast<int32_t>(right);
+        const int32_t by0 = static_cast<int32_t>(top), by1 = static_cast<int32_t>(bottom);
+        if (!panel) {
+            screen_top_ = top, screen_bottom_ = bottom;
+            place_keep_ = !options.sprite_classifier || options.sprite_classifier(x0, x1, fbp);
+            place_ = hud_place(options, left, right, top, bottom, x0, x1, y0, y1);
+        } else {
+            // A panel: placed as a primitive its scissor's size would be on the whole frame.
+            const bool known = screen_bottom_ > screen_top_;
+            place_keep_ = !options.sprite_classifier || options.sprite_classifier(bx0, bx1, fbp);
+            place_ = hud_place(options, 0.0f, frame_w, known ? screen_top_ : top, known ? screen_bottom_ : bottom, bx0, bx1,
+                               by0, by1);
+        }
+        // The scissor placed with it: what the game draws outside the screen (or the panel) stays outside it, rather
+        // than being brought into view by the narrowing.
+        const auto pixel = [](int32_t v12_4, bool up) {
+            const int32_t p = up ? (v12_4 + 15) / 16 : v12_4 / 16;
+            return static_cast<uint64_t>(std::clamp(p, 0, 2047));
+        };
+        const uint64_t sx0 = pixel(place_.x(bx0), false), sx1 = pixel(place_.x(bx1), true);
+        const uint64_t sy0 = pixel(place_.y(by0), false), sy1 = pixel(place_.y(by1), true);
+        place_scissor_ = sx0 | (std::max(sx1, sx0 + 1) - 1) << 16 | sy0 << 32 | (std::max(sy1, sy0 + 1) - 1) << 48;
     }
     if (!place_keep_) return;
     for (unsigned i = 0; i < n; ++i) {
@@ -286,15 +308,18 @@ void Gs::vertex_kick(uint64_t xyz, bool has_fog, bool draw) {
         const auto flat = [&] {
             return prim_type == 6 || (options.flat_paths && (path_ != 1 || path1_2d_));
         };
-        if (options.widescreen != 1.0f && options.hud != 2 && flat())
+        bool placed_scissor = false;
+        if (options.widescreen != 1.0f && options.hud != 2 && flat()) {
             place_2d(v, need, ctx_[prmodecont_ ? bits(prim_, 9, 1) : bits(prmode_, 9, 1)],
                      prim_type == 2 || prim_type == 4 || prim_type == 5);
+            placed_scissor = place_keep_;
+        }
         if (renderer && options.backend == RendererBackend::vulkan) {
             DrawCall dc;
             dc.prim = prim_;
             dc.attr = prmodecont_ ? prim_ : prmode_;
             const Context& k = ctx_[bits(dc.attr, 9, 1)];
-            dc.scissor = k.scissor; dc.tex0 = k.tex0; dc.tex1 = k.tex1; dc.clamp = k.clamp; dc.alpha = k.alpha;
+            dc.scissor = placed_scissor ? place_scissor_ : k.scissor; dc.tex0 = k.tex0; dc.tex1 = k.tex1; dc.clamp = k.clamp; dc.alpha = k.alpha;
             dc.test = k.test; dc.fba = k.fba; dc.frame = k.frame; dc.zbuf = k.zbuf;
             dc.texa = texa_; dc.fogcol = fogcol_; dc.dimx = dimx_; dc.dthe = dthe_; dc.colclamp = colclamp_;
             dc.pabe = pabe_; dc.scanmsk = scanmsk_;
@@ -305,7 +330,9 @@ void Gs::vertex_kick(uint64_t xyz, bool has_fog, bool draw) {
             ++stats.prims;
             renderer->draw(dc, options);
         } else {
+            draw_scissor_ = placed_scissor ? &place_scissor_ : nullptr;
             draw_queued(v);
+            draw_scissor_ = nullptr;
         }
     }
     switch (prim_type) {

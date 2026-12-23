@@ -110,6 +110,57 @@ int main() {
               "the sequel's screen depth follows both clip planes");
         check(std::memcmp(screen.data(), second.vf + 1, screen.size()) == 0, "the sequel keeps the saved screen matrix in sync");
 
+        // tbg1's boarding view: a perspective view whose viewport centre (vf12.x, loaded at 0x0788) is off the
+        // screen's 2048 is a panel, drawn as at 4:3 and placed as 2D; the game loads the viewport and the matrix in
+        // either order, and the full-screen view after a panel is widened again.
+        {
+            Vu v;
+            for (int r = 1; r <= 4; ++r) v.vf[r].f[0] = 0.5f * static_cast<float>(r), v.vf[r].f[3] = r == 3 ? 1.0f : 0.0f;
+            Widescreen w("tbg1");
+            w.set_factor(4.0f / 3.0f);
+            v.vf[12].f[0] = 1840.0f;
+            w.after_vu_run(v, 1, 0x0788 / 8);
+            w.after_vu_run(v, 1, 0x0720 / 8);
+            check(v.vf[1].f[0] == 0.5f && v.vf[4].f[0] == 2.0f && w.vu1_flat(), "a panel (viewport first) is not widened, and is 2D");
+            v.vf[12].f[0] = 2048.0f;
+            w.after_vu_run(v, 1, 0x0788 / 8);
+            check(v.vf[1].f[0] == 0.375f && v.vf[4].f[0] == 1.5f && !w.vu1_flat(), "the full-screen view is widened");
+            v.vf[12].f[0] = 2128.0f;
+            w.after_vu_run(v, 1, 0x0788 / 8);
+            check(v.vf[1].f[0] == 0.5f && v.vf[4].f[0] == 2.0f && w.vu1_flat(), "a panel after it (matrix first) is put back");
+            for (int r = 1; r <= 4; ++r) v.vf[r].f[0] = 0.25f;
+            w.after_vu_run(v, 1, 0x0720 / 8);
+            check(v.vf[2].f[0] == 0.25f && w.vu1_flat(), "a new matrix under a panel's viewport stays as made");
+        }
+
+        // tbg2's entry 0: the full-screen view (screen x = 320 clip x + 2048 w) narrowed about its centre in both
+        // matrices; a view centred elsewhere (the boarding view's panels: 199, 2129) left alone and placed as 2D.
+        {
+            const auto views = [](Vu& v, float sx, float cx) {
+                for (int i = 0; i < 4; ++i) {
+                    v.vf[13 + i].f[0] = 0.25f * static_cast<float>(i + 1);
+                    v.vf[13 + i].f[3] = v.vf[1 + i].f[3] = i == 2 ? 1.0f : 0.0f;
+                    v.vf[1 + i].f[0] = sx * v.vf[13 + i].f[0] + cx * v.vf[13 + i].f[3];
+                }
+            };
+            Widescreen w2("tbg2");
+            w2.set_factor(4.0f / 3.0f);
+            Vu full;
+            views(full, 320.0f, 2048.0f);
+            w2.after_vu_run(full, 1, 0);
+            bool widened = !w2.vu1_flat();
+            for (int i = 0; i < 4; ++i) {
+                const float c = 0.1875f * static_cast<float>(i + 1), want = 320.0f * c + (i == 2 ? 2048.0f : 0.0f);
+                widened = widened && std::fabs(full.vf[13 + i].f[0] - c) < 1e-6f && std::fabs(full.vf[1 + i].f[0] - want) < 1e-3f;
+            }
+            check(widened, "tbg2: the full-screen view narrowed about its centre, clip and screen matrices alike");
+            Vu panel;
+            views(panel, 199.0f, 2129.0f);
+            const float before = panel.vf[4].f[0];
+            w2.after_vu_run(panel, 1, 0);
+            check(panel.vf[4].f[0] == before && panel.vf[16].f[0] == 1.0f && w2.vu1_flat(), "tbg2: a panel left alone, and 2D");
+        }
+
         // A sprite over the whole screen stays full width, whether its right edge is 640 or the last pixel, 639
         // (tbg1's backdrop and Z clear); one that stops short is 2D placed like the HUD.
         check(!original.sprite_keeps_shape(0, 640 * 16, 0) && !original.sprite_keeps_shape(0, 639 * 16, 0) &&

@@ -106,8 +106,8 @@ SMAA/FSR/CRT looks.
 - A per-game hack widens it, either with a patch in the lifted code or with a hook on the VU program's projection
   constants (part E).
 - That hack then sets `options.widescreen` (for example 4/3 for 16:9). Sprites, which are normally the 2D HUD and
-  menus, are then narrowed about the scissor's centre by `1/widescreen`, so the HUD keeps its shape on the wider
-  picture.
+  menus, are then narrowed about the screen's centre by `1/widescreen` (with their scissor: below), so the HUD keeps
+  its shape on the wider picture.
 - 2D is every sprite, and with `options.flat_paths` every primitive that comes through PATH2/PATH3, and through PATH1
   while `options.path1_flat()` says the game is drawing 2D with VU1. `Gs::vertex_kick` places a 2D primitive's
   vertices before either renderer sees them (`Gs::place_2d`), one placement per primitive; a strip's or fan's later
@@ -147,26 +147,42 @@ narrowed x, so the wider view is clipped at the new edges, not the old ones.
   16:9 the widened streets showed no objects missing at the sides, but that was not checked systematically.
   Compared at fixed pictures headless (GPU renderer, the same inputs, 2026-12-23): the lines and polygon corner in
   MODE SELECT's side bars and the 16:9 view that differed from the 4:3 one were VU1's clipper never clipping
-  (docs/vu.md, "FCSET under a CLIP judgement in flight"; the "canopy" was the bus stop's roof, seen through
+  (docs/vu.md, "MAC / status / clip flags"; the "canopy" was the bus stop's roof, seen through
   unclipped polygons); the sides keeping an earlier picture were the backdrop sprite narrowed (above). Since both
   fixes the menus stay 4:3 in black bars, and the first stop and the drive off it at 16:9 are the 4:3 pictures widened.
-  **Open**: the boarding view's panels. Their 3D uses the full-screen scale (320, or -320 mirrored) with the centre
-  moved to the panel (x 1840 for the left panel, 2128 for the inside view; the main view 2048) and the GS scissor
-  cutting it to the panel. Widened about that centre while the frames (2D) are narrowed about the screen's, the
-  left panel shows black in its right part and the inside view spills past its frame. A fix would draw a panel's 3D
-  unwidened and placed as 2D, with its scissor placed too.
+- **The boarding view's panels** (fixed 2026-12-23). Their 3D uses the full-screen scale (320, or -320 mirrored)
+  with the viewport's centre moved to the panel (vf12.x, loaded by the entry at 0x0788: 1840 for the left panel,
+  2128 for the inside view; the full-screen view 2048) and the GS scissor cutting it to the panel (32-192 by 24-384,
+  192-608 by 56-320). Widened about that centre while the frames (2D) were narrowed about the screen's, the left
+  panel showed black in its right part and the inside view spilled past its frame. Now a perspective view whose
+  centre is not 2048 is left as the game made it and drawn as 2D (`vu1_flat`); the game sets the viewport and loads
+  the matrix in either order, so both entries decide, and a matrix narrowed for the full-screen view is put back
+  exactly when a panel's viewport follows it.
+- **2D under a scissor narrower than the frame** (`Gs::place_2d`): placed as one piece, the size of the scissor's
+  box, on the frame's width (as a sprite that size would be), so a panel's 3D, its frame and anything drawn in it
+  move together. Before, 2D in a sub-scissor was narrowed about the scissor's own middle, apart from the rest of the
+  2D. **Every placed primitive's scissor is placed with it** (both renderers: `DrawCall::scissor`, and the software
+  renderer's `setup_draw`), so 2D the game draws off the screen, or off a panel, stays out of view instead of being
+  brought into the side bars by the narrowing (tbg2's menus slide pieces in from beyond x 640: a second "TOEI Bus"
+  sign and "次へ" button showed at the right). The frame's width is FRAME.FBW * 64 (640 in both games).
 - The factor follows `aspect_ratio` live (`render_changed`): 16:9 is 4/3, 21:9 16/9.
-- tbg2: not supported; the setting leaves it at 4:3. What was found and tried (SLPM-65982 1.02):
-  - Its five VU1 programs share a layout. Entry 0 (MSCAL 0) multiplies the camera's matrices by the model's into
-    vf1-vf4, the screen matrix (the viewport applied: screen x = sx * clip x + cx * w), and vf13-vf16, the clip
-    matrix CLIPW tests. It saves vf1-vf4 at data memory quadwords 0-3, from which a pass with a second matrix
-    (quadwords 20-23) restores them.
-  - Logged (sx, cx): the full-screen view (320, 2048), the mirror panel (74, 1840) and the boarding view's three
-    panels (199, 2129).
-  - Narrowing both x rows about cx (cx and sx solved from the two matrices) widened the street view correctly at
-    16:9. The panels did not stay in their 2D frames, whether they were widened too, left alone, or placed as 2D
-    (`path1_flat`): the mirror showed a black part inside its frame and the boarding view's panels were offset. Not
-    enabled until the panels are understood.
+
+### tbg2
+
+Supported since 2026-12-23 (SLPM-65982 1.02), with the same treatment of its panels:
+- Its five VU1 programs share a layout. Entry 0 (MSCAL 0) multiplies the camera's matrices by the model's into
+  vf1-vf4, the screen matrix (the viewport applied: screen x = sx * clip x + cx * w), and vf13-vf16, the clip matrix
+  CLIPW tests. It saves vf1-vf4 at data memory quadwords 0-3, from which a pass with a second matrix (quadwords
+  20-23) restores them; the hook updates that copy too when it matched.
+- (sx, cx) are solved from the two x rows (least squares over the four columns): the full-screen view (320, 2048),
+  the mirror (74, 1840, scissor 38-185 by 36-279) and the boarding view's three panels (199, 2129; scissors
+  38-185 by 26-337, 202-599 by 26-173 and by 190-337), all drawn straight into the frame (FBP 140), not into textures.
+- The full-screen view is narrowed about cx in both matrices (clip x row times k; screen x row `k * row + (1 - k) *
+  cx * w`). A view centred elsewhere is left alone and drawn as 2D with its scissor, like tbg1's panels.
+- Checked headless at 16:9 against 4:3 (GPU renderer, 2026-12-23): the street (wider, the HUD kept), the mirror and
+  the boarding view's three panels in their frames with the 4:3 pictures in them, and the menus (game select, the
+  mascot, the bus select) 4:3 in the middle with their 3D wider. The bus select's 2D wall stays 4:3, so above the
+  widened floor the sides are black.
 
 ### Draw distance
 

@@ -12,6 +12,8 @@ namespace tokyobus {
 
 namespace {
 constexpr uint32_t kTbg1ClipMatrixEntry = 0x0720 / 8;  // the VU1 program's MSCAL that loads vf1-vf4
+constexpr uint32_t kTbg1ViewportEntry = 0x0788 / 8;    // ... and the one that loads the viewport (vf11, vf12)
+constexpr float kTbg1ScreenCentre = 2048.0f;           // the full-screen view's viewport centre x (vf12.x)
 using qilin::rt::vu::Vf;
 
 struct DepthRow {
@@ -74,33 +76,87 @@ bool extend_depth(Vf* clip, Vf* screen, unsigned multiplier, bool& logged) {
     }
     return true;
 }
+
+// tbg2's entry 0: the screen matrix (vf1-vf4, the viewport applied: screen x = sx * clip x + cx * w) and the clip
+// matrix CLIPW tests (vf13-vf16) share their w row. sx and cx come from the two x rows (least squares over the four
+// columns); the full-screen view (320, 2048) is narrowed about its centre by k, a view centred elsewhere (`panel`:
+// the mirror (74, 1840), the boarding view's panels (199, 2129)) is left alone. Returns whether it changed them.
+bool widen_sequel(Vf* screen, Vf* clip, float k, bool& panel) {
+    panel = false;
+    double a11 = 0, a12 = 0, a22 = 0, b1 = 0, b2 = 0;
+    for (int i = 0; i < 4; ++i) {
+        const double c = clip[i].f[0], w = clip[i].f[3], s = screen[i].f[0];
+        a11 += c * c, a12 += c * w, a22 += w * w, b1 += c * s, b2 += w * s;
+    }
+    const double det = a11 * a22 - a12 * a12;
+    if (!(std::abs(det) > 1e-12)) return false;
+    const double sx = (b1 * a22 - b2 * a12) / det, cx = (a11 * b2 - a12 * b1) / det;
+    if (!(sx > 0)) return false;
+    panel = !(std::abs(cx - 2048.0) <= 0.5);
+    if (panel) return false;
+    for (int i = 0; i < 4; ++i) {
+        clip[i].f[0] *= k;
+        screen[i].f[0] = static_cast<float>(k * screen[i].f[0] + (1.0 - k) * cx * clip[i].f[3]);
+    }
+    return true;
+}
 }
 
 Widescreen::Widescreen(const char* game)
-    : supported_(std::strcmp(game, "tbg1") == 0), sequel_(std::strcmp(game, "tbg2") == 0) {}
+    : supported_(std::strcmp(game, "tbg1") == 0 || std::strcmp(game, "tbg2") == 0), sequel_(std::strcmp(game, "tbg2") == 0) {}
 
 void Widescreen::after_vu_run(qilin::rt::vu::Vu& vu, unsigned unit, uint32_t pc) {
     if (unit != 1) return;
     const unsigned distance = draw_distance_.load(std::memory_order_relaxed);
     if (sequel_) {
-        if (pc != 0 || distance == 1) return;
+        const float f = factor();
+        if (pc != 0 || (distance == 1 && f == 1.0f)) return;
         // Entry zero saves the main screen matrix in data qwords 0-3 for
         // later passes that restore it. Only update a matching saved copy.
         const bool cached = vu.mem && vu.mem_qwords >= 4 && std::memcmp(vu.mem, vu.vf + 1, 4 * sizeof(Vf)) == 0;
-        if (extend_depth(vu.vf + 13, vu.vf + 1, distance, distance_logged_) && cached)
-            std::memcpy(vu.mem, vu.vf + 1, 4 * sizeof(Vf));
+        bool changed = distance != 1 && extend_depth(vu.vf + 13, vu.vf + 1, distance, distance_logged_);
+        bool panel = false;
+        if (f != 1.0f) changed = widen_sequel(vu.vf + 1, vu.vf + 13, 1.0f / f, panel) || changed;
+        // (a panel's view is drawn as at 4:3 and placed as 2D, with its scissor, in its 2D frame)
+        vu1_flat_.store(panel, std::memory_order_relaxed);
+        if (changed && cached) std::memcpy(vu.mem, vu.vf + 1, 4 * sizeof(Vf));
         return;
     }
-    if (pc != kTbg1ClipMatrixEntry || !supported_) return;
-    // clip w = vf1.w x + vf2.w y + vf3.w z + vf4.w: none of x, y, z in it is a parallel (2D) projection, the game's
-    // screen-space matrix (x row 1/320, -1: pixels to clip space) for its HUD and menus.
-    const bool flat = vu.vf[1].f[3] == 0.0f && vu.vf[2].f[3] == 0.0f && vu.vf[3].f[3] == 0.0f;
-    vu1_flat_.store(flat, std::memory_order_relaxed);
-    if (distance != 1 && !flat) extend_depth(vu.vf + 1, nullptr, distance, distance_logged_);
+    if (!supported_ || (pc != kTbg1ClipMatrixEntry && pc != kTbg1ViewportEntry)) return;
+    if (pc == kTbg1ClipMatrixEntry) {
+        // A new matrix, as the game made it. clip w = vf1.w x + vf2.w y + vf3.w z + vf4.w: none of x, y, z in it is a
+        // parallel (2D) projection, the game's screen-space matrix (x row 1/320, -1: pixels to clip space) for its
+        // HUD and menus.
+        matrix_flat_ = vu.vf[1].f[3] == 0.0f && vu.vf[2].f[3] == 0.0f && vu.vf[3].f[3] == 0.0f;
+        widened_ = false;
+        if (distance != 1 && !matrix_flat_) extend_depth(vu.vf + 1, nullptr, distance, distance_logged_);
+    } else {
+        viewport_x_ = vu.vf[12].f[0];
+    }
+    // A view whose centre is off the screen's (the boarding view's panels: the full-screen scale with the centre at
+    // x 1840 for the left panel, mirrored, and 2128 for the inside view; the GS scissor cuts each to its frame) is
+    // drawn as at 4:3 and placed as 2D with its scissor, so it stays in its 2D frame. The game sets the viewport
+    // and loads the matrix in either order, so both entries decide.
+    const bool panel = !matrix_flat_ && std::abs(viewport_x_ - kTbg1ScreenCentre) > 0.5f;
+    vu1_flat_.store(matrix_flat_ || panel, std::memory_order_relaxed);
     const float f = factor();
-    if (f == 1.0f || flat) return;
-    const float k = 1.0f / f;
-    for (int r = 1; r <= 4; ++r) vu.vf[r].f[0] *= k;
+    const bool widen = !matrix_flat_ && !panel && f != 1.0f;
+    if (widen && !widened_) {
+        const float k = 1.0f / f;
+        for (int r = 0; r < 4; ++r) {
+            unwidened_[r] = vu.vf[r + 1].f[0];
+            vu.vf[r + 1].f[0] *= k;
+            widened_x_[r] = vu.vf[r + 1].f[0];
+        }
+        widened_ = true;
+    } else if (!widen && widened_) {
+        // (back as the game made it, if nothing has changed the row since)
+        bool same = true;
+        for (int r = 0; r < 4; ++r) same = same && vu.vf[r + 1].f[0] == widened_x_[r];
+        if (same)
+            for (int r = 0; r < 4; ++r) vu.vf[r + 1].f[0] = unwidened_[r];
+        widened_ = false;
+    }
 }
 
 bool Widescreen::sprite_keeps_shape(int32_t x0, int32_t x1, uint32_t /*fbp*/) const {

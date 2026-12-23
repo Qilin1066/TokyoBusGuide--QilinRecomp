@@ -234,6 +234,47 @@
       }
     },
     {
+      "id": "tokyobus2_aspect_ratio",
+      "label": "Aspect ratio",
+      "in": "tokyobus2",
+      "group": "Tokyo Bus Guide 2",
+      "defaults": {
+        "display/aspect_ratio": "4:3"
+      },
+      "choices": [
+        {
+          "label": "4:3 (the console's)",
+          "set": {
+            "display/aspect_ratio": "4:3"
+          }
+        },
+        {
+          "label": "16:9",
+          "set": {
+            "display/aspect_ratio": "16:9"
+          }
+        },
+        {
+          "label": "16:10",
+          "set": {
+            "display/aspect_ratio": "16:10"
+          }
+        },
+        {
+          "label": "21:9",
+          "set": {
+            "display/aspect_ratio": "21:9"
+          }
+        },
+        {
+          "label": "The window's",
+          "set": {
+            "display/aspect_ratio": "auto"
+          }
+        }
+      ]
+    },
+    {
       "id": "tokyobus2_render_resolution",
       "label": "Render resolution",
       "in": "tokyobus2",
