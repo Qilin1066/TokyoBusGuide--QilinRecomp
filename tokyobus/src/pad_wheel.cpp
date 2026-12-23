@@ -67,7 +67,7 @@ WheelState lgdev_pad_share(const WheelState& wheel) {
     out.steering = wheel.steering;
     out.accelerator = wheel.accelerator;
     out.brake = wheel.brake;
-    out.buttons = static_cast<uint16_t>(((wheel.extra & 1u) ? kPs2Up : 0u) | ((wheel.extra & 2u) ? kPs2Down : 0u));
+    out.buttons = static_cast<uint16_t>(((wheel.extra & 1u) ? unsigned{kPs2Up} : 0u) | ((wheel.extra & 2u) ? unsigned{kPs2Down} : 0u));
     return out;
 }
 
