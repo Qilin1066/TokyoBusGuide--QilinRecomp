@@ -36,8 +36,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - Sound: Tokyo Bus Guide 2's music and sound effects had only four of the sound chip's voices between them, so notes
   cut each other off mid-sound (the menu music stopping dead when a sound played, a sound stopped by the music's next
-  chord) and the music took the voices of the spoken streams; they have the voices the game gives them now, and the
-  game's reverb reaches them.
+  chord) and the music took the voices of the spoken streams; they have the voices the game gives them now.
+- Sound: Tokyo Bus Guide 2 sent every note to the reverb; each note now has the dry and reverb sends (and the sound
+  chip's half) its instrument asks for, so the instruments made dry are dry again. The game's reverb is the hall it
+  asks for (it played as another room), at the game's very low depth, and changes as the console fades it.
+- A crash message could be written twice when two threads stopped at the same moment.
 - Sound: Tokyo Bus Guide's guide voices and jingles ended with a short click (a 0.6 ms pulse before a load).
 - Widescreen: Tokyo Bus Guide's pause dimmed only part of a wide picture (the middle 4:3 with the HUD in the middle;
   a wedge over the upper left and a band in the middle with it at the edges), leaving the rest of the street bright;
