@@ -219,6 +219,10 @@ void Snd2Server::call(uint32_t fn, std::span<const uint8_t> send, std::span<uint
         spu.set_param(static_cast<uint16_t>(Spu2::kMvolL << 8 | 0x80 | core), 0x3fff);
         spu.set_param(static_cast<uint16_t>(Spu2::kMvolR << 8 | 0x80 | core), 0x3fff);
     }
+    // LIBSND2 (0x37d0) then gives MODHSYN's export 19 its voice count less 8: the SE ports' notes (its HD note sound
+    // effects, through MODSEIN) hold at most that many voices (tbg2: 36 of 44), so the music always keeps 8. The export
+    // takes 0..48 (a wrapped count is refused, 0 is no cap).
+    se_cap_ = voices_.size() >= 8 && voices_.size() - 8 <= 48 ? static_cast<unsigned>(voices_.size() - 8) : 0;
     status_ee_ = arg(8);
     uint32_t base = arg(0x10), size = arg(0x14);
     if (static_cast<int32_t>(arg(0x1c)) > 0) base = arg(0x18), size = arg(0x10) + arg(0x14) - arg(0x18);
@@ -592,6 +596,7 @@ void Snd2Server::start_note(Instance& in, unsigned program, unsigned note, unsig
     if (!bank || !bank->hd) return;
     // The channel's pan is added per voice when the volumes are written (apply), as the module does (0x4c84).
     const auto voices = bank->hd->note_on(program, note, velocity, 64, 127, 0);
+    const bool se = in.type == 4;  // an HD note SE (SAF type 4); type 0, a sequence, plays on the MIDI ports
     Spu2& spu = sys_.spu();
     const uint16_t kKoffGroup = 0xc021;  // MODHSYN's ADSR2 for a cut: sustain and release at once (0x70b4, 0x6568)
     for (const HdBank::Voice& hv : voices) {
@@ -620,9 +625,16 @@ void Snd2Server::start_note(Instance& in, unsigned program, unsigned note, unsig
         }
         const unsigned allowed = one ? asked : 0x30u;  // (the steals look on both cores for either)
         auto on = [](const OwnedVoice& o, unsigned mask) { return (mask >> (4 + (o.core & 1)) & 1) != 0; };
+        // An HD note sound effect plays on MODHSYN's SE ports (LIBSND2 sends it through MODSEIN), a sequence's note on
+        // its MIDI ports; the voice remembers which (+0x57). With the SE ports holding their cap (export 19), the SE
+        // note-on (0x7a74) takes one of their own playing voices even with others free (0x8618), else drops the note.
+        unsigned se_busy = 0;
+        for (const OwnedVoice& o : voices_) se_busy += o.owner >= 0 && o.se ? 1u : 0u;
+        const bool capped = se && se_cap_ && se_busy >= se_cap_;
         OwnedVoice* v = nullptr;
-        for (OwnedVoice& o : voices_)
-            if (o.owner < 0 && on(o, cores) && (!v || o.freed < v->freed)) v = &o;
+        if (!capped)
+            for (OwnedVoice& o : voices_)
+                if (o.owner < 0 && on(o, cores) && (!v || o.freed < v->freed)) v = &o;
         // No free voice: the module's steals, core 1's voices first, each core's oldest first.
         auto by_order = [&](bool pending) {
             std::vector<OwnedVoice*> list;
@@ -634,13 +646,18 @@ void Snd2Server::start_note(Instance& in, unsigned program, unsigned note, unsig
             });
             return list;
         };
+        // Which playing voices a steal may take: a sequence's note only the MIDI ports' (0x6d50 and 0x6f54 skip a sound
+        // effect's voice: a music note took them too); a sound effect at the cap only the SE ports' (0x8618), under it
+        // the MIDI ports' (0x8840), or any with no cap.
+        const int kind = !se ? 0 : capped ? 1 : se_cap_ ? 0 : -1;
         if (!v) {
-            // 0x6d50, over the playing voices: the lowest state (released before held), then the lowest priority not
-            // above the new note's, then the lowest envelope; it is keyed off, the new note keyed on once it is quiet.
-            // (The oldest voice was taken, a held note before a released one.)
+            // 0x6d50 / 0x8618, over the playing voices: the lowest state (released before held), then the lowest
+            // priority not above the new note's, then the lowest envelope; it is keyed off, the new note keyed on once it
+            // is quiet. (The oldest voice was taken, a held note before a released one.)
             unsigned best_state = 3, best_priority = hv.priority;
             int32_t best_env = 0xffff;
             for (OwnedVoice* o : by_order(false)) {
+                if (kind >= 0 && o->se != (kind == 1)) continue;
                 const unsigned state = o->released ? 0u : 2u;
                 const int32_t env = spu.envelope(o->core, o->voice);
                 if (state < best_state) {
@@ -652,14 +669,15 @@ void Snd2Server::start_note(Instance& in, unsigned program, unsigned note, unsig
             }
             if (v) spu.set_switch(static_cast<uint16_t>(Spu2::kKoff << 8 | v->core), 1u << v->voice);
         }
-        if (!v) {
-            // 0x6f54: a voice still waiting for its key-on, the lowest priority not above the new note's.
+        if (!v && !capped) {
+            // 0x6f54 / 0x889c: a voice still waiting for its key-on, the lowest priority not above the new note's (a
+            // sequence's note: only a waiting music note).
             unsigned best_priority = hv.priority + 1u;
             for (OwnedVoice* o : by_order(true))
-                if (o->priority < best_priority) v = o, best_priority = o->priority;
+                if ((se || !o->se) && o->priority < best_priority) v = o, best_priority = o->priority;
         }
         if (!v) continue;  // every voice is a more important note's: the module drops this one
-        v->owner = in.id, v->channel = ch, v->note = note, v->released = false;
+        v->owner = in.id, v->channel = ch, v->note = note, v->released = false, v->se = se;
         v->pitch = hv.pitch, v->level = hv.level, v->pan = hv.pan, v->group = hv.group, v->priority = hv.priority;
         v->bend_low = hv.bend_low, v->bend_high = hv.bend_high;
         v->ssa = bank->bd_address + hv.bd_offset, v->adsr1 = hv.adsr1, v->adsr2 = hv.adsr2, v->attr = hv.attr;
@@ -695,6 +713,11 @@ void Snd2Server::stop_instance(Instance& in) {
     in.ending = true;
 }
 
+// The volume LIBSND2 gives each of MODHSYN's eight ports (sceHSyn's export 10 at 0x2878, after the init). Its loop before
+// that one (0x2824, 0x100) passes MODMIDI's context to the same export, so it writes into MODMIDI's port data, not a
+// synth port's volume.
+constexpr uint32_t kPortVolume = 0x148;
+
 void Snd2Server::apply(Instance& in) {
     // The port's fader is the one the instance was played on (it was the first port showing the instance's bank, so
     // a sound on a second port sharing that bank followed the other port's fader), and it scales PCM streams too
@@ -711,7 +734,9 @@ void Snd2Server::apply(Instance& in) {
     auto cc = [](unsigned v) { return std::min(v, 127u) * 128 / 127; };
     for (OwnedVoice& v : voices_) {
         if (v.owner != in.id || v.pending) continue;
-        const uint32_t level = cc(in.chvol[v.channel]) * cc(in.expr[v.channel]) * v.level >> 14;  // (0x49ac)
+        // Then x the port's volume >> 8 (0x47f0): LIBSND2 sets every MODHSYN port to 0x148 (0x2878; MODHSYN's own
+        // default is 0x100), so its notes are 1.28 x the level they had here, still held to 0x3fff after the pan.
+        const uint32_t level = (cc(in.chvol[v.channel]) * cc(in.expr[v.channel]) * v.level >> 14) * kPortVolume >> 8;  // (0x49ac)
         // The pan with the channel's as it is now (0x4c84; a pan change moved only notes started after it).
         const int chpan = std::max(int(in.chpan[v.channel]) - 64, -63) + in.pan - 64;
         const PanGains g = pan_gains(v.pan, chpan);

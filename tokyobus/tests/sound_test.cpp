@@ -870,10 +870,12 @@ struct Snd2Rig {
     std::unique_ptr<Snd2Server> snd;
     uint32_t buf = 0, serial = 0;
     std::vector<int16_t> out = std::vector<int16_t>(2 * 48000);
-    Snd2Rig(std::vector<uint8_t> hd, const std::vector<uint8_t>& events) {
+    // SE 1 is an HD note sound effect (program 0, note 72); mask0 leaves core 0's voices outside it to the module.
+    Snd2Rig(std::vector<uint8_t> hd, const std::vector<uint8_t>& events, uint32_t mask0 = 0xfffffc) {
         disc.add("\\MODULES\\LIBSD.IRX", fake_libsd());
-        std::vector<uint8_t> saf(0x10 + 12, 0);
+        std::vector<uint8_t> saf(0x10 + 24, 0);
         saf[0x10] = 0, saf[0x11] = 0, saf[0x14] = 127, saf[0x15] = 1;
+        saf[0x1c] = 4, saf[0x1d] = 0, saf[0x1e] = 72, saf[0x20] = 127;
         put16(hd, 0x88 + 20, 0x1fdf);  // sustain held, a slow linear release
         std::vector<uint8_t> bank;
         add_chunk(bank, "SAF ", saf);
@@ -887,7 +889,7 @@ struct Snd2Rig {
         snd = std::make_unique<Snd2Server>(*sys, nullptr);
         snd->start();
         std::vector<uint8_t> init(0x100, 0), recv(0x40, 0);
-        put_le(init, 0, 0xfffffc), put_le(init, 4, 0xffffff), put_le(init, 8, 0x21e52480), put_le(init, 0x10, 0x20000), put_le(init, 0x14, 0x100000);
+        put_le(init, 0, mask0), put_le(init, 4, 0xffffff), put_le(init, 8, 0x21e52480), put_le(init, 0x10, 0x20000), put_le(init, 0x14, 0x100000);
         put_le(init, 0x20, 0x1ffff), put_le(init, 0x24, 0x1fffff);
         sys->call(kLibSnd2RpcId, 0x9010, init, recv);
         buf = get_le(recv, 0);
@@ -914,6 +916,11 @@ struct Snd2Rig {
         std::lock_guard g(sys->lock());
         return sys->spu().voice_on(0, voice);
     }
+    bool released(unsigned voice) {
+        std::lock_guard g(sys->lock());
+        return sys->spu().voice_released(0, voice);
+    }
+    void play_note_se(uint32_t handle) { send({6u << 28 | 3u << 24 | 1u << 15 | 127u << 8 | 64u, handle << 21}); }
 };
 
 // Events at 120 bpm, 480 ticks a quarter: a delta of 0x60 is 0.1 s.
@@ -931,9 +938,40 @@ static void test_snd2_notes() {
     {  // velocity 127 and no controller: the full level (the channel's volume was 100 of 127); then pan 0 (CC 10)
         Snd2Rig r(make_hd(), events({0x00, 0x90, 60, 127, 0x60, 0xb0, 10, 0}));
         r.render(2400);
-        CHECK(r.on(0) && r.param(Spu2::kVolL, 0) == kFull && r.param(Spu2::kVolR, 0) == kFull);
+        // x LIBSND2's port volume, 0x148 >> 8: past the voice's top at the full level
+        CHECK(r.on(0) && r.param(Spu2::kVolL, 0) == 0x3fff && r.param(Spu2::kVolR, 0) == 0x3fff);
         r.render(4800);
-        CHECK(r.on(0) && r.param(Spu2::kVolL, 0) == kFull && r.param(Spu2::kVolR, 0) == 0);
+        CHECK(r.on(0) && r.param(Spu2::kVolL, 0) == 0x3fff && r.param(Spu2::kVolR, 0) == 0);
+    }
+    {  // channel volume 64: half the level (64 x 128 / 127 = 64 of 128), x 0x148 >> 8 (it was the level as it is)
+        Snd2Rig r(make_hd(), events({0x00, 0xb0, 7, 64, 0x00, 0x90, 60, 127}));
+        r.render(2400);
+        const unsigned want = (kFull * 64 * 128 >> 14) * 0x148 >> 8;
+        CHECK(r.on(0) && r.param(Spu2::kVolL, 0) == want && r.param(Spu2::kVolR, 0) == want);
+    }
+    {  // two voices, no SE cap: a sound effect's held note on voice 0, then the sequence's two notes; the second
+       // takes the first's voice, never the sound effect's (a music note stole the older SE voice)
+        Snd2Rig r(make_hd(), events({0x60, 0x90, 60, 127, 0x60, 0x90, 64, 127}));
+        r.render(400);  // (the rig's play of SE 0 taken first)
+        r.play_note_se(10);
+        r.render(400);
+        CHECK(r.on(0) && r.param(Spu2::kPitch, 0) == 0x2000 && r.on(1) == false);
+        r.render(48000 / 4);
+        CHECK(r.on(0) && !r.released(0) && r.param(Spu2::kPitch, 0) == 0x2000);
+        CHECK(r.on(1) && r.released(1));
+    }
+    {  // nine voices, so the SE ports hold one at most (export 19: 9 - 8): a second sound effect takes the first's
+       // voice (keyed off, the new note waiting) with eight free; the sequence's note still takes a free one
+        Snd2Rig r(make_hd(), events({0x60, 0x90, 60, 127}), 0xfffe00);
+        r.render(400);  // (the rig's play of SE 0 taken first)
+        r.play_note_se(10);
+        r.render(400);
+        CHECK(r.on(0) && !r.released(0));
+        r.play_note_se(11);
+        r.render(400);
+        CHECK(r.released(0) && !r.on(1));
+        r.render(48000 / 8);
+        CHECK(r.on(1) && r.param(Spu2::kPitch, 1) == 0x1000);
     }
     {  // group 1: the second note cuts the first (a fast release, its voice freed) and plays on the other voice
         auto hd = make_hd();

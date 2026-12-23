@@ -68,6 +68,7 @@ private:
         uint8_t pan = 64, group = 0, priority = 0;
         uint16_t bend_low = 0, bend_high = 0;
         bool pending = false, released = false;
+        bool se = false;  // an HD note sound effect's (MODHSYN's SE ports, voice +0x57 = 1), not a sequence's
         uint64_t started = 0;  // the key-on's tick
         uint64_t on_order = 0; // the order of key-ons (the module's playing lists are in that order)
         uint64_t freed = 0;    // the order it was freed in (the allocator takes the one freed longest ago)
@@ -128,6 +129,7 @@ private:
     std::array<double, 16> fader_{}, fader_step_{};
     std::array<int, 16> fader_ticks_{};
     std::vector<OwnedVoice> voices_;
+    unsigned se_cap_ = 0;  // MODHSYN export 19: the SE ports' voices at most (LIBSND2: its voices - 8; 0 none)
     std::vector<std::unique_ptr<Instance>> instances_;
     int next_instance_ = 1;
     uint64_t now_ = 0;  // ticks

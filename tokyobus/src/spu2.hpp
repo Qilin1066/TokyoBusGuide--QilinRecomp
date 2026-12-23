@@ -158,6 +158,7 @@ public:
     // For tests and the debug overlay.
     bool voice_on(unsigned core, unsigned voice) const { return cores_[core].voices[voice].adsr.phase() != Adsr::Phase::off; }
     int32_t envelope(unsigned core, unsigned voice) const { return cores_[core].voices[voice].adsr.level(); }
+    bool voice_released(unsigned core, unsigned voice) const { return cores_[core].voices[voice].adsr.phase() == Adsr::Phase::release; }
 
     // A development trace (TOKYOBUS_SOUND_TRACE, docs/machine.md): key ons (with the level a voice had, which a key
     // on cuts), key offs, voices ended by their data's end flag, volumes and pitches written to 0 on a sounding
