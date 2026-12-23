@@ -211,13 +211,9 @@ int main() {
         sprite(*g, 168, 100, 208, 104, 0, rgbaq(255, 0, 0, 0x80));  // -> 158..188
         CHECK(px(*g, 160, 101) == 0x800000FF && px(*g, 187, 101) == 0x800000FF, "widescreen: sprite narrowed");
         CHECK(px(*g, 190, 101) == 0 && px(*g, 157, 101) == 0, "widescreen: nothing outside the narrowed sprite");
-        g->options.hud = 1;
-        sprite(*g, 8, 110, 48, 114, 0, rgbaq(0, 255, 0, 0x80));  // left third: about x 0 -> 6..36
-        CHECK(px(*g, 7, 111) == 0x8000FF00 && px(*g, 35, 111) == 0x8000FF00 && px(*g, 37, 111) == 0, "widescreen: edges");
-        g->options.hud = 0;
         g->options.flat_paths = true;
         // A flat triangle through PATH3 (A+D: PRIM, RGBAQ, XYZ2 x3) and the same through PATH1.
-        auto tri = [&](int path, int y) {
+        auto tri = [&](int path, int y, int xa = 168, int xb = 208) {
             std::vector<U128> q;
             U128 tag{};
             tag.d[0] = 5 | uint64_t(1) << 15 | uint64_t(0) << 58 | uint64_t(1) << 60;
@@ -226,15 +222,34 @@ int main() {
             auto ad = [&](uint32_t reg, uint64_t v) { U128 x{}; x.d[0] = v; x.d[1] = reg; q.push_back(x); };
             ad(0x00, 3);
             ad(0x01, rgbaq(0, 0, 255, 0x80));
-            ad(0x05, xyz(168, y, 0));
-            ad(0x05, xyz(208, y, 0));
-            ad(0x05, xyz(168, y + 8, 0));
+            ad(0x05, xyz(xa, y, 0));
+            ad(0x05, xyz(xb, y, 0));
+            ad(0x05, xyz(xa, y + 8, 0));
             g->gif_path(path, q);
         };
         tri(3, 120);
         CHECK(px(*g, 160, 121) == 0x80FF0000 && px(*g, 190, 121) == 0, "widescreen: a PATH3 triangle narrowed");
         tri(1, 140);
         CHECK(px(*g, 170, 141) == 0x80FF0000 && px(*g, 160, 141) == 0, "widescreen: a PATH1 triangle (3D) left alone");
+        // The HUD at the edges: after widened 3D reaching across the screen (a street: a PATH1 triangle 0..256) a
+        // primitive in the left third goes about the left edge. After 2D over the whole screen (a pause's dimming, a
+        // new frame's backdrop) with no 3D since, or only a menu's small 3D (the triangle at 168..208), it is a menu's
+        // and stays about the middle.
+        g->options.hud = 1;
+        sprite(*g, 8, 104, 48, 108, 0, rgbaq(0, 255, 0, 0x80));  // no 3D yet: about 128 -> 38..68
+        CHECK(px(*g, 39, 105) == 0x8000FF00 && px(*g, 20, 105) != 0x8000FF00, "widescreen: edges leaves a menu in the middle");
+        tri(1, 230, 0, 256);
+        sprite(*g, 8, 110, 48, 114, 0, rgbaq(0, 255, 0, 0x80));  // left third: about x 0 -> 6..36
+        CHECK(px(*g, 7, 111) == 0x8000FF00 && px(*g, 35, 111) == 0x8000FF00 && px(*g, 37, 111) == 0, "widescreen: edges");
+        sprite(*g, 0, 0, 256, 256, 0, rgbaq(0, 0, 0, 0));  // the whole screen (0: the later checks of empty pixels hold)
+        tri(1, 240);                                        // a menu's small 3D
+        sprite(*g, 8, 200, 48, 204, 0, rgbaq(0, 255, 0, 0x80));  // left third, a menu's: about 128 -> 38..68
+        CHECK(px(*g, 39, 201) == 0x8000FF00 && px(*g, 67, 201) == 0x8000FF00 && px(*g, 20, 201) != 0x8000FF00,
+              "widescreen: edges leaves a menu (a full-screen 2D, then only small 3D) in the middle");
+        tri(1, 230, 0, 256);
+        sprite(*g, 8, 206, 48, 210, 0, rgbaq(0, 255, 0, 0x80));  // a street again: the edge
+        CHECK(px(*g, 7, 207) == 0x8000FF00 && px(*g, 37, 207) == 0, "widescreen: edges again after a street");
+        g->options.hud = 0;
         // Under a scissor narrower than the frame (a panel, x 64-127), 2D is placed as one piece the scissor's size
         // on the whole frame (about 128: 64..128 -> 80..128) and the scissor with it, so what it draws stays inside
         // the placed panel: a sprite 40..150 -> 37..145, cut to 80..127. (Narrowed about the scissor's own middle, 96,

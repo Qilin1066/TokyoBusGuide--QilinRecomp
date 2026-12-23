@@ -118,6 +118,14 @@ SMAA/FSR/CRT looks.
   (all of the 2D in the middle 4:3), 1 edges (a sprite whose centre is in the left or right third keeps its distance
   from that edge), 2 stretched (sprites not narrowed). `hud_inset_x`/`hud_inset_y` move the sprites in the side
   thirds and the top/bottom halves in by those fractions of the picture (the settings' custom placement).
+- **Edges and insets are for the driving HUD only** (`Gs::hud_frame_`, 2026-12-23): 2D counts as HUD once widened 3D
+  (PATH1, not 2D) has reached across nine tenths of the screen's width since the last 2D covering the whole screen
+  (a frame's backdrop or clear, a pause's dimming); any other 2D is placed as `middle`, without insets. Before, every
+  sprite in a side third went to its edge: at 21:9 with `edges` tbg2's title, game, mode and bus select screens and
+  its pause menu (its labels cut in two), and tbg1's title, card slot select, mode select, course card and the
+  passengers' talk were torn into strips with black between them. A menu's small 3D (tbg1's sign on the title, the
+  card, the globe, the instructor) doesn't count; tbg2's bus select, whose checkered floor is a widened 3D plane,
+  does, so its mascots and arrow sit at the edges there.
 
 ### tbg1 (`tokyobus/src/widescreen.{hpp,cpp}`)
 

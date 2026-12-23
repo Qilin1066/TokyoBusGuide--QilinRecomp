@@ -243,15 +243,25 @@ void Gs::place_2d(Vertex* v, unsigned n, const Context& c, bool continues) {
         const bool panel = frame_w > 0.0f && (left > 0.0f || right < frame_w);
         const int32_t bx0 = static_cast<int32_t>(left), bx1 = static_cast<int32_t>(right);
         const int32_t by0 = static_cast<int32_t>(top), by1 = static_cast<int32_t>(bottom);
+        // 2D over the whole screen (within a pixel of each side, nine tenths of its height) ends the HUD's part of a
+        // frame: what follows is a new frame's 2D or a menu over the picture, until widened 3D is drawn again.
+        if (!panel && x0 <= static_cast<int32_t>(left) + 16 && x1 >= static_cast<int32_t>(right) - 32 &&
+            float(y1 - y0) >= 0.9f * (bottom - top))
+            hud_frame_ = false, world_x0_ = 1, world_x1_ = 0;
+        // Menus stay in the middle (no edges, no insets): only the driving HUD moves.
+        RendererOptions menu;
+        const bool as_menu = !hud_frame_ && (options.hud == 1 || options.hud_inset_x > 0.0f || options.hud_inset_y > 0.0f);
+        if (as_menu) menu.widescreen = options.widescreen;
+        const RendererOptions& o = as_menu ? menu : options;
         if (!panel) {
             screen_top_ = top, screen_bottom_ = bottom;
             place_keep_ = !options.sprite_classifier || options.sprite_classifier(x0, x1, fbp);
-            place_ = hud_place(options, left, right, top, bottom, x0, x1, y0, y1);
+            place_ = hud_place(o, left, right, top, bottom, x0, x1, y0, y1);
         } else {
             // A panel: placed as a primitive its scissor's size would be on the whole frame.
             const bool known = screen_bottom_ > screen_top_;
             place_keep_ = !options.sprite_classifier || options.sprite_classifier(bx0, bx1, fbp);
-            place_ = hud_place(options, 0.0f, frame_w, known ? screen_top_ : top, known ? screen_bottom_ : bottom, bx0, bx1,
+            place_ = hud_place(o, 0.0f, frame_w, known ? screen_top_ : top, known ? screen_bottom_ : bottom, bx0, bx1,
                                by0, by1);
         }
         // The scissor placed with it: what the game draws outside the screen (or the panel) stays outside it, rather
@@ -313,6 +323,16 @@ void Gs::vertex_kick(uint64_t xyz, bool has_fog, bool draw) {
             place_2d(v, need, ctx_[prmodecont_ ? bits(prim_, 9, 1) : bits(prmode_, 9, 1)],
                      prim_type == 2 || prim_type == 4 || prim_type == 5);
             placed_scissor = place_keep_;
+        } else if (options.widescreen != 1.0f && options.flat_paths && !flat() && !hud_frame_) {
+            // Widened 3D: once it reaches across the screen (a street), the 2D after it is the driving HUD.
+            const Context& k = ctx_[prmodecont_ ? bits(prim_, 9, 1) : bits(prmode_, 9, 1)];
+            const int32_t left = static_cast<int32_t>(bits(k.scissor, 0, 11) * 16), right = static_cast<int32_t>((bits(k.scissor, 16, 11) + 1) * 16);
+            for (unsigned i = 0; i < need; ++i) {
+                const int32_t x = std::clamp(v[i].x, left, right);
+                if (world_x0_ > world_x1_) world_x0_ = world_x1_ = x;
+                world_x0_ = std::min(world_x0_, x), world_x1_ = std::max(world_x1_, x);
+            }
+            hud_frame_ = world_x1_ > world_x0_ && float(world_x1_ - world_x0_) >= 0.9f * float(right - left);
         }
         if (renderer && options.backend == RendererBackend::vulkan) {
             DrawCall dc;

@@ -222,6 +222,13 @@ private:
     uint64_t place_scissor_ = 0;
     const uint64_t* draw_scissor_ = nullptr;
     float screen_top_ = 0, screen_bottom_ = 0;  // the last full-width scissor's (12.4; equal: none seen yet)
+    // `hud` edges applies to the driving HUD, not to menus: 2D counts as HUD once widened 3D (drawn through PATH1,
+    // not 2D) has reached across nine tenths of the screen's width since the last 2D covering the whole screen (a
+    // frame's backdrop or clear, a pause's dimming): a street, not a menu's small 3D (tbg1's title sign, its card
+    // and globe, its instructor). Title screens and menus, and a pause menu over a dimmed street, stay in the middle
+    // (docs/gs.md, "Widescreen"). The 3D's x extent so far (12.4), empty while x0 > x1.
+    bool hud_frame_ = false;
+    int32_t world_x0_ = 1, world_x1_ = 0;
 
     // General registers.
     Context ctx_[2];
