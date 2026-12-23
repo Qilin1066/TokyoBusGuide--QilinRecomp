@@ -780,6 +780,10 @@ int run(int argc, char** argv) {
     });
     int exit_code = 0;
     uint64_t window_presents = 0;
+    // TOKYOBUS_WAV=<file> (a development aid): what the mixer hands the sound card, also to a WAV file (48 kHz
+    // stereo), to check the game's music and sounds without listening. Headless too: the null card pulls the mixer
+    // at the card's rate (TOKYOBUS_SPEED times it), so the file holds the game's own 48 kHz either way.
+    WavFile wav(qilin::env_path("TOKYOBUS_WAV"));
 #if defined(TOKYOBUS_WINDOW)
     if (!env_on("TOKYOBUS_HEADLESS")) {
         qilin::host::Display::Options opt;
@@ -839,9 +843,6 @@ int run(int argc, char** argv) {
             const std::lock_guard lk(g_gs_mutex);
             gs.renderer = &vk;
         }
-        // TOKYOBUS_WAV=<file> (a development aid): what the mixer hands the sound card, also to a WAV file (48 kHz
-        // stereo), to check the game's music and sounds without listening.
-        WavFile wav(qilin::env_path("TOKYOBUS_WAV"));
         // (In an optional: it goes before the pause that ends the run, which would hold its thread at the sound's hold
         // point, where joining it would wait for good.)
         std::optional<sound::SoundOutput> sound_out;
@@ -1154,7 +1155,10 @@ int run(int argc, char** argv) {
         // The sound modules' timers run in the mixer (SoundSystem::render): without it tbg2 waits for good on its
         // sound driver before its first picture. A card that plays nothing at 48 kHz takes the window's in its place.
         std::optional<sound::SoundOutput> sound_out;
-        sound_out.emplace([&sound_modules](int16_t* lr, size_t frames) { sound_modules.system().render(lr, frames); },
+        sound_out.emplace([&sound_modules, &wav](int16_t* lr, size_t frames) {
+            sound_modules.system().render(lr, frames);
+            wav.write(lr, frames);
+        },
                           sound::make_null_sink(std::make_shared<sound::NullSinkState>()), sound::output_settings(settings));
         while (!stop.load()) {
             const double t = clock_seconds(start);
@@ -1187,6 +1191,8 @@ int run(int argc, char** argv) {
             headless_gpu->destroy();
         }
 #endif
+        sound_out.reset();
+        wav.close();
     }
     watcher.join();
     exit_code = kernel::wait_exit();

@@ -19,16 +19,18 @@
 # Modes (tbg2, SLPM-65982 1.02):
 #   Tbg2Title  SUCCESS, VOLTEX and the title screen.
 #   Tbg2Drive  Start, then Circle through the game select (a new game), the mascot's words, the mode select, Driver
-#              Mode's departure, the course and the bus, to the first stop (the passengers boarding), then Circle on
-#              to the doors closed and the bus at the stop's kerb, out on the street, then R1 (tbg2's accelerator)
-#              held from picture 8300: the bus drives off the stop.
+#              Mode's departure, the course and the bus select, to the first stop (the passengers boarding) and on to
+#              the doors closed and the bus at the stop's kerb, out on the street, then R1 (tbg2's accelerator) held
+#              from picture 3700: the bus drives off the stop. Timed by VIF1 chains (TOKYOBUS_CLOCK=chains), so the
+#              presses land on the same screens however fast the host runs; with -Environment TOKYOBUS_SPEED=2 about
+#              a minute.
 #   Tbg2Card   Start, Circle to the mode select, Options, Save, slot 1, Yes: the game writes its save to the card
 #              (checked: memcards/card0/BISLPM-65982), as Save does for tbg1 but without a course. Timed by the game's
 #              VIF1 chains (TOKYOBUS_CLOCK=chains), from a new data folder; with -Environment TOKYOBUS_SPEED=2 about 40 s.
 # With a window (the GPU renderer: about 60 pictures a second) unless -Headless (the software renderer: slow, a few a
 # second); -Headless -Gpu: the GPU renderer with no window (TOKYOBUS_HEADLESS=gpu), nothing shown on the desktop.
 # Silent unless -Audible: the sound goes to SDL's dummy output (SDL_AUDIO_DRIVER=dummy), which still pulls the
-# mixer at the sound card's rate, so -CaptureAudio's WAV is the same. -Environment 'NAME=value;NAME=value' passes
+# mixer at the sound card's rate, so -CaptureAudio's WAV is the same (and headless: the null card's). -Environment 'NAME=value;NAME=value' passes
 # development switches to the game (TOKYOBUS_FPS=5, TOKYOBUS_PROFILE=..., TOKYOBUS_VU_RECORD=...: docs/machine.md)
 # after the calling shell's TOKYOBUS_ ones are removed. ASCII and Windows PowerShell 5.1.
 [CmdletBinding()]
@@ -86,12 +88,13 @@ switch ($Mode) {
         $frames = @(300, 1000, 1500)
     }
     Tbg2Drive {
-        # The title's Start, Circle through the menus to "Now Loading" (about picture 3400), the first stop's boarding,
-        # then Circle again: the doors close and the view goes out to the street behind the bus. R1 (the accelerator
-        # in tbg2's Analog key configuration; held earlier, before the bus is ready to leave, it does nothing) at
-        # about half pressure from picture 8300: the bus leaves the stop.
-        $presses = 'start@1300-1500/40,circle@1600-3300/60,circle@4200-5400/60,r1=120@8300+600'
-        $frames = @(1600, 3300, 4300, 6000, 8500, 8900)
+        # The title's Start, Circle through the menus (the bus select about picture 2480), "Now Loading" (about 2900),
+        # the first stop's boarding (about 3060), the doors closed and the view out on the street behind the bus
+        # (about 3300). R1 (the accelerator in tbg2's Analog key configuration) at about half pressure from picture
+        # 3700: the bus leaves the stop (about 27 km/h by 4200). By the host's clock the same presses landed on other
+        # screens whenever the host fell behind (tbg2 never flips DISPFB), so this mode counts VIF1 chains.
+        $presses = 'start@1300-1500/40,circle@1600-3300/60,r1=120@3700+600'
+        $frames = @(1600, 2480, 3100, 3400, 3800, 4200)
     }
     Tbg2Card {
         # Start (tapped until the game select), Circle to the mode select, Down three times to Options, Circle, Down
@@ -127,14 +130,13 @@ foreach ($pair in @($Environment | ForEach-Object { $_ -split ';' } | Where-Obje
     $info.EnvironmentVariables[$pair.Substring(0, $eq)] = $pair.Substring($eq + 1)
 }
 $info.EnvironmentVariables['TOKYOBUS_SAVE_DIR'] = $profilePath
-if ($Mode -eq 'Tbg2Card') { $info.EnvironmentVariables['TOKYOBUS_CLOCK'] = 'chains' }
+if ($Mode -eq 'Tbg2Card' -or $Mode -eq 'Tbg2Drive') { $info.EnvironmentVariables['TOKYOBUS_CLOCK'] = 'chains' }
 $info.EnvironmentVariables['TOKYOBUS_SHOTS'] = Join-Path $framesPath 'frame'
 $info.EnvironmentVariables['TOKYOBUS_SHOT_AT'] = $frames -join ','
 $info.EnvironmentVariables['TOKYOBUS_PICTURES'] = [string]$endPicture
 if ($presses) { $info.EnvironmentVariables['TOKYOBUS_PRESS'] = $presses }
 $wavPath = Join-Path $outputPath 'mix.wav'
 if ($CaptureAudio) {
-    if ($Headless) { throw '-CaptureAudio needs the window (the mixer runs with it).' }
     $info.EnvironmentVariables['TOKYOBUS_WAV'] = $wavPath
 }
 

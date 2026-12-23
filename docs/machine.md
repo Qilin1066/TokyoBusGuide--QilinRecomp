@@ -246,7 +246,14 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   shader-blend copies, target uploads, write-backs, texture uploads and those found unchanged, new pipelines), and
   the VIF1 chains started (`dmac::starts`): tbg2 never changes DISPFB, so its frames are counted by those (one a
   frame) and `TOKYOBUS_CLOCK=frames` falls back to the host's clock with it.
-- `TOKYOBUS_WAV=<file>` (window): the mixer's output (48 kHz stereo) also written to a WAV file.
+- `TOKYOBUS_WAV=<file>`: the mixer's output (48 kHz stereo) also written to a WAV file, with the window or headless
+  (the null card pulls the mixer at the card's rate, TOKYOBUS_SPEED times it, so the file holds the game's own 48 kHz
+  either way; `run_smoke.ps1 -Headless -CaptureAudio`). Headless sound checks (2026-12-23, 21:9, speed 2): tbg1 boot to
+  the pause (181 s of sound) and tbg2 boot to driving off the first stop (126 s): no dropouts (no 2.7 ms block silent
+  between loud ones), no clipping in tbg1; tbg2 reached the SPU2's clamp in 230 samples (its menu music's loudest
+  moments, the mix over full scale before the master volume, as the console clamps it). Not yet explained: in tbg1, just
+  before a load, one 0.6 ms pulse (about 30 samples at 19195, then 0), one ADPCM block's worth; and tbg2's menu music
+  stopping from -17780 to 0 in one sample at a screen change (a stream stopped, or a voice cut with no release).
 - `QILIN_PRIORITY=normal` (Windows): the process stays at normal priority. Otherwise it raises itself to above normal
   at the start (`fault.hpp`'s `run_above_background`, as the Dreamcast ports do), so other programs keeping every core
   busy don't take the processor from the game's threads; the texture packs' reader and the pipeline cache's writer
