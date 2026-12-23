@@ -58,7 +58,10 @@ QILIN_ALWAYS_INLINE vuf::Res arith(uint32_t acc, uint32_t a, uint32_t b) {
     if constexpr (k == K::madd || k == K::msub) {
         const vuf::Res p = vuf::mul(a, b);
         vuf::Res r = k == K::madd ? vuf::add(acc, p.v) : vuf::sub(acc, p.v);
-        r.flags |= p.flags;
+        // An overflowing product (clamped to +-max) overflows the sum; an underflowing one is a zero added, the sum
+        // is the accumulator, which didn't underflow: U is the sum's own. The micro-mode translation's rule
+        // (vu_ops.hpp, the VU difftest's reference): the same madd/msub in macro mode set U where micro mode didn't.
+        r.flags |= p.flags & vuf::kO;
         return r;
     }
 }

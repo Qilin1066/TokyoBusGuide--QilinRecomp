@@ -85,7 +85,7 @@ The EE FPU and the VUs share one non-IEEE single format. All of it is done in **
 | Divide | Truncated quotient; x/0 → ±kMax (sign xor) with D; 0/0 → ±kMax with I; 0/x → ±0 | EE Core manual (D/I) |
 | sqrt | sqrt(\|x\|) truncated; x < 0 sets I; sqrt(±0) = +0 | EE Core manual (uses \|x\|); sign of sqrt(−0) unverified |
 | rsqrt | fs / sqrt(\|ft\|), each step truncated (two roundings); I if ft < 0; D if ft = 0 (I if fs = 0 too) | Two-step truncation is a choice; unverified |
-| madd/msub (FPU and VU) | Product truncated/clamped first, then the add; O/U from either step | Choice (hardware is two-step); unverified in corner cases |
+| madd/msub (FPU and VU) | Product truncated/clamped first, then the add. FPU: O/U from either step. VU (macro and micro mode alike): O from either step, U from the sum only (an underflowed product is a zero added; the sum is the accumulator) | Choice (hardware is two-step); unverified in corner cases. The two VU modes disagreed on U until 2026-12 |
 | cvt.w.s / vftoiN | value · 2^N truncated toward zero; ≥ 2^31 → 0x7FFFFFFF, ≤ −2^31 → 0x80000000; denormal → 0 | EE Core manual (saturation) |
 | cvt.s.w / vitofN | int · 2^−N, truncated to 24 bits (toward zero) | EE has only round-to-zero; ints ≥ 2^24 lose low bits by truncation |
 | max/min (FPU, VU) | Compare the raw bits as sign-magnitude integers (−0 < +0, denormals compared as they are), return one operand's bits unchanged | Hardware compares bit patterns; ties are identical bits |
@@ -108,7 +108,7 @@ Same float core. MAC flag (16 bits): for each field written, Z (bits 3..0 = x..w
 
 ### For part E (VU microcode runtime)
 
-Use `qilin::rt::vuf` from `vu_float.hpp` for every VU float operation: `add`, `sub`, `mul` return `Res{v, flags}` (`kO`, `kU`); `div`, `sqrt`, `rsqrt` also give `kD`/`kI`; `to_int(x, frac)`, `from_int(i, frac)` for ftoi/itof; `max`/`min` (bit order); `num_key` for clip-style compares. MAC/status bit packing is in `ee_cop2.hpp` (`cop2::mac_bits`, `set_mac`, `set_div`) — copy the rules (above) or include it. madd/msub: product first, then add, flags ORed (as `cop2::arith`). Micro mode's extras (P register, EFU ops: eatan/eexp/esin/esqrt/ersqrt/elength/...) are not here: if E needs them on this model, ask and they go into `vu_float.hpp`.
+Use `qilin::rt::vuf` from `vu_float.hpp` for every VU float operation: `add`, `sub`, `mul` return `Res{v, flags}` (`kO`, `kU`); `div`, `sqrt`, `rsqrt` also give `kD`/`kI`; `to_int(x, frac)`, `from_int(i, frac)` for ftoi/itof; `max`/`min` (bit order); `num_key` for clip-style compares. MAC/status bit packing is in `ee_cop2.hpp` (`cop2::mac_bits`, `set_mac`, `set_div`) — copy the rules (above) or include it. madd/msub: product first, then add; the product's O carried into the sum, its U not (as `cop2::arith` and `vu_ops.hpp`). Micro mode's extras (P register, EFU ops: eatan/eexp/esin/esqrt/ersqrt/elength/...) are not here: if E needs them on this model, ask and they go into `vu_float.hpp`.
 
 ## Verification: `qilin_ee_difftest` (ctest `ee_difftest`)
 

@@ -14,6 +14,7 @@
 #include <random>
 #include <vector>
 
+#include "qilin/rt/ee_cop2.hpp"
 #include "qilin/rt/vu_ops.hpp"
 
 using namespace qilin::rt;
@@ -67,6 +68,12 @@ void check_ops(const vu::Vf& acc, const vu::Vf& a, const vu::Vf& b) {
                 const vu::fp::R p = vu::fp::mul(x, y);
                 r[c] = kind == 3 ? vu::fp::add(acc.u[c], p.v) : vu::fp::sub(acc.u[c], p.v);
                 r[c].f |= p.f & 8u;
+                // COP2 macro mode (ee_cop2.hpp) the same value and the same O and U (it took the product's U too).
+                namespace c2 = ee::cop2;
+                const vuf::Res m = kind == 3 ? c2::arith<c2::K::madd>(acc.u[c], x, y) : c2::arith<c2::K::msub>(acc.u[c], x, y);
+                const uint32_t mf = ((m.flags & vuf::kU) ? 4u : 0u) | ((m.flags & vuf::kO) ? 8u : 0u);
+                if (m.v != r[c].v || mf != (r[c].f & 12u))
+                    fail(kind == 3 ? "macro madd" : "macro msub", x, y, m.v ^ mf, r[c].v ^ (r[c].f & 12u));
             }
             }
         }

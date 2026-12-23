@@ -146,11 +146,13 @@ Out f_rsqrt(uint32_t a, uint32_t b) {
     q.i = q.i || r.i;
     return q;
 }
-Out f_madd(uint32_t acc, uint32_t a, uint32_t b, bool sub) {
+// The FPU's madd.s/msub.s take O and U from either step; the VU's (vmadd/vmsub, macro mode as micro) the product's
+// O only (docs/ee-ops.md, "madd/msub").
+Out f_madd(uint32_t acc, uint32_t a, uint32_t b, bool sub, bool product_u = true) {
     const Out p = f_mul(a, b);
     Out r = sub ? f_sub(acc, p.bits) : f_add(acc, p.bits);
     r.o = r.o || p.o;
-    r.u = r.u || p.u;
+    r.u = r.u || (product_u && p.u);
     return r;
 }
 uint32_t f_toint(uint32_t x, int frac) {
@@ -216,8 +218,8 @@ void vu_arith(Cpu& c, int kind, bool to_acc, unsigned dest, unsigned fd, const V
         case 0: r[i] = f_add(s.u[i], t.u[i]); break;
         case 1: r[i] = f_sub(s.u[i], t.u[i]); break;
         case 2: r[i] = f_mul(s.u[i], t.u[i]); break;
-        case 3: r[i] = f_madd(acc.u[i], s.u[i], t.u[i], false); break;
-        default: r[i] = f_madd(acc.u[i], s.u[i], t.u[i], true); break;
+        case 3: r[i] = f_madd(acc.u[i], s.u[i], t.u[i], false, false); break;
+        default: r[i] = f_madd(acc.u[i], s.u[i], t.u[i], true, false); break;
         }
     }
     Vf* out = to_acc ? &c.vacc : (fd ? &c.vf[fd] : nullptr);
