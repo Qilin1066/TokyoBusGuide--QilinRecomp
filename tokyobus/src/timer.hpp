@@ -13,7 +13,7 @@
 
 namespace tokyobus {
 
-// Nanoseconds since the machine started (a steady clock), and the clock rates.
+// Nanoseconds since the machine started (a steady clock; TOKYOBUS_SPEED times as fast, dev_clock.hpp), and the clock rates.
 int64_t now_ns();
 inline constexpr double kBusClock = 147456000.0;
 inline constexpr double kEeClock = 294912000.0;

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <mutex>
 
+#include "dev_clock.hpp"
 #include "intc.hpp"
 #include "qilin/rt/report.hpp"
 
@@ -13,7 +14,9 @@ namespace tokyobus {
 
 int64_t now_ns() {
     static const auto start = std::chrono::steady_clock::now();
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+    const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+    const double speed = clock_speed();  // (TOKYOBUS_SPEED: the machine's clock faster than the host's)
+    return speed == 1.0 ? ns : static_cast<int64_t>(static_cast<double>(ns) * speed);
 }
 
 }  // namespace tokyobus

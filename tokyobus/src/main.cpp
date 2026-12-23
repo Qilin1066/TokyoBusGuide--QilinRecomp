@@ -41,6 +41,7 @@
 #include "identify.hpp"
 #include "sha256.hpp"
 #include "sound_output.hpp"
+#include "dev_clock.hpp"
 #include "dmac.hpp"
 #include "fault.hpp"
 #include "frame_rate.hpp"
@@ -163,9 +164,16 @@ std::atomic<uint64_t> g_flips{0};
 uint64_t g_dispfb[2] = {};
 // TOKYOBUS_FPS's: the vertical blanks between flips, counted 1, 2, 3 and 4 or more (under the GS's lock).
 uint64_t g_flip_gaps[4] = {}, g_flip_vblank = 0;
+// TOKYOBUS_CLOCK=chains: as frames, with the game's frames counted by its VIF1 chains (one a frame) instead of its
+// flips: tbg2 never changes DISPFB, so without it its picture clock is the host's, and a run whose host falls behind
+// (TOKYOBUS_SPEED, a busy machine) reaches its screens at other pictures than the script's.
+const bool g_chain_clock = [] {
+    const char* c = std::getenv("TOKYOBUS_CLOCK");
+    return c && std::strcmp(c, "chains") == 0;
+}();
 const bool g_frame_clock = [] {
     const char* c = std::getenv("TOKYOBUS_CLOCK");
-    return c && std::strcmp(c, "frames") == 0;
+    return c && (std::strcmp(c, "frames") == 0 || std::strcmp(c, "chains") == 0);
 }();
 // A screen that doesn't change isn't flipped (a menu waiting for a button): after a second without a flip the clock
 // goes on with the host's, so that a press waiting for that screen comes. (The main loop's thread only.) g_clock_ticks
@@ -173,10 +181,11 @@ const bool g_frame_clock = [] {
 // TOKYOBUS_SHOT_AT and TOKYOBUS_PICTURES count (frame_tools.hpp).
 std::atomic<uint64_t> g_clock_ticks{0};
 double clock_seconds(std::chrono::steady_clock::time_point start) {
-    const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    // (in the machine's time: TOKYOBUS_SPEED times the host's, dev_clock.hpp)
+    const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() * clock_speed();
     static uint64_t last_flips = 0;
     static double last_flip_wall = 0, last_call = 0, idle = 0;
-    const uint64_t flips = g_flips.load(std::memory_order_relaxed);
+    const uint64_t flips = g_chain_clock ? dmac::starts(dmac::kVif1) : g_flips.load(std::memory_order_relaxed);
     if (flips != last_flips) {
         last_flips = flips;
         last_flip_wall = wall;
@@ -219,16 +228,32 @@ void publish_shot(std::string_view bmp, uint64_t n, bool preserve_existing = fal
 
 // TOKYOBUS_SHOT_RAM=1 (with TOKYOBUS_SHOT_AT): with each picture saved, RDRAM to <prefix>_<picture>.ram too (32 MiB
 // each), so that a game's state can be compared between pictures of one run (copied while the EE runs on: a word or
-// two may be one frame newer than the rest). Set by run() once the machine exists.
+// two may be one frame newer than the rest). Set by run() once the machine exists. The copy is taken on the thread
+// that saves the picture (the GS's); the file is written on a thread of its own, so the GS doesn't wait for the disk
+// (it did: each 32 MiB write held the GS, the game dropped frames and a scripted run's presses landed on other
+// screens than without the dumps). finish_ram_writes() waits for them before the run ends.
 const uint8_t* g_shot_ram = nullptr;
+std::mutex g_ram_writes_mutex;
+std::vector<std::thread> g_ram_writes;
 void publish_ram(uint64_t n) {
     if (!g_shot_ram) return;
     char suffix[32];
     std::snprintf(suffix, sizeof suffix, "_%05llu.ram", static_cast<unsigned long long>(n));
     auto path = g_shots;
     path += suffix;
-    const std::string copy(reinterpret_cast<const char*>(g_shot_ram), qilin::rt::ee::kRamSize);
-    if (!qilin::host::atomic_write(path, copy)) qilin::rt::fatal("TOKYOBUS_SHOT_RAM: can't write %s", qilin::utf8_path(path).c_str());
+    std::string copy(reinterpret_cast<const char*>(g_shot_ram), qilin::rt::ee::kRamSize);
+    const std::lock_guard lk(g_ram_writes_mutex);
+    g_ram_writes.emplace_back([path, data = std::move(copy)] {
+        if (!qilin::host::atomic_write(path, data)) qilin::rt::fatal("TOKYOBUS_SHOT_RAM: can't write %s", qilin::utf8_path(path).c_str());
+    });
+}
+void finish_ram_writes() {
+    std::vector<std::thread> writes;
+    {
+        const std::lock_guard lk(g_ram_writes_mutex);
+        writes.swap(g_ram_writes);
+    }
+    for (std::thread& w : writes) w.join();
 }
 
 template<class ReadPicture>
@@ -738,8 +763,10 @@ int run(int argc, char** argv) {
         uint64_t v = 0;
         if (!frame_tools::number(every, v) || v == 0) qilin::rt::fatal("TOKYOBUS_SHOT_EVERY=%s: a number of pictures, 1 or more", every);
     }
-    if (const char* clock = std::getenv("TOKYOBUS_CLOCK"); clock && *clock && std::strcmp(clock, "frames") != 0)
-        qilin::rt::fatal("TOKYOBUS_CLOCK=%s: frames is its one value (unset: the host's clock)", clock);
+    if (clock_speed() != 1.0 && !env_on("TOKYOBUS_HEADLESS"))
+        qilin::rt::fatal("TOKYOBUS_SPEED is for headless runs (TOKYOBUS_HEADLESS): a window shows the game at its own pace");
+    if (const char* clock = std::getenv("TOKYOBUS_CLOCK"); clock && *clock && std::strcmp(clock, "frames") != 0 && std::strcmp(clock, "chains") != 0)
+        qilin::rt::fatal("TOKYOBUS_CLOCK=%s: frames or chains (unset: the host's clock)", clock);
     kernel::boot(m.boot, {m.boot.name});
 
     // The window, and the end.
@@ -1171,6 +1198,7 @@ int run(int argc, char** argv) {
                    static_cast<unsigned long long>(window_presents), static_cast<unsigned long long>(st.syscalls), static_cast<unsigned long long>(st.interrupts),
                    static_cast<unsigned long long>(st.lent), static_cast<unsigned long long>(st.iop_lent));
     host_profile_report();
+    finish_ram_writes();
     trace::write();  // (a run that ended before TOKYOBUS_TRACE's last blank: what was recorded)
     if (const auto path = qilin::env_path("TOKYOBUS_RAM_AT_EXIT"); !path.empty()) {
         const std::string_view ram(reinterpret_cast<const char*>(m.ram()), qilin::rt::ee::kRamSize);

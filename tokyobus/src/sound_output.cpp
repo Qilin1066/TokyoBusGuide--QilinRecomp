@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 
+#include "dev_clock.hpp"
 #include "pause.hpp"
 #include "qilin/host/audio_pacer.hpp"
 #include "qilin/rt/report.hpp"
@@ -14,7 +15,16 @@ namespace tokyobus::sound {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-int64_t now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count(); }
+// The mixer's clock: the host's, TOKYOBUS_SPEED times as fast (dev_clock.hpp), so the sound modules' timers keep pace
+// with the machine's; host_time turns one of its times back into the host's, to sleep until.
+int64_t now_ns() {
+    const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+    return clock_speed() == 1.0 ? ns : static_cast<int64_t>(static_cast<double>(ns) * clock_speed());
+}
+Clock::time_point host_time(int64_t t) {
+    const int64_t ns = clock_speed() == 1.0 ? t : static_cast<int64_t>(static_cast<double>(t) / clock_speed());
+    return Clock::time_point(std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(ns)));
+}
 
 class NullSink final : public AudioSink {
 public:
@@ -36,7 +46,8 @@ public:
 private:
     // The card takes `pull` frames at a time by the clock.
     void drain() {
-        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start_).count();
+        auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start_).count();
+        if (clock_speed() != 1.0) elapsed = static_cast<decltype(elapsed)>(static_cast<double>(elapsed) * clock_speed());
         // In microseconds: nanoseconds x 48000 wrap 64 bits after 4.4 days (a long headless run), and the card would
         // then stop taking frames, stalling the mixer and the sound modules' timers with it.
         const auto pulls = static_cast<uint64_t>(elapsed) / 1000 * SoundOutput::kRate / pull_ / 1'000'000;
@@ -104,7 +115,7 @@ void SoundOutput::run() {
         if (step.kind == qilin::host::AudioPacer::Step::Kind::wait) {
             // At most 10 ms at a time, so a stop is noticed.
             const int64_t until = std::min(step.until, now_ns() + 10'000'000);
-            sink_->sleep_until(Clock::time_point(std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(until))));
+            sink_->sleep_until(host_time(until));
             continue;
         }
         const unsigned v = volume_.load(std::memory_order_relaxed);

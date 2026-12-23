@@ -9,6 +9,7 @@
 #include <cstring>
 #include <mutex>
 
+#include "dev_clock.hpp"
 #include "host_profile.hpp"
 #include "intc.hpp"
 #include "qilin/rt/report.hpp"
@@ -260,7 +261,9 @@ void clock_main() {
         std::unique_lock ck(g_clock_mutex);
         if (g_clock_stop) return;
         if (!g_clock_poke && wake > now) {
-            g_clock_cv.wait_for(ck, std::chrono::nanoseconds(wake - now), [] { return g_clock_poke || g_clock_stop; });
+            // (now_ns() runs TOKYOBUS_SPEED times as fast as the host's clock the wait is in)
+            const auto host_wait = static_cast<int64_t>(static_cast<double>(wake - now) / clock_speed());
+            g_clock_cv.wait_for(ck, std::chrono::nanoseconds(std::max<int64_t>(host_wait, 1)), [] { return g_clock_poke || g_clock_stop; });
         }
         g_clock_poke = false;
         if (g_clock_stop) return;

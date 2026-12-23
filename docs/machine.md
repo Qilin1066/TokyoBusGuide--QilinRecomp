@@ -221,7 +221,19 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   `<out>/frames`, the logs beside them.
 - `TOKYOBUS_CLOCK=frames`: TOKYOBUS_PRESS, TOKYOBUS_MENU and the shots timed by the game's flips (DISPFB changes, 60 to
   a second; host time added while no flip comes for over a second) instead of the host's clock, so a slow software run
-  and a fast GPU run reach the same screens at the same "times".
+  and a fast GPU run reach the same screens at the same "times". `TOKYOBUS_CLOCK=chains`: the same, counting the
+  game's VIF1 chains (one a frame) instead of its flips; for tbg2, which never flips DISPFB and so otherwise runs its
+  scripts by the host's clock (60 a second in its menus, 30 while it drives). Its scripts then land on the same
+  screens whether the host keeps up or not: two tbg2 runs at TOKYOBUS_SPEED=2 by the host's clock reached the title
+  some hundred pictures apart; by chains, five runs reached the same menus at the same pictures (one whose card
+  already held a save got there about 150 pictures sooner).
+- `TOKYOBUS_SPEED=<n>` (headless only, 1 to 8; `dev_clock.hpp`): the machine's clock runs n times the host's: the
+  vertical blanks, the EE's timers, COUNT and the performance counters, the kernel's alarms, the IOP's work (CD reads)
+  and the mixer with its null card, and the picture clock's host part. A run gets as far in less time as long as the
+  host keeps up; when it doesn't the game drops frames (its logic goes by its frames), so script by
+  `TOKYOBUS_CLOCK=frames` (tbg1) or `chains` (tbg2). Measured on the GPU renderer (2026-12-23): tbg2 at 2 and chains
+  from boot to driving and its pause menu (4250 pictures) in 61-69 s, to the Options save in 37 s; tbg1's Practice to
+  its pause (4620 pictures) in 63 s. At 3 and 4 the host fell behind (about 1.3 times real time while driving).
 - `TOKYOBUS_SECONDS=<n>`: the run ends after n seconds of host time (either clock). It, `TOKYOBUS_FPS` and
   `TOKYOBUS_MENU`'s times are seconds as digits with at most one decimal point (`frame_tools::seconds`): anything else
   (`10s`, `-1`, `1e3`) stops the run saying so, rather than reading as 0 (no end, no reports).
@@ -241,7 +253,10 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   lower themselves to the lowest level within it, which is other programs' normal.
 - `TOKYOBUS_RAM_AT_EXIT=<file>`: RDRAM written to the file when the game exits or the run ends.
 - `TOKYOBUS_SHOT_RAM=1` (with `TOKYOBUS_SHOT_AT`): RDRAM also written at each of those pictures, to
-  `<prefix>_<picture>.ram` beside its `.bmp`, to compare a game's state between pictures of one run.
+  `<prefix>_<picture>.ram` beside its `.bmp`, to compare a game's state between pictures of one run. Copied on the
+  GS's thread, written on threads of their own (waited for at the run's end): written on the GS's thread, each 32 MiB
+  file held the GS long enough for the game to drop frames, and a scripted run with the dumps went to other screens
+  than the same script without them (tbg1's Practice script ended in the passengers' talk instead of driving).
 - `TOKYOBUS_VU_DUMP=<file>`: VU micro memory written to the file when no translation matches it.
 - `-DTOKYOBUS_HOST_SYMBOLS=ON` (MSVC) with `TOKYOBUS_PROFILE=1`: the guest threads and the clock thread are sampled and
   the log names the lifted functions they spend their time in (`ee_00145098`): where a thread that stopped making
