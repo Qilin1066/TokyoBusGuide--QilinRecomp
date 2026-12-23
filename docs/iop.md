@@ -107,7 +107,8 @@ image, one that can't be opened as ISO 9660, a read (Read, ReadChain, fileio) pa
 host can't read are fatal: the game's own disc is always in the drive here, so "no disc" or "not ready" would only
 leave the game waiting with nothing said. A seek past the end sets error 0x20.
 
-`Disc` reads the ISO (64-bit offsets), finds paths case-insensitively with or without ";1", caches directories; the
+`Disc` reads the ISO (64-bit offsets), finds paths case-insensitively with or without ";1" (a record written without
+a version is version 1), caches directories; the
 sound part can use `iop.cdvd().disc()` for its streaming (`find`, `read`).
 
 **fileio 0x80000001**: tbg1 (old protocol, libkernel at 0x145f00..): 0 open {mode, ?, name[1024] @8}, 1 close {fd},
@@ -167,7 +168,13 @@ handle's first write (or an open with the create flag over an existing file, whi
 `Config::memory_cards/.qilin-mc-pending-<port>-<n>`, flushed to the disk and renamed over the file at sceMcClose or
 sceMcFlush; every handle's reads and seeks see the copy meanwhile. An I/O error or a full card closes the handle and
 drops its copy (the file keeps its last save); so does the end of the run with the handle still open, and a copy a
-killed run left is dropped when mcserv next starts. An IOP reboot keeps what was written (the copies are renamed).
+killed run left is dropped when mcserv next starts. The copy reaches the disk itself (F_FULLFSYNC on macOS, where fsync
+stops at the drive's cache) and so does its rename (written through on Windows, the folder flushed elsewhere). A
+format cut short by the end of a run (the card moved into `.qilin-mc-format-*` and the empty one not yet in its place)
+is undone when mcserv next starts, the card put back; a leftover stage is removed. The host's own clutter in a card's
+folders (`.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`) and names the card can't hold are not the game's: GetDir
+doesn't list them, the free space and GetEntSpace don't count them, a directory's seek to its end counts the entries
+GetDir lists, and Delete of a folder holding only clutter removes it with the folder (anything else in it keeps it, -6). An IOP reboot keeps what was written (the copies are renamed).
 Names the host can't store as they are (control characters, `\ / : * ? " < > |`, bytes that aren't UTF-8) are
 answered -4 (no entry).
 

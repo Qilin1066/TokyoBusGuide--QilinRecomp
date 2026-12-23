@@ -20,7 +20,7 @@ add_library(tokyobus_iop STATIC
 target_include_directories(tokyobus_iop PUBLIC
     ${CMAKE_SOURCE_DIR}/tokyobus/src
     ${CMAKE_SOURCE_DIR}/host/include)
-target_link_libraries(tokyobus_iop PUBLIC qilin_report tokyobus_wheel_core PRIVATE qilin_warnings)
+target_link_libraries(tokyobus_iop PUBLIC qilin_report tokyobus_wheel_core PRIVATE qilin_file_store qilin_warnings)
 
 # The wheel's maths and its [wheel] settings: no SDL, no IOP (part A's tokyobus_settings links it for the section).
 add_library(tokyobus_wheel_core STATIC

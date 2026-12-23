@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cstring>
 #include <ctime>
 #include <optional>
@@ -15,10 +16,12 @@
 #if defined(_WIN32)
 #include <io.h>
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
 #include "iop.hpp"
+#include "qilin/host/file_store.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 
@@ -49,28 +52,42 @@ static void host_refused(const char* what, const fs::path& path, const std::erro
 // The pending copies of files being written (memcard.hpp), beside the cards in the save folder.
 inline constexpr std::string_view kPendingPrefix = ".qilin-mc-pending-";
 
-// A file's bytes on the disk (not only in the system's cache) before it replaces a save.
+// A file's bytes on the disk (not only in the system's cache) before it replaces a save. On macOS and iOS fsync leaves
+// them in the drive's own cache, which a power cut loses: F_FULLFSYNC flushes that too (fsync where it isn't offered).
 static bool flush_to_disk(const fs::path& path) {
     std::FILE* f = qilin::open_file(path, "r+b");
     if (!f) return false;
 #if defined(_WIN32)
     const bool ok = std::fflush(f) == 0 && _commit(_fileno(f)) == 0;
 #else
-    const bool ok = std::fflush(f) == 0 && fsync(fileno(f)) == 0;
+    bool ok = std::fflush(f) == 0;
+#if defined(__APPLE__) && defined(F_FULLFSYNC)
+    const bool full = ok && fcntl(fileno(f), F_FULLFSYNC) == 0;
+#else
+    const bool full = false;
+#endif
+    ok = ok && (full || fsync(fileno(f)) == 0);
 #endif
     return std::fclose(f) == 0 && ok;
 }
 
-// On Windows a file another program has open for a moment (a virus scanner, a backup tool) refuses to be replaced:
-// tried again for a while.
-static void rename_retrying(const fs::path& from, const fs::path& to, std::error_code& ec) {
-    fs::rename(from, to, ec);
-#if defined(_WIN32)
-    for (int attempt = 0; ec && attempt < 10; ++attempt) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        fs::rename(from, to, ec);
-    }
-#endif
+// Names the host's own tools leave in a folder a player opened (Finder's .DS_Store and ._ files, Explorer's
+// Thumbs.db and desktop.ini): not the game's. The console's card never holds them, so the game neither lists them,
+// counts their space, nor is refused deleting a save folder they are in (they go with it).
+static bool host_clutter(std::string_view name) {
+    const auto same = [&](std::string_view other) {
+        return name.size() == other.size() && std::equal(name.begin(), name.end(), other.begin(), [](char a, char b) {
+                   return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+               });
+    };
+    return name == ".DS_Store" || name.starts_with("._") || same("Thumbs.db") || same("desktop.ini");
+}
+
+static bool card_name(std::string_view name);
+// A folder's entry as the game sees it: a name the card can hold, not the host's clutter.
+static bool card_entry(const fs::path& path) {
+    const std::string name = utf8_of(path.filename());
+    return card_name(name) && !host_clutter(name);
 }
 
 MemoryCards::MemoryCards(Iop& iop) : iop_(iop) {}
@@ -83,7 +100,27 @@ void MemoryCards::drop_stale_pending() const {
     std::error_code ec;
     for (fs::directory_iterator it(iop_.config().memory_cards, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code status_error;
-        if (!utf8_of(it->path().filename()).starts_with(kPendingPrefix) || !it->is_regular_file(status_error)) continue;
+        const std::string name = utf8_of(it->path().filename());
+        // A format cut short by the end of a run (format_card's ".qilin-mc-format-<tick>-<n>", the card it replaced
+        // inside as "previous") was left there for good, up to 8 MiB, and with the card folder gone in between the two
+        // renames the saves seemed lost. The game was never told it was done: the card is put back if it is gone (as
+        // a format that didn't happen), and the leftover removed.
+        if (name.starts_with(".qilin-mc-format-") && it->is_directory(status_error) && !status_error) {
+            const fs::path card = card_folder(0), previous = it->path() / "previous";
+            if (fs::symlink_status(card, status_error).type() == fs::file_type::not_found &&
+                fs::is_directory(fs::symlink_status(previous, status_error))) {
+                fs::rename(previous, card, status_error);
+                if (status_error) {
+                    rt::log("IOP: memory card: a format cut short left the card in %s, which can't be put back: %s",
+                            utf8_of(previous).c_str(), status_error.message().c_str());
+                    continue;
+                }
+                rt::log("IOP: memory card: a format cut short in an earlier run was undone (the card was put back)");
+            }
+            if (fs::exists(card, status_error) || !fs::exists(previous, status_error)) fs::remove_all(it->path(), status_error);
+            continue;
+        }
+        if (!name.starts_with(kPendingPrefix) || !it->is_regular_file(status_error)) continue;
         rt::log("IOP: memory card: a save cut short in an earlier run was dropped (%s): the card kept the save before it",
                 utf8_of(it->path().filename()).c_str());
         fs::remove(it->path(), status_error);
@@ -155,12 +192,11 @@ bool MemoryCards::commit(Handle& h) {
     if (h.pending.empty()) return true;
     const fs::path copy = std::exchange(h.pending, {});
     const fs::path host = backing(h);
+    // The replacement itself made durable too: written through on Windows (retried while a scanner or a backup tool
+    // holds the file a moment), the folder's entry flushed elsewhere, so a power cut after the close keeps the save.
+    if (!host.empty() && flush_to_disk(copy) && qilin::host::atomic_replace_staged(copy, host)) return true;
+    host_refused("save", host.empty() ? h.host : host);
     std::error_code ec;
-    if (!host.empty() && flush_to_disk(copy)) {
-        rename_retrying(copy, host, ec);
-        if (!ec) return true;
-    }
-    host_refused("save", host.empty() ? h.host : host, ec);
     fs::remove(copy, ec);
     return false;
 }
@@ -181,6 +217,7 @@ static uint32_t clusters_of(const fs::path& dir) {
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         const auto status = it->symlink_status(ec);
         if (ec) break;
+        if (!card_entry(it->path())) continue;
         if (fs::is_directory(status)) {
             ++entries;
             used += clusters_of(it->path());
@@ -202,7 +239,7 @@ static std::optional<unsigned> spare_directory_entries(const fs::path& directory
     for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
         const auto status = it->symlink_status(ec);
         if (ec) break;
-        if (fs::is_regular_file(status) || fs::is_directory(status)) odd ^= 1;
+        if ((fs::is_regular_file(status) || fs::is_directory(status)) && card_entry(it->path())) odd ^= 1;
     }
     if (ec) return std::nullopt;
     return odd;
@@ -478,7 +515,7 @@ int32_t MemoryCards::get_dir(RpcCall& c) {
             const auto status = e.symlink_status(entry_error);
             if (entry_error || !(fs::is_directory(status) || fs::is_regular_file(status))) continue;
             Entry en{utf8_of(e.path().filename()), fs::is_directory(status), 0, e.last_write_time(entry_error)};
-            if (entry_error || !card_name(en.name)) continue;
+            if (entry_error || !card_name(en.name) || host_clutter(en.name)) continue;
             if (!en.directory) {
                 // A file being written reads as its pending copy (as sceMcRead and sceMcSeek see it), not as the
                 // save still on the disk: the game checks what it wrote by listing it before the close.
@@ -574,7 +611,7 @@ void MemoryCards::mcserv(RpcCall& c) {
             if (h->directory) {
                 pos += 2;  // "." and ".." are directory entries as well.
                 fs::directory_iterator it(host, ec), end;
-                for (; !ec && it != end; it.increment(ec)) ++pos;
+                for (; !ec && it != end; it.increment(ec)) pos += card_entry(it->path()) ? 1 : 0;
             } else {
                 const auto size = fs::file_size(host, ec);
                 if (!ec) pos = size > UINT32_MAX ? 0 : pos + static_cast<int64_t>(size);
@@ -666,7 +703,7 @@ void MemoryCards::mcserv(RpcCall& c) {
         result(kMcOk);
         return;
     }
-    case 0x0C: {  // sceMcChdir: name param {port, slot, -, -, EE buffer for the new directory, name}
+    case 0x0C: {  // sceMcChdir: name param {port, slot, -, -, EE buffer for the current directory, name}
         const unsigned port = c.arg(0);
         if (!inserted(port, c.arg(4))) { result(kMcNoCard); return; }
         std::string path;
@@ -674,9 +711,11 @@ void MemoryCards::mcserv(RpcCall& c) {
             result(kMcNoEntry);
             return;
         }
+        // libmc's currentDir: the directory before the change (the game goes back to it with a second sceMcChdir).
         if (const uint32_t buf = c.arg(0x10)) {
-            if (!Iop::ee_range(buf, static_cast<uint32_t>(path.size() + 1))) { result(kMcDenied); return; }
-            std::vector<uint8_t> bytes(path.begin(), path.end());
+            const std::string& before = cwd_[port];
+            if (!Iop::ee_range(buf, static_cast<uint32_t>(before.size() + 1))) { result(kMcDenied); return; }
+            std::vector<uint8_t> bytes(before.begin(), before.end());
             bytes.push_back(0);
             c.ee_write(buf, bytes);
         }
@@ -732,10 +771,25 @@ void MemoryCards::mcserv(RpcCall& c) {
         if (!resolve(port, c.str(0x14, 1024), path) || path == "/") { result(kMcNoEntry); return; }
         const fs::path host = host_of(port, path);
         if (!fs::exists(host, ec)) { result(kMcNoEntry); return; }
-        if (fs::is_directory(host, ec) && !fs::is_empty(host, ec)) { result(kMcNotEmpty); return; }
+        // A folder holding only the host's clutter (memcard.cpp's host_clutter) is empty to the game: that goes with
+        // it. Anything else in it, a save or a file the card can't name, keeps it (-6).
+        const bool directory = fs::is_directory(host, ec);
+        std::vector<fs::path> clutter;
+        if (directory) {
+            bool other = false;
+            for (fs::directory_iterator it(host, ec), end; !ec && it != end; it.increment(ec)) {
+                std::error_code status_error;
+                if (host_clutter(utf8_of(it->path().filename())) && !it->is_directory(status_error) && !status_error)
+                    clutter.push_back(it->path());
+                else
+                    other = true;
+            }
+            if (ec || other) { result(ec ? kMcDenied : kMcNotEmpty); return; }
+        }
         for (const auto& [fd, h] : handles_)
             if (h.host == host) { result(kMcDenied); return; }
         if (!changing()) { result(kMcDenied); return; }
+        for (const fs::path& junk : clutter) fs::remove(junk, ec);
         if (fs::remove(host, ec)) {
             result(kMcOk);
             return;

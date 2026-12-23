@@ -175,7 +175,9 @@ std::optional<DiscFile> Disc::find(std::string_view path) {
         if (!cur->directory) return std::nullopt;
         const DiscFile* next = nullptr;
         for (const DiscFile& f : list(*cur)) {
-            if (same_name(f.name, part) && (!version || *version == f.version)) {
+            // A record written without a version (some image tools leave ";1" off) is version 1, as sceCdSearchFile
+            // reports it: "SYSTEM.CNF;1" finds it.
+            if (same_name(f.name, part) && (!version || *version == (f.version ? f.version : 1))) {
                 next = &f;
                 break;
             }

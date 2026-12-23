@@ -211,6 +211,7 @@ fs::path make_iso(const fs::path& dir, bool raw_mode2 = false) {
     dir_record(mods, off, 21, kSectorSize, true, std::string(1, '\0'));
     dir_record(mods, off, 20, kSectorSize, true, std::string(1, '\1'));
     dir_record(mods, off, 25, 100, false, "PADMAN.IRX;1");
+    dir_record(mods, off, 25, 100, false, "NOVER.BIN");  // written without a version
     size_t poff = 156 - 0;
     std::vector<uint8_t> rootrec(kSectorSize);
     off = 0;
@@ -255,7 +256,7 @@ void test_disc(const fs::path& iso) {
     if (root) {
         auto two_sectors = *root;
         two_sectors.size = 2 * kSectorSize;
-        CHECK(d.list(two_sectors).size() == 4);
+        CHECK(d.list(two_sectors).size() == 5);  // the root's three and the next sector's two files
         two_sectors.size = kSectorSize + 69;
         CHECK(d.list(two_sectors).empty());
     }
@@ -266,6 +267,7 @@ void test_disc(const fs::path& iso) {
     CHECK(!d.find("cdrom0:\\DATA.BIN;3") && !d.find("cdrom0:\\DATA.BIN;1/other"));
     const auto m = d.find("\\MODULES\\PADMAN.IRX");
     CHECK(m && m->lsn == 25);
+    CHECK(d.find("\\MODULES\\NOVER.BIN;1") && d.find("cdrom0:\\MODULES\\NOVER.BIN") && !d.find("\\MODULES\\NOVER.BIN;2"));
     CHECK(!d.find("\\NOPE.BIN"));
     CHECK(!d.find("\\DATA.BIN\\X"));
     CHECK(!d.find("\\DATA.BIN\\"));
@@ -583,8 +585,9 @@ void test_memcard(const fs::path& work) {
     std::memcpy(ee.ram.data() + 0x00250000 + 0x20, "SAVE2.DAT", 10);
     CHECK(call(0xE, name(0, 0x10, "/BISLPM-65982/save2.dat", 0x00250000)) == kMcOk && host_name() == "SAVE2.DAT");
     // ChDir and relative names.
+    // sceMcChdir's buffer receives the directory before the change (libmc's currentDir).
     CHECK(call(0xC, name(0, 0, "/BISLPM-65982", 0x00260000)) == kMcOk);
-    CHECK(std::string(reinterpret_cast<const char*>(ee.ram.data() + 0x00260000)) == "/BISLPM-65982");
+    CHECK(std::string(reinterpret_cast<const char*>(ee.ram.data() + 0x00260000)) == "/");
     const int32_t before_rename = call(2, name(0, 1, "SAVE2.DAT"));
     CHECK(before_rename >= 0);
     std::memset(ee.ram.data() + 0x00250000, 0, 64);
@@ -597,6 +600,29 @@ void test_memcard(const fs::path& work) {
     CHECK(call(0xF, name(0, 0, "SAVE2.DAT")) == kMcOk);
     CHECK(call(0xF, name(0, 0, "../MOVED")) == kMcOk);
     CHECK(fs::is_empty(work / "cards" / "card0"));
+
+    // The host's clutter in a save folder (Finder's .DS_Store and ._ files, Explorer's Thumbs.db): not listed, not
+    // counted as used, and the folder deletes with it; a file the game can't name keeps the folder.
+    CHECK(call(0xC, name(0, 0, "/")) == kMcOk);
+    CHECK(call(2, name(0, 0x40, "/CLUTTER")) == kMcOk);
+    const fs::path cluttered = work / "cards" / "card0" / "CLUTTER";
+    call(1, words({0, 0, 0, 1, 1, 1, 0, kRecord}, 0x30));
+    const uint32_t free_tidy = ee.r32(kRecord + 4);
+    std::ofstream(cluttered / ".DS_Store", std::ios::binary) << std::string(6148, 'x');
+    std::ofstream(cluttered / "._ICON.SYS", std::ios::binary) << "apple double";
+    std::ofstream(cluttered / "thumbs.db", std::ios::binary) << "explorer";
+    call(1, words({0, 0, 0, 1, 1, 1, 0, kRecord}, 0x30));
+    const uint32_t free_cluttered = ee.r32(kRecord + 4);
+    CHECK(call(0xD, name(0, 0, "/CLUTTER/*", 0x00240000, 8)) == 2);  // "." and ".." only
+    CHECK(call(0x12, name(0, 0, "/CLUTTER")) == 0);                  // "." and ".." fill its cluster
+    CHECK(free_cluttered == free_tidy);
+    CHECK(call(0xF, name(0, 0, "/CLUTTER")) == kMcOk && !fs::exists(cluttered));
+    CHECK(call(2, name(0, 0x40, "/CLUTTER")) == kMcOk);
+    const std::string unnamable(40, 'L');  // longer than a card's 32-byte names
+    std::ofstream(cluttered / unnamable, std::ios::binary) << "the player's";
+    CHECK(call(0xD, name(0, 0, "/CLUTTER/*", 0x00240000, 8)) == 2);
+    CHECK(call(0xF, name(0, 0, "/CLUTTER")) == kMcNotEmpty && fs::exists(cluttered / unnamable));
+    fs::remove_all(cluttered);
 
     CHECK(call(0xC, name(0, 0, "/")) == kMcOk);
     const fs::path root = work / "cards" / "card0";
@@ -836,6 +862,25 @@ void test_memcard_pending(const fs::path& work) {
         FakeEe ee(cfg);
         ee.iop->load_module("cdrom0:\\MODULES\\MCSERV.IRX", "");
         CHECK(pending_files() == 0 && file_text(root / "SAVE") == "second!!");
+    }
+
+    // A format cut short between its two renames (the card moved into the format's stage, the empty one not yet in
+    // its place): the card is put back when mcserv next starts, as a format that didn't happen, and the stage goes.
+    const fs::path stage = cfg.memory_cards / ".qilin-mc-format-1-0";
+    fs::create_directories(stage / "empty");
+    fs::rename(root, stage / "previous");
+    {
+        FakeEe ee(cfg);
+        ee.iop->load_module("cdrom0:\\MODULES\\MCSERV.IRX", "");
+        CHECK(file_text(root / "SAVE") == "second!!" && !fs::exists(stage));
+    }
+    // One left beside a card that is there (cut short after the second rename): removed, the card untouched.
+    fs::create_directories(stage / "previous");
+    std::ofstream(stage / "previous" / "OLD", std::ios::binary) << "replaced";
+    {
+        FakeEe ee(cfg);
+        ee.iop->load_module("cdrom0:\\MODULES\\MCSERV.IRX", "");
+        CHECK(file_text(root / "SAVE") == "second!!" && !fs::exists(stage));
     }
 }
 

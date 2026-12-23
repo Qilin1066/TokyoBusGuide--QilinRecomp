@@ -27,6 +27,7 @@
 #include <process.h>
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -71,6 +72,30 @@ void rename_retrying(const fs::path& from, const fs::path& to, std::error_code& 
 #endif
 }
 
+// A descriptor's data on the disk itself: on macOS and iOS fsync leaves it in the drive's own cache, which a power cut
+// loses; F_FULLFSYNC flushes that too (fsync where the file system doesn't offer it).
+#if !defined(_WIN32)
+bool sync_descriptor(int fd) {
+#if defined(__APPLE__) && defined(F_FULLFSYNC)
+    if (fcntl(fd, F_FULLFSYNC) == 0) return true;
+#endif
+    return fsync(fd) == 0;
+}
+#endif
+
+// A folder's entries on the disk (a copy renamed into the history, a card swapped by a restore): a rename is only in
+// the system's cache until then, so a power cut could take a copy back out of the history. Windows has nothing to do.
+void sync_folder(const fs::path& folder) {
+#if !defined(_WIN32)
+    const int fd = open(folder.c_str(), O_RDONLY | O_DIRECTORY);
+    if (fd < 0) return;
+    (void)sync_descriptor(fd);
+    close(fd);
+#else
+    (void)folder;
+#endif
+}
+
 // One file copied and flushed to the disk, its modification time kept (the card's dates are its files').
 bool copy_file_flushed(const fs::path& from, const fs::path& to, uintmax_t& remaining, std::string& error) {
     std::FILE* in = qilin::open_file(from, "rb");
@@ -95,7 +120,7 @@ bool copy_file_flushed(const fs::path& from, const fs::path& to, uintmax_t& rema
 #if defined(_WIN32)
     ok = ok && _commit(_fileno(out)) == 0;
 #else
-    ok = ok && fsync(fileno(out)) == 0;
+    ok = ok && sync_descriptor(fileno(out));
 #endif
     std::fclose(in);
     ok = std::fclose(out) == 0 && ok;
@@ -292,6 +317,7 @@ bool snapshot_card(const fs::path& data, fs::path& snapshot, std::string& error)
     if (!copy_tree(card, temporary, remaining, error)) return false;
     fs::rename(temporary, destination, ec);
     if (ec) return fail(error, "cannot keep the card's copy", ec);
+    sync_folder(dir);
     snapshot = std::move(destination);
     error.clear();
     return true;
@@ -642,6 +668,7 @@ bool apply_save_restore(const fs::path& data, std::string& error) {
         }
     }
     rename_retrying(staged, card, ec);
+    sync_folder(card.parent_path());
     if (ec) {
         const auto reason = ec;
         if (preparation.had_card) {
