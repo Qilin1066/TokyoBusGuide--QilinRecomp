@@ -296,6 +296,46 @@ void apply_script(const Script& script, double seconds, PadState& pad) {
     frame_tools::apply_timed_presses(script.timed, seconds, pad);
     script.events.apply(g_clock_ticks.load(std::memory_order_relaxed), pad);
 }
+// TOKYOBUS_POKE=<address>=<byte>@<picture>[,...] (a development aid for scripted test runs, not a setting; address and
+// byte in hex): the byte written into the EE's RAM once the picture clock reaches the picture. It reaches screens a
+// short run can't, for their shots: tbg2's scene manager takes its next scene from 0x2a6796 (docs/machine.md).
+// (Written from the host's thread while the EE runs: the game may see it a frame late.)
+struct Poke {
+    uint32_t address = 0;
+    uint8_t value = 0;
+    uint64_t at = 0;
+    bool done = false;
+};
+std::vector<Poke> g_pokes;
+uint8_t* g_poke_ram = nullptr;
+void read_pokes() {
+    const char* text = std::getenv("TOKYOBUS_POKE");
+    if (!text) return;
+    const std::string_view all = text;
+    size_t from = 0;
+    while (from <= all.size()) {
+        const size_t comma = std::min(all.find(',', from), all.size());
+        const std::string item(all.substr(from, comma - from));
+        from = comma + 1;
+        if (item.empty()) continue;
+        unsigned long address = 0, value = 0;
+        unsigned long long at = 0;
+        char rest = 0;
+        if (std::sscanf(item.c_str(), "%lx=%lx@%llu%c", &address, &value, &at, &rest) != 3 || address >= qilin::rt::ee::kRamSize || value > 0xff)
+            qilin::rt::fatal("TOKYOBUS_POKE: \"%s\" is not <address>=<byte>@<picture> (hex, hex, a whole number; the address in RAM)", item.c_str());
+        g_pokes.push_back({static_cast<uint32_t>(address), static_cast<uint8_t>(value), at, false});
+    }
+}
+void apply_pokes() {
+    if (!g_poke_ram) return;
+    const uint64_t tick = g_clock_ticks.load(std::memory_order_relaxed);
+    for (Poke& p : g_pokes) {
+        if (p.done || tick < p.at) continue;
+        g_poke_ram[p.address] = p.value;
+        p.done = true;
+        qilin::rt::log("TOKYOBUS_POKE: 0x%x = 0x%02x at picture %llu", p.address, p.value, static_cast<unsigned long long>(tick));
+    }
+}
 // TOKYOBUS_PICTURES's end: true once (the run is to end now).
 bool end_reached(double wall) {
     if (!g_end_picture) return false;
@@ -582,6 +622,8 @@ int run(int argc, char** argv) {
     FaultContext fc;
     fc.guest_base = m.ram();
     if (env_on("TOKYOBUS_SHOT_RAM")) g_shot_ram = m.ram();
+    read_pokes();
+    if (!g_pokes.empty()) g_poke_ram = m.ram();
     fc.guest_size = qilin::rt::ee::kRamSize;
     fc.functions = std::span<const qilin::rt::ee::FunctionEntry>(kEeFunctions, kEeFunctionCount);
     report_faults(fc);
@@ -1047,6 +1089,7 @@ int run(int argc, char** argv) {
             const bool block_pad = menu_open || !display.focused() || display.gameplay_input_blocked();
             PadState pad = block_pad ? PadState{} : compose(controls, in);
             if (!menu_open) apply_script(script, t, pad);
+            apply_pokes();
             iop.pads().set_input(0, pad);
             // The steering wheel (docs/wheels.md): tbg2's own LGDEV, or as the pad.
             const auto now = std::chrono::steady_clock::now();
@@ -1184,6 +1227,7 @@ int run(int argc, char** argv) {
             const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             PadState pad;
             apply_script(script, t, pad);
+            apply_pokes();
             {
                 const std::lock_guard lk(g_iop_mutex);
                 iop.pads().set_input(0, pad);

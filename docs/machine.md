@@ -272,6 +272,17 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   GS's thread, written on threads of their own (waited for at the run's end): written on the GS's thread, each 32 MiB
   file held the GS long enough for the game to drop frames, and a scripted run with the dumps went to other screens
   than the same script without them (tbg1's Practice script ended in the passengers' talk instead of driving).
+- `TOKYOBUS_POKE=<address>=<byte>@<picture>[,...]` (address and byte in hex): the byte written into RDRAM once the
+  picture clock reaches the picture, for test shots of screens a short run doesn't reach. It is written from the
+  host's thread while the EE runs. tbg2's scene manager (2026-12-23, from the EE code) is at 0x2a6790: +4 its state,
+  +5 the current scene, +6 the next one asked for (−1 none); scenes are registered by id with a name and four
+  callbacks (0x1398f0) and asked for by 0x139690. Ids: Boot 3, Logo 4, Title 5, NewGame 6, Game 7, GameResult 8,
+  Option 9, Save 10, Load 11, NowLoading 13, ModeSelect 14, DriverMode 18 (the driver mode's menu), CarSelect 19,
+  SetGame 25, SetSound 30, BusStop 34. A poke of the next scene alone does not change the scene: the manager waits for
+  the screen's fade (0x188690, floats at 0x1d1605c/0x1d16060) that the asking code starts. The pause menu's
+  リタイア goes back to DriverMode, not to the results; GameResult is asked for only at a course's end (0x14c0a8).
+  CarSelect's first confirm opens the control-type dialog (ノーマル / シンプル, 0x155e30) in the driver mode (0) and
+  mode 6; `run_smoke.ps1 -Mode Tbg2Drive`'s presses open it at about picture 2200 and take ノーマル at 2260.
 - `TOKYOBUS_VU_DUMP=<file>`: VU micro memory written to the file when no translation matches it.
 - `-DTOKYOBUS_HOST_SYMBOLS=ON` (MSVC) with `TOKYOBUS_PROFILE=1`: the guest threads and the clock thread are sampled and
   the log names the lifted functions they spend their time in (`ee_00145098`): where a thread that stopped making
