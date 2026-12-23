@@ -271,7 +271,11 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   `<prefix>_<picture>.ram` beside its `.bmp`, to compare a game's state between pictures of one run. Copied on the
   GS's thread, written on threads of their own (waited for at the run's end): written on the GS's thread, each 32 MiB
   file held the GS long enough for the game to drop frames, and a scripted run with the dumps went to other screens
-  than the same script without them (tbg1's Practice script ended in the passengers' talk instead of driving).
+  than the same script without them (tbg1's Practice script ended in the passengers' talk instead of driving). The
+  pictures are written the same way (2026-12-23): each write ends with a flush to the disk, and behind the dumps' flushes
+  a picture took up to 1.6 s, the GS fell behind the game's picture clock and a tbg2 run at 4:3 with dumps every 10
+  pictures stopped with "requested pictures were not captured". The run's end also counts a picture saved as progress,
+  so a renderer still working through its frames is given its five seconds from its last shot.
 - `TOKYOBUS_POKE=<address>=<byte>@<picture>[,...]` (address and byte in hex): the byte written into RDRAM once the
   picture clock reaches the picture, for test shots of screens a short run doesn't reach. It is written from the
   host's thread while the EE runs. tbg2's scene manager (2026-12-23, from the EE code) is at 0x2a6790: +4 its state,
@@ -281,6 +285,10 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   SetGame 25, SetSound 30, BusStop 34. A poke of the next scene alone does not change the scene: the manager waits for
   the screen's fade (0x188690, floats at 0x1d1605c/0x1d16060) that the asking code starts. The pause menu's
   リタイア goes back to DriverMode, not to the results; GameResult is asked for only at a course's end (0x14c0a8).
+  The fade's state (0x188690): speed (0x1d16060) below 0 is 2, above 0 is 4; at 0 the level (0x1d1605c) at or below 0
+  is 1, under 90.0 is 0, else 3. So the results can be reached for a test shot: `2a6796=08` with the level 90.0
+  (`1d1605c..f` = 00 00 b4 42) and the speed 0 (`1d16060..3` = 00), all at one picture, while driving (picture 3800 of
+  `Tbg2Drive`'s presses): GameResult shows (all points 0). At 21:9 it stays whole in the middle 4:3, as a menu.
   CarSelect's first confirm opens the control-type dialog (ノーマル / シンプル, 0x155e30) in the driver mode (0) and
   mode 6; `run_smoke.ps1 -Mode Tbg2Drive`'s presses open it at about picture 2200 and take ノーマル at 2260.
 - `TOKYOBUS_VU_DUMP=<file>`: VU micro memory written to the file when no translation matches it.

@@ -214,47 +214,48 @@ frame_tools::ShotSchedule g_shot_schedule;
 // TOKYOBUS_PICTURES=<n>: the run ends (exit 0) once the picture clock reaches n and the shots asked for are taken, with
 // "TOKYOBUS_PICTURES: reached <n>" in the log (tools/check/run_smoke.ps1 looks for it).
 uint64_t g_end_picture = 0;
-void publish_shot(std::string_view bmp, uint64_t n, bool preserve_existing = false) {
+// The shots' files (pictures and TOKYOBUS_SHOT_RAM's dumps) are written on threads of their own, never on the GS's:
+// each write ends with a flush to the disk, and with 32 MiB dumps going to the same disk a picture's 0.8 MB waited
+// behind them for up to 1.6 s, the GS fell that far behind the game (whose picture clock ran on, so later shots were
+// taken late, of older frames) and the run ended with "requested pictures were not captured" (tbg2 at 4:3 with dumps
+// every 10 pictures, 2026-12-23). finish_shot_writes() waits for them before the run ends.
+std::mutex g_shot_writes_mutex;
+std::vector<std::thread> g_shot_writes;
+std::filesystem::path shot_path(uint64_t n, const char* extension) {
     char suffix[32];
-    std::snprintf(suffix, sizeof suffix, "_%05llu.bmp", static_cast<unsigned long long>(n));
+    std::snprintf(suffix, sizeof suffix, "_%05llu.%s", static_cast<unsigned long long>(n), extension);
     auto path = g_shots;
     path += suffix;
-    const bool written = preserve_existing
-        ? !qilin::host::atomic_write_unique(path, [&](std::FILE* f) { return std::fwrite(bmp.data(), 1, bmp.size(), f) == bmp.size(); }).empty()
-        : qilin::host::atomic_write(path, bmp);
-    if (!written)
+    return path;
+}
+void write_shot_later(std::filesystem::path path, std::string data) {
+    const std::lock_guard lk(g_shot_writes_mutex);
+    g_shot_writes.emplace_back([file = std::move(path), bytes = std::move(data)] {
+        if (!qilin::host::atomic_write(file, bytes)) qilin::rt::fatal("TOKYOBUS_SHOTS: can't write %s", qilin::utf8_path(file).c_str());
+    });
+}
+void finish_shot_writes() {
+    std::vector<std::thread> writes;
+    {
+        const std::lock_guard lk(g_shot_writes_mutex);
+        writes.swap(g_shot_writes);
+    }
+    for (std::thread& w : writes) w.join();
+}
+#if defined(TOKYOBUS_WINDOW)
+// A window shot (TOKYOBUS_MENU's window_shot), written at once beside any of the same name.
+void publish_window_shot(std::string_view bmp, uint64_t n) {
+    const auto path = shot_path(n, "bmp");
+    if (qilin::host::atomic_write_unique(path, [&](std::FILE* f) { return std::fwrite(bmp.data(), 1, bmp.size(), f) == bmp.size(); }).empty())
         qilin::rt::fatal("TOKYOBUS_SHOTS: can't write %s", qilin::utf8_path(path).c_str());
 }
+#endif
 
 // TOKYOBUS_SHOT_RAM=1 (with TOKYOBUS_SHOT_AT): with each picture saved, RDRAM to <prefix>_<picture>.ram too (32 MiB
 // each), so that a game's state can be compared between pictures of one run (copied while the EE runs on: a word or
 // two may be one frame newer than the rest). Set by run() once the machine exists. The copy is taken on the thread
-// that saves the picture (the GS's); the file is written on a thread of its own, so the GS doesn't wait for the disk
-// (it did: each 32 MiB write held the GS, the game dropped frames and a scripted run's presses landed on other
-// screens than without the dumps). finish_ram_writes() waits for them before the run ends.
+// that saves the picture (the GS's), the file written later as the pictures are.
 const uint8_t* g_shot_ram = nullptr;
-std::mutex g_ram_writes_mutex;
-std::vector<std::thread> g_ram_writes;
-void publish_ram(uint64_t n) {
-    if (!g_shot_ram) return;
-    char suffix[32];
-    std::snprintf(suffix, sizeof suffix, "_%05llu.ram", static_cast<unsigned long long>(n));
-    auto path = g_shots;
-    path += suffix;
-    std::string copy(reinterpret_cast<const char*>(g_shot_ram), qilin::rt::ee::kRamSize);
-    const std::lock_guard lk(g_ram_writes_mutex);
-    g_ram_writes.emplace_back([path, data = std::move(copy)] {
-        if (!qilin::host::atomic_write(path, data)) qilin::rt::fatal("TOKYOBUS_SHOT_RAM: can't write %s", qilin::utf8_path(path).c_str());
-    });
-}
-void finish_ram_writes() {
-    std::vector<std::thread> writes;
-    {
-        const std::lock_guard lk(g_ram_writes_mutex);
-        writes.swap(g_ram_writes);
-    }
-    for (std::thread& w : writes) w.join();
-}
 
 template<class ReadPicture>
 void save_due_shots(uint64_t presented, ReadPicture read) {
@@ -269,8 +270,8 @@ void save_due_shots(uint64_t presented, ReadPicture read) {
     const std::string bmp = frame_tools::encode_bmp(rgba, width, height);
     if (bmp.empty()) return;  // Leave the requests pending for the next valid render.
     do {
-        publish_shot(bmp, *key);
-        publish_ram(*key);
+        write_shot_later(shot_path(*key, "bmp"), bmp);
+        if (g_shot_ram) write_shot_later(shot_path(*key, "ram"), std::string(reinterpret_cast<const char*>(g_shot_ram), qilin::rt::ee::kRamSize));
         g_shot_schedule.saved(*key);
         key = g_shot_schedule.due(tick, periodic, g_shot_every);
     } while (key);
@@ -344,11 +345,15 @@ bool end_reached(double wall) {
     if (g_shot_schedule.pending()) {
         // Allow the clock to reach later requested pictures. Once it stalls or reaches the last
         // request, give the renderer five seconds to provide the missing readbacks.
+        // (A shot saved is progress too: the clock reaches the last request before a renderer still behind the game
+        // has taken them, and five seconds from there declared one still working through its frames stuck.)
         static double last_progress_at = wall;
         static uint64_t last_progress = 0;
+        static size_t last_saved = 0;
         const uint64_t progress = std::min(tick, g_shot_schedule.last_exact());
-        if (progress > last_progress) {
-            last_progress = progress;
+        const size_t saved = g_shot_schedule.saved_count();
+        if (progress > last_progress || saved > last_saved) {
+            last_progress = progress, last_saved = saved;
             last_progress_at = wall;
         }
         if (wall - last_progress_at < 5.0) return false;
@@ -1007,7 +1012,7 @@ int run(int argc, char** argv) {
                     display.read_window_next([key](std::vector<uint8_t> rgba, uint32_t w, uint32_t h) {
                         const auto bmp = frame_tools::encode_bmp(rgba, w, h);
                         if (bmp.empty()) qilin::rt::log("TOKYOBUS_MENU: window_shot: no valid window image was read");
-                        else publish_shot(bmp, key, true);
+                        else publish_window_shot(bmp, key);
                     });
                     ++menu_next;
                     continue;
@@ -1268,7 +1273,7 @@ int run(int argc, char** argv) {
                    static_cast<unsigned long long>(window_presents), static_cast<unsigned long long>(st.syscalls), static_cast<unsigned long long>(st.interrupts),
                    static_cast<unsigned long long>(st.lent), static_cast<unsigned long long>(st.iop_lent));
     host_profile_report();
-    finish_ram_writes();
+    finish_shot_writes();
     trace::write();  // (a run that ended before TOKYOBUS_TRACE's last blank: what was recorded)
     if (const auto path = qilin::env_path("TOKYOBUS_RAM_AT_EXIT"); !path.empty()) {
         const std::string_view ram(reinterpret_cast<const char*>(m.ram()), qilin::rt::ee::kRamSize);

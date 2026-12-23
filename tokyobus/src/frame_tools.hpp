@@ -87,6 +87,7 @@ public:
     void saved(uint64_t key);
     bool pending() const;
     uint64_t last_exact() const { return exact_.empty() ? 0 : exact_.back(); }
+    size_t saved_count() const { return next_.load(std::memory_order_acquire); }  // exact pictures saved so far
 private:
     std::vector<uint64_t> exact_;
     std::atomic<size_t> next_{0};
