@@ -310,6 +310,52 @@ int main() {
         CHECK(px(*g, 230, 181) == 0 && px(*g, 250, 181) == 0, "widescreen: 2D off the screen stays off it");
     }
 
+    // A line of text with the HUD at the edges (tbg2's NEXT readout, torn in two at 21:9: "183.1" at the left edge,
+    // "5m" by the speedometer): glyphs (textured, 4 wide, 6 high) side by side from x 72 to 92, the first in the left
+    // third, the last in the middle third, are placed as one piece about the left edge as the first glyph is (72..92 ->
+    // 54..69; the last alone would go about the middle, 98..101). A glyph far from the line's end is placed by itself.
+    {
+        auto g = std::make_unique<Gs>();
+        setup(*g);
+        g->options.widescreen = 4.0f / 3.0f;
+        g->options.flat_paths = true;
+        g->options.hud = 1;
+        g->write_register(0x50, uint64_t(0x2000) << 32 | uint64_t(1) << 48 | uint64_t(PSMCT32) << 56);
+        g->write_register(0x51, 0);
+        g->write_register(0x52, 4 | uint64_t(4) << 32);
+        g->write_register(0x53, 0);
+        std::vector<U128> img;
+        U128 itag{};
+        itag.d[0] = 4 | uint64_t(1) << 15 | uint64_t(2) << 58;
+        img.push_back(itag);
+        for (int i = 0; i < 4; ++i) {
+            U128 d{};
+            for (int k = 0; k < 4; ++k) d.w[k] = 0x80FFFFFFu;
+            img.push_back(d);
+        }
+        g->gif_path(3, img);
+        g->write_register(0x06, uint64_t(0x2000) | uint64_t(1) << 14 | uint64_t(PSMCT32) << 20 | uint64_t(2) << 26 |
+                                    uint64_t(2) << 30 | uint64_t(1) << 34 | uint64_t(1) << 35);
+        // A street first (widened 3D across the screen through PATH1): what follows is the driving HUD.
+        std::vector<U128> q;
+        U128 tag{};
+        tag.d[0] = 5 | uint64_t(1) << 15 | uint64_t(0) << 58 | uint64_t(1) << 60;
+        tag.d[1] = 0xE;
+        q.push_back(tag);
+        auto ad = [&](uint32_t reg, uint64_t v) { U128 x{}; x.d[0] = v; x.d[1] = reg; q.push_back(x); };
+        ad(0x00, 3);
+        ad(0x01, rgbaq(0, 0, 255, 0x80));
+        ad(0x05, xyz(0, 230, 0));
+        ad(0x05, xyz(256, 230, 0));
+        ad(0x05, xyz(0, 238, 0));
+        g->gif_path(1, q);
+        for (int x = 72; x < 92; x += 4) sprite(*g, x, 100, x + 4, 106, 0, rgbaq(0, 0, 0, 0x80), 6 | 1 << 4 | 1 << 8);
+        CHECK(px(*g, 55, 103) == 0x80FFFFFF && px(*g, 68, 103) == 0x80FFFFFF, "widescreen: a line of text placed as one piece");
+        CHECK(px(*g, 99, 103) == 0 && px(*g, 71, 103) == 0, "widescreen: no glyph of the line left about the middle");
+        sprite(*g, 200, 100, 204, 106, 0, rgbaq(0, 0, 0, 0x80), 6 | 1 << 4 | 1 << 8);  // far on: about the right edge
+        CHECK(px(*g, 215, 103) == 0x80FFFFFF && px(*g, 203, 103) == 0, "widescreen: a glyph away from the line placed by itself");
+    }
+
     // Host->local transfers (the row fast path in Gs::host_to_local) against pixel-by-pixel writes: every uploaded
     // format, odd sizes and offsets, the data split into packets at random byte counts.
     {

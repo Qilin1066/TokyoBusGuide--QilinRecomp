@@ -285,7 +285,23 @@ void Gs::decide_place(const Vertex* v, size_t n, const Context& c) {
         const bool as_menu = !hud_frame_ && (options.hud == 1 || options.hud_inset_x > 0.0f || options.hud_inset_y > 0.0f);
         if (as_menu) menu.widescreen = options.widescreen;
         const RendererOptions& o = as_menu ? menu : options;
-        if (!panel) {
+        // A glyph: textured, at most an eighth of the screen's height, at most twice as wide as high. The next glyph of
+        // the same texture on the same line (overlapping half the lower one's height), starting within one height of
+        // the last one's end, is the same text: placed as the line's first glyph was, whichever third it reaches into.
+        const uint64_t prim_bits = prmodecont_ ? prim_ : prmode_;
+        const uint32_t tbp = static_cast<uint32_t>(bits(c.tex0, 0, 14));
+        const int32_t gh = y1 - y0;
+        const bool glyph = !panel && !full_screen && bits(prim_bits, 4, 1) && gh > 0 && float(gh) <= (bottom - top) / 8.0f &&
+                           x1 - x0 <= 2 * gh;
+        const int32_t rh = run_y1_ - run_y0_, line = std::max(gh, rh);
+        const bool same_text = glyph && run_valid_ && run_tbp_ == tbp &&
+                               std::min(y1, run_y1_) - std::max(y0, run_y0_) >= std::min(gh, rh) / 2 &&
+                               x0 >= run_x1_ - line / 4 && x0 - run_x1_ <= line;
+        run_valid_ = glyph;
+        if (glyph) run_tbp_ = tbp, run_x1_ = x1, run_y0_ = y0, run_y1_ = y1;
+        if (same_text) {
+            // place_ and place_keep_ as the line's earlier glyphs had them.
+        } else if (!panel) {
             screen_top_ = top, screen_bottom_ = bottom;
             place_keep_ = !full_screen && (!options.sprite_classifier || options.sprite_classifier(x0, x1, fbp));
             place_ = hud_place(o, left, right, top, bottom, x0, x1, y0, y1);
@@ -751,6 +767,7 @@ void Gs::hsync() { raise(kHsint); }
 
 void Gs::vsync() {
     flush_pending();
+    run_valid_ = false;  // (a line of text doesn't go on into the next frame)
     field_ = !field_;
     bool presented = false;
     if (renderer && options.backend == RendererBackend::vulkan) {

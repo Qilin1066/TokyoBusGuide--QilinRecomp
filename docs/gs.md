@@ -125,6 +125,10 @@ SMAA/FSR/CRT looks.
   (all of the 2D in the middle 4:3), 1 edges (a sprite whose centre is in the left or right third keeps its distance
   from that edge), 2 stretched (sprites not narrowed). `hud_inset_x`/`hud_inset_y` move the sprites in the side
   thirds and the top/bottom halves in by those fractions of the picture (the settings' custom placement).
+- **A line of text is one piece** (`Gs::run_*`, 2026-12-23): a textured glyph-sized primitive (at most an eighth of
+  the screen high and twice as wide as high) of the same texture as the last, overlapping its line and starting within
+  one height of its end, is placed as the line's first glyph was. Placed glyph by glyph, tbg2's NEXT distance at 21:9
+  with `edges` was torn in two: "183.1" at the left edge, "5m" by the speedometer.
 - **Edges and insets are for the driving HUD only** (`Gs::hud_frame_`, 2026-12-23): 2D counts as HUD once widened 3D
   (PATH1, not 2D) has reached across nine tenths of the screen's width since the last 2D covering the whole screen
   (a frame's backdrop or clear, a pause's dimming); any other 2D is placed as `middle`, without insets. Before, every

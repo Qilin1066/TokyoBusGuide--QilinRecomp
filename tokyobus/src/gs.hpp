@@ -242,6 +242,13 @@ private:
     bool menu_scene_ = false;
     int32_t backdrop_x0_ = 1, backdrop_x1_ = 0, backdrop_y0_ = 1, backdrop_y1_ = 0;
     int32_t world_x0_ = 1, world_x1_ = 0;
+    // A line of text placed as one piece: a textured glyph-sized 2D primitive starting where the last one on its line
+    // ended, from the same texture, takes that one's placement. Placed glyph by glyph, tbg2's NEXT readout at 21:9 with
+    // the HUD at the edges was torn in two: "183.1" at the left edge, "5m" left by the speedometer in the middle. The
+    // run's last glyph (12.4, unplaced) and texture; run_valid_ false: none.
+    bool run_valid_ = false;
+    uint32_t run_tbp_ = 0;
+    int32_t run_x1_ = 0, run_y0_ = 0, run_y1_ = 0;
 
     // General registers.
     Context ctx_[2];
