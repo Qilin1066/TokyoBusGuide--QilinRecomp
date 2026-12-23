@@ -26,6 +26,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
   `TOKYOBUS_CLOCK=chains` times a script by Tokyo Bus Guide 2's own frames, so scripted runs are shorter and land on
   the same screens however fast the host is. `run_smoke.ps1 -Mode Tbg2Card` saves from Tokyo Bus Guide 2's Options
   and checks the card holds it.
+- Development: `TOKYOBUS_POKE=<address>=<byte>@<picture>` writes a byte into the console's memory at a picture of a
+  scripted run, to reach screens for test shots.
 - `qilin vu` reports, for each program, what is still in flight across its block boundaries and stops on a read that
   the translation would answer with a newer value than the console (neither game has one).
 - Development: `TOKYOBUS_WAV` (and `run_smoke.ps1 -CaptureAudio`) records the game's sound in headless runs too, so
@@ -34,6 +36,12 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Sound: Tokyo Bus Guide 2's music follows its sound driver's own note law: soft notes of most instruments were too
+  quiet (velocity was squared for every instrument, where most take it as it is), channels the music never sets
+  played at 100 of 127 instead of full, a pan change moved only the notes after it, bends went two semitones each way
+  whatever the instrument's range, fine tunings were read as cents, and the instruments that cut their own earlier
+  note (a group) let it ring on. When every voice is busy a released note is taken before a held one, and the new note
+  waits for the taken voice to fall quiet instead of starting over it.
 - Sound: Tokyo Bus Guide 2's music and sound effects had only four of the sound chip's voices between them, so notes
   cut each other off mid-sound (the menu music stopping dead when a sound played, a sound stopped by the music's next
   chord) and the music took the voices of the spoken streams; they have the voices the game gives them now.
