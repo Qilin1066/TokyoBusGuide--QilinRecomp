@@ -36,6 +36,13 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Sound: Tokyo Bus Guide 2's music and sound effects play at the level the game sets for its synthesizer (1.28 times
+  what they had), a music note no longer takes the voice of a sound effect still playing, and the sound effects keep
+  to their share of the voices (36), leaving the music at least eight.
+- Widescreen with the HUD at the edges: Tokyo Bus Guide 2's distance to the next stop was torn in two (the last digit
+  and "m" left by the speedometer); a line of text moves as one piece.
+- Development: `TOKYOBUS_SHOT_RAM` runs could stop with "requested pictures were not captured": the pictures are
+  written off the renderer's thread, as the memory dumps are.
 - Sound: Tokyo Bus Guide 2's music follows its sound driver's own note law: soft notes of most instruments were too
   quiet (velocity was squared for every instrument, where most take it as it is), channels the music never sets
   played at 100 of 127 instead of full, a pan change moved only the notes after it, bends went two semitones each way
