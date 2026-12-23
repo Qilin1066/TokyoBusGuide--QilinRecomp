@@ -240,6 +240,8 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   busy don't take the processor from the game's threads; the texture packs' reader and the pipeline cache's writer
   lower themselves to the lowest level within it, which is other programs' normal.
 - `TOKYOBUS_RAM_AT_EXIT=<file>`: RDRAM written to the file when the game exits or the run ends.
+- `TOKYOBUS_SHOT_RAM=1` (with `TOKYOBUS_SHOT_AT`): RDRAM also written at each of those pictures, to
+  `<prefix>_<picture>.ram` beside its `.bmp`, to compare a game's state between pictures of one run.
 - `TOKYOBUS_VU_DUMP=<file>`: VU micro memory written to the file when no translation matches it.
 - `-DTOKYOBUS_HOST_SYMBOLS=ON` (MSVC) with `TOKYOBUS_PROFILE=1`: the guest threads and the clock thread are sampled and
   the log names the lifted functions they spend their time in (`ee_00145098`): where a thread that stopped making

@@ -217,6 +217,20 @@ void publish_shot(std::string_view bmp, uint64_t n, bool preserve_existing = fal
         qilin::rt::fatal("TOKYOBUS_SHOTS: can't write %s", qilin::utf8_path(path).c_str());
 }
 
+// TOKYOBUS_SHOT_RAM=1 (with TOKYOBUS_SHOT_AT): with each picture saved, RDRAM to <prefix>_<picture>.ram too (32 MiB
+// each), so that a game's state can be compared between pictures of one run (copied while the EE runs on: a word or
+// two may be one frame newer than the rest). Set by run() once the machine exists.
+const uint8_t* g_shot_ram = nullptr;
+void publish_ram(uint64_t n) {
+    if (!g_shot_ram) return;
+    char suffix[32];
+    std::snprintf(suffix, sizeof suffix, "_%05llu.ram", static_cast<unsigned long long>(n));
+    auto path = g_shots;
+    path += suffix;
+    const std::string copy(reinterpret_cast<const char*>(g_shot_ram), qilin::rt::ee::kRamSize);
+    if (!qilin::host::atomic_write(path, copy)) qilin::rt::fatal("TOKYOBUS_SHOT_RAM: can't write %s", qilin::utf8_path(path).c_str());
+}
+
 template<class ReadPicture>
 void save_due_shots(uint64_t presented, ReadPicture read) {
     if (g_shots.empty()) return;
@@ -231,6 +245,7 @@ void save_due_shots(uint64_t presented, ReadPicture read) {
     if (bmp.empty()) return;  // Leave the requests pending for the next valid render.
     do {
         publish_shot(bmp, *key);
+        publish_ram(*key);
         g_shot_schedule.saved(*key);
         key = g_shot_schedule.due(tick, periodic, g_shot_every);
     } while (key);
@@ -541,6 +556,7 @@ int run(int argc, char** argv) {
 
     FaultContext fc;
     fc.guest_base = m.ram();
+    if (env_on("TOKYOBUS_SHOT_RAM")) g_shot_ram = m.ram();
     fc.guest_size = qilin::rt::ee::kRamSize;
     fc.functions = std::span<const qilin::rt::ee::FunctionEntry>(kEeFunctions, kEeFunctionCount);
     report_faults(fc);

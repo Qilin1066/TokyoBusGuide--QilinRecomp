@@ -16,6 +16,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - RecompLauncher: render resolution for both games, and aspect ratio for Tokyo Bus Guide, can be set from the frontend.
 - Development: `TOKYOBUS_HEADLESS=gpu` (and `run_smoke.ps1 -Headless -Gpu`) runs a game on the GPU renderer with no
   window, its pictures read back for the shots, at about the window's speed.
+- Development: `TOKYOBUS_SHOT_RAM=1` also saves the console's memory at each `TOKYOBUS_SHOT_AT` picture, beside its shot.
 
 ### Fixed
 
