@@ -142,6 +142,11 @@ narrowed x, so the wider view is clipped at the new edges, not the old ones.
   a full-screen copy or the HUD's dark strip and stays full width; the rest keep their shape.
 - Nothing on the EE is patched: the game's own culling of objects near the old edges is untouched. In the shots at
   16:9 the widened streets showed no objects missing at the sides, but that was not checked systematically.
+  Compared at fixed pictures headless (GPU renderer, the same inputs, 2026-12-23): at 16:9 MODE SELECT's blue panel
+  stays 4:3 with black at the sides, crossed by thin white lines and a corner of a blue polygon drawn there; at the
+  first stop (picture 4700) the forward view at 16:9 is not the 4:3 one widened: the dark canopy across the 4:3
+  picture's middle is missing and a grey block shows where it was. Not traced yet (a part of the 3D drawn as 2D, or
+  the game's own culling against the old edges, are the first suspects).
 - The factor follows `aspect_ratio` live (`render_changed`): 16:9 is 4/3, 21:9 16/9.
 - tbg2: not supported; the setting leaves it at 4:3. What was found and tried (SLPM-65982 1.02):
   - Its five VU1 programs share a layout. Entry 0 (MSCAL 0) multiplies the camera's matrices by the model's into

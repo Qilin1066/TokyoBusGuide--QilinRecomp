@@ -259,8 +259,12 @@ slot select (slot 1), FILE SELECT (new file), MODE SELECT, the practice menu wit
 and a practice course in the bus: the cab and passenger view with its HUD (clock, speed), passengers boarding, the
 pause menu (CONTINUE / RETIRE). On the GPU renderer headless (`TOKYOBUS_HEADLESS=gpu`, 2026-12-23) Practice reaches the bus at
 picture 3300 in under 90 s, and the Save mode's script writes the card (`BISLPM-65032BUS001`); the bus stays at its
-first stop at speed 0 with Circle held (pictures 3900-5400), its forward view a canopy and streaked blue surfaces
-that were not compared with the software renderer. Choosing RETIRE stopped at an SSD voice-stream status of handle 0 (now answered,
+first stop at speed 0 with Circle held (pictures 3900-5400): Circle is not tbg1's accelerator. Its pedals are R2 (or R1)
+and L2 (or L1) by pressure (docs/wheels.md); with the course's talk tapped through by Circle (to 5100) and R2 held
+from 5200 the bus drives off at once, 10 to 17 km/h within two seconds (the game's penalties for a sudden start and for
+doors left open: Cross shuts the doors first), and L2 brings it back to a stop (2026-12-23). The forward view at the first stop
+(a dark canopy over streaked blue glass, the camera looking up) is the same picture on the software renderer at
+picture 4700 (2026-12-23), so it is not the GPU renderer's; whether the game's camera really looks so is not known. Choosing RETIRE stopped at an SSD voice-stream status of handle 0 (now answered,
 docs/sound.md). What it took, beyond the allocator patches:
 
 - D_CTRL starts with DMAE set, as the kernel leaves it (tbg1 never writes D_CTRL; its VIF1 chains waited).
@@ -371,8 +375,9 @@ stop in runs of up to 8400 pictures. Measured (TOKYOBUS_FPS, window, GPU rendere
   frames a second than the window, so the attract starts much later in pictures.
 - Headless on the GPU renderer (`TOKYOBUS_HEADLESS=gpu`, 2026-12-23): Tbg2Drive reaches the street at picture 6000
   in about 110 s. With a scripted wheel (LGDEV, `accel`/`steer` from the start) the menus still go by the pad's
-  Circle and the stop is reached the same. At the first stop, past the departure time, neither the wheel's
-  accelerator nor the pad's Circle moves the bus: the tachometer rises with Circle held (the game reads it), the
-  speed stays 0. L2 lights the left indicator; R1 hides the mirror panel. What else
-  the departure takes (a gear, the parking brake) was not found by trying R2, L1, Square, Triangle, Select, Cross, Up and
-  Down; the scripted driving stops there. A new game writes nothing to the card up to that point.
+  Circle and the stop is reached the same. Circle is not tbg2's accelerator: its "Analog" key configuration
+  (docs/wheels.md) reads the accelerator from R1's pressure and the brake from L1's. Held from picture 8300 (once the
+  boarding is over and the doors have shut on their own), R1 drives the bus off the stop: 20 km/h at picture 8500
+  (with the game's penalty for a sudden start at full pressure), the distance to the next stop down from 184 m
+  to 153 m by 8900 (2026-12-23). R1 held from before that point does nothing (not traced further). A new game writes
+  nothing to the card up to the first stop.

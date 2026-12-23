@@ -10,7 +10,8 @@
 # Modes (tbg1 1.04):
 #   Title     the logos and the title screen.
 #   Practice  Start and Circle through the card's slot select, a new file, the mode select and the practice menu, to
-#             the bus on its practice course, then the accelerator held (circle, pressure-sensitive).
+#             the bus on its practice course, Circle through the instructor's talk, Cross to shut the doors, then
+#             the accelerator (R2's pressure): the bus drives off its first stop.
 #   Wheel     as Practice, driven by a scripted steering wheel (steer, accel: pad_wheel's DualShock mapping).
 #   Save      as Practice, then driven until the course ends and the game writes the memory card (a new file each
 #             run): checked that the card has it, and, with -DataFolder kept from an earlier run, that the card was
@@ -19,7 +20,8 @@
 #   Tbg2Title  SUCCESS, VOLTEX and the title screen.
 #   Tbg2Drive  Start, then Circle through the game select (a new game), the mascot's words, the mode select, Driver
 #              Mode's departure, the course and the bus, to the first stop (the passengers boarding), then Circle on
-#              to the doors closed and the bus at the stop's kerb, out on the street.
+#              to the doors closed and the bus at the stop's kerb, out on the street, then R1 (tbg2's accelerator)
+#              held from picture 8300: the bus drives off the stop.
 # With a window (the GPU renderer: about 60 pictures a second) unless -Headless (the software renderer: slow, a few a
 # second); -Headless -Gpu: the GPU renderer with no window (TOKYOBUS_HEADLESS=gpu), nothing shown on the desktop.
 # Silent unless -Audible: the sound goes to SDL's dummy output (SDL_AUDIO_DRIVER=dummy), which still pulls the
@@ -57,15 +59,17 @@ switch ($Mode) {
         $frames = @(150, 450, 1200)
     }
     Practice {
-        # The slot select, FILE SELECT, MODE SELECT, the menu, the bus at its first stop, then Circle held (pressure).
-        $presses = "$menus,circle@3200+600"
-        $frames = @(1800, 1900, 2000, 2100, 3300, 3800)
+        # The slot select, FILE SELECT, MODE SELECT, the menu, the bus at its first stop, the talk, the doors shut,
+        # then R2 at about half pressure (tbg1's accelerator in its default layout; Circle is never a pedal): the bus
+        # leaves the stop (straight on it meets the kerb within seconds, which ends the course).
+        $presses = "$menus,circle@3900-5100/40,cross@5150,r2=120@5300+300"
+        $frames = @(1800, 1900, 2000, 2100, 3300, 3800, 5450)
     }
     Wheel {
-        # As Practice, with a scripted wheel connected from the start (pad_wheel's mapping: the pedals on Circle and
-        # Cross, the steering on the left stick).
-        $presses = "$menus,accel=80@3200+600,steer=-40@3300+200"
-        $frames = @(2100, 3300, 3800)
+        # As Practice, with a scripted wheel connected from the start (pad_wheel's mapping: the pedals on R2 and L2,
+        # the steering on the left stick).
+        $presses = "$menus,circle@3900-5100/40,cross@5150,accel=50@5300+500,steer=-40@5400+200"
+        $frames = @(2100, 3300, 5450)
     }
     Save {
         # The menus, then the practice course driven (Circle tapped, Triangle and Start now and then) until the game
@@ -80,9 +84,11 @@ switch ($Mode) {
     }
     Tbg2Drive {
         # The title's Start, Circle through the menus to "Now Loading" (about picture 3400), the first stop's boarding,
-        # then Circle again: the doors close and the view goes out to the street behind the bus.
-        $presses = 'start@1300-1500/40,circle@1600-3300/60,circle@4200-5400/60'
-        $frames = @(1600, 3300, 4300, 6000)
+        # then Circle again: the doors close and the view goes out to the street behind the bus. R1 (the accelerator
+        # in tbg2's Analog key configuration; held earlier, before the bus is ready to leave, it does nothing) at
+        # about half pressure from picture 8300: the bus leaves the stop.
+        $presses = 'start@1300-1500/40,circle@1600-3300/60,circle@4200-5400/60,r1=120@8300+600'
+        $frames = @(1600, 3300, 4300, 6000, 8500, 8900)
     }
 }
 
