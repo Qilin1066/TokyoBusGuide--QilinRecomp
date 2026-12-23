@@ -22,6 +22,9 @@
 #              Mode's departure, the course and the bus, to the first stop (the passengers boarding), then Circle on
 #              to the doors closed and the bus at the stop's kerb, out on the street, then R1 (tbg2's accelerator)
 #              held from picture 8300: the bus drives off the stop.
+#   Tbg2Card   Start, Circle to the mode select, Options, Save, slot 1, Yes: the game writes its save to the card
+#              (checked: memcards/card0/BISLPM-65982), as Save does for tbg1 but without a course. Timed by the game's
+#              VIF1 chains (TOKYOBUS_CLOCK=chains), from a new data folder; with -Environment TOKYOBUS_SPEED=2 about 40 s.
 # With a window (the GPU renderer: about 60 pictures a second) unless -Headless (the software renderer: slow, a few a
 # second); -Headless -Gpu: the GPU renderer with no window (TOKYOBUS_HEADLESS=gpu), nothing shown on the desktop.
 # Silent unless -Audible: the sound goes to SDL's dummy output (SDL_AUDIO_DRIVER=dummy), which still pulls the
@@ -33,7 +36,7 @@ param(
     [Parameter(Mandatory)] [string] $Runtime,
     [Parameter(Mandatory)] [string] $Disc,
     [Parameter(Mandatory)] [string] $OutputDirectory,
-    [ValidateSet('Title', 'Practice', 'Wheel', 'Save', 'Tbg2Title', 'Tbg2Drive')] [string] $Mode = 'Title',
+    [ValidateSet('Title', 'Practice', 'Wheel', 'Save', 'Tbg2Title', 'Tbg2Drive', 'Tbg2Card')] [string] $Mode = 'Title',
     [ValidateRange(1, 7200)] [int] $TimeoutSeconds = 1500,
     [string] $DataFolder = '',
     [switch] $Headless,
@@ -90,6 +93,12 @@ switch ($Mode) {
         $presses = 'start@1300-1500/40,circle@1600-3300/60,circle@4200-5400/60,r1=120@8300+600'
         $frames = @(1600, 3300, 4300, 6000, 8500, 8900)
     }
+    Tbg2Card {
+        # Start (tapped until the game select), Circle to the mode select, Down three times to Options, Circle, Down
+        # four times to Save, Circle, Circle on slot 1, Left to Yes, Circle: "the save is done" (pictures by VIF1 chains).
+        $presses = 'start@1300-1900/120,circle@2000-2120/60,down@2220,down@2260,down@2300,circle@2360,down@2500,down@2540,down@2580,down@2620,circle@2700,circle@2900,left@3000,circle@3060'
+        $frames = @(2450, 3040, 3300)
+    }
 }
 
 $endPicture = $frames[-1]
@@ -118,6 +127,7 @@ foreach ($pair in @($Environment | ForEach-Object { $_ -split ';' } | Where-Obje
     $info.EnvironmentVariables[$pair.Substring(0, $eq)] = $pair.Substring($eq + 1)
 }
 $info.EnvironmentVariables['TOKYOBUS_SAVE_DIR'] = $profilePath
+if ($Mode -eq 'Tbg2Card') { $info.EnvironmentVariables['TOKYOBUS_CLOCK'] = 'chains' }
 $info.EnvironmentVariables['TOKYOBUS_SHOTS'] = Join-Path $framesPath 'frame'
 $info.EnvironmentVariables['TOKYOBUS_SHOT_AT'] = $frames -join ','
 $info.EnvironmentVariables['TOKYOBUS_PICTURES'] = [string]$endPicture
@@ -176,6 +186,11 @@ if ($Mode -eq 'Save') {
     $copies = if (Test-Path -LiteralPath $historyPath) { @(Get-ChildItem -LiteralPath $historyPath -Directory).Count } else { 0 }
     if ($hadSave -and $copies -le $copiesBefore -and $copiesBefore -lt 5) { throw "The card wasn't copied into $historyPath before it changed." }
     Write-Output "Save: $saves save(s) on the card, $copies copies in the saves' history."
+}
+if ($Mode -eq 'Tbg2Card') {
+    $save = Join-Path $cardPath 'BISLPM-65982\BISLPM-65982'
+    if (-not (Test-Path -LiteralPath $save -PathType Leaf)) { throw "The game wrote no save to $save." }
+    Write-Output "Tbg2Card: the save is on the card ($((Get-Item -LiteralPath $save).Length) bytes)."
 }
 if ($CaptureAudio) {
     $wav = [IO.File]::OpenRead($wavPath)

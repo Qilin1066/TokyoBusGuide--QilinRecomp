@@ -253,8 +253,12 @@ writes); the wheel as the DualShock 2 through padman.
 Running games: tbg1 plays (docs/machine.md). tbg2 1.02 on a complete image boots through the IOPRP300 reboot, its
 modules (LIBSD, the MOD* sound libraries, SDHD, LIBSTM, LIBPCM, LIBSND2, pad, mc, USBD, LGDEV) and the card check to
 the menus and driving (docs/machine.md, "tbg2") with no IOP call left unanswered: its sound servers' protocols were
-corrected on the way (LIBSTM's status records and scatter reads; docs/sound.md). Not exercised with tbg2: the card's
-save and load, and LGDEV with a wheel connected. Open:
+corrected on the way (LIBSTM's status records and scatter reads; docs/sound.md). tbg2's card (2026-12-23, headless,
+`run_smoke.ps1 -Mode Tbg2Card`): Options > Save on an empty card lists five free slots, "Yes" on slot 1 writes
+`BISLPM-65982/` (the save 62,544 bytes, `icon.sys` 964, `icon.ico` 33,112) and says the save is done; the list then
+shows it (total points, courses) and asks before overwriting it. In the next run Options > Load lists it beside four
+empty slots and loads it back to the mode select. Not exercised with tbg2: a save made at a course's end, and LGDEV
+with a wheel connected. Open:
 - Results whose meaning was inferred: mc "no card" -10, mkdir of an existing directory -4, mcserv 0x15 = slot count,
   padman 0x14, mcxserv's "no device", cdvd 0x80000596/0x8000059C, ROMVER's text, the LGDEV descriptor's flags and
   the paddle bits, the sign of LGDEV's forces (docs/wheels.md).
