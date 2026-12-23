@@ -114,6 +114,12 @@ void SoundSystem::set_effect(unsigned core, unsigned mode, int16_t depth_l, int1
 }
 
 void SoundSystem::call(uint32_t id, uint32_t fn, std::span<const uint8_t> send, std::span<uint8_t> receive) {
+    if (spu_.tracing()) {
+        uint32_t w[4] = {};
+        for (size_t i = 0; i < 4 && 4 * i + 4 <= send.size(); ++i)
+            w[i] = uint32_t(send[4 * i]) | uint32_t(send[4 * i + 1]) << 8 | uint32_t(send[4 * i + 2]) << 16 | uint32_t(send[4 * i + 3]) << 24;
+        spu_.trace("rpc 0x%05x fn 0x%x %08x %08x %08x %08x", id, fn, w[0], w[1], w[2], w[3]);
+    }
     for (const SoundRpcServer& s : servers_)
         if (s.id == id) return s.call(fn, send, receive);
     qilin::rt::fatal("sound: no RPC server 0x%08x", id);

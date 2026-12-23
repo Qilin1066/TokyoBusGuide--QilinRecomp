@@ -18,6 +18,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <span>
 #include <vector>
@@ -156,6 +157,19 @@ public:
 
     // For tests and the debug overlay.
     bool voice_on(unsigned core, unsigned voice) const { return cores_[core].voices[voice].adsr.phase() != Adsr::Phase::off; }
+    int32_t envelope(unsigned core, unsigned voice) const { return cores_[core].voices[voice].adsr.level(); }
+
+    // A development trace (TOKYOBUS_SOUND_TRACE, docs/machine.md): key ons (with the level a voice had, which a key
+    // on cuts), key offs, voices ended by their data's end flag, volumes and pitches written to 0 on a sounding
+    // voice, the data input's volume and clears, and the modules' commands (trace()), each line led by the output
+    // frame it happened before: the frame of TOKYOBUS_WAV's file. Null: nothing is written (the default).
+    void set_trace(std::FILE* file) { trace_ = file; }
+    bool tracing() const { return trace_ != nullptr; }
+#if defined(__GNUC__)
+    __attribute__((format(printf, 2, 3)))
+#endif
+    void trace(const char* format, ...) const;
+    uint64_t frames() const { return frames_; }
 
 private:
     struct Voice {
@@ -206,6 +220,8 @@ private:
 
     std::vector<uint8_t> ram_;
     std::array<Core, kCores> cores_;
+    std::FILE* trace_ = nullptr;
+    uint64_t frames_ = 0;  // output frames rendered
     EffectPresets presets_{};
     bool have_presets_ = false;
 };

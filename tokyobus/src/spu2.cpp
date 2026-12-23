@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
 #include <cstring>
 #include <numbers>
 
@@ -205,11 +206,27 @@ void Spu2::reset() {
     }
 }
 
+void Spu2::trace(const char* format, ...) const {
+    if (!trace_) return;
+    std::fprintf(trace_, "%llu ", static_cast<unsigned long long>(frames_));
+    va_list args;
+    va_start(args, format);
+    std::vfprintf(trace_, format, args);
+    va_end(args);
+    std::fputc('\n', trace_);
+}
+
 void Spu2::set_param(uint16_t id, uint16_t value) {
     const unsigned param = id >> 8, core = id & 1;
     Core& c = cores_[core];
     if (param <= kVolxR && !(id & 0x80)) {
         Voice& v = c.voices[voice_of(id, "sceSdSetParam")];
+        if (trace_ && value == 0 && param <= kPitch && v.adsr.phase() != Adsr::Phase::off) {
+            const uint16_t old = param == kVolL ? v.vol_l.reg() : param == kVolR ? v.vol_r.reg() : v.pitch;
+            if (old != 0)
+                trace("%s0 c%u v%u (was 0x%04x, envelope 0x%04x)", param == kPitch ? "pitch" : param == kVolL ? "voll" : "volr",
+                      core, (id >> 1) & 31u, old, static_cast<unsigned>(v.adsr.level()));
+        }
         switch (param) {
         case kVolL: v.vol_l.set(value); break;
         case kVolR: v.vol_r.set(value); break;
@@ -229,8 +246,14 @@ void Spu2::set_param(uint16_t id, uint16_t value) {
     case kEvolR: c.evol_r = static_cast<int16_t>(value); return;
     case kAvolL: c.avol_l = static_cast<int16_t>(value); return;
     case kAvolR: c.avol_r = static_cast<int16_t>(value); return;
-    case kBvolL: c.bvol_l = static_cast<int16_t>(value); return;
-    case kBvolR: c.bvol_r = static_cast<int16_t>(value); return;
+    case kBvolL:
+    case kBvolR: {
+        int16_t& bvol = param == kBvolL ? c.bvol_l : c.bvol_r;
+        if (trace_ && static_cast<int16_t>(value) != bvol)
+            trace("bvol%c c%u 0x%04x (queued %zu)", param == kBvolL ? 'l' : 'r', core, value, c.input_count);
+        bvol = static_cast<int16_t>(value);
+        return;
+    }
     default: qilin::rt::fatal("SPU2: sceSdSetParam with an unknown parameter id 0x%04x", id);
     }
 }
@@ -469,6 +492,7 @@ size_t Spu2::input_push(unsigned core, const int16_t* lr, size_t frames) {
     return frames;
 }
 void Spu2::input_clear(unsigned core) {
+    if (trace_ && cores_[core & 1].input_count) trace("input clear c%u (%zu queued dropped)", core & 1, cores_[core & 1].input_count);
     Core& c = cores_[core & 1];
     c.input_read = c.input_count = 0;
 }
@@ -507,6 +531,9 @@ void Spu2::core_tick(unsigned index, int32_t ext_l, int32_t ext_r, int32_t& out_
         for (unsigned i = 0; i < kVoices; ++i) {
             Voice& v = c.voices[i];
             if (c.kon_pending & (1u << i)) {
+                if (trace_)
+                    trace("kon c%u v%u ssa 0x%05x pitch 0x%04x adsr 0x%04x 0x%04x vol 0x%04x 0x%04x (envelope was 0x%04x)", index, i,
+                          v.ssa, v.pitch, v.adsr1, v.adsr2, v.vol_l.reg(), v.vol_r.reg(), static_cast<unsigned>(v.adsr.level()));
                 v.nax = v.ssa;
                 v.lsa_written = false;
                 v.counter = 0;
@@ -516,7 +543,11 @@ void Spu2::core_tick(unsigned index, int32_t ext_l, int32_t ext_r, int32_t& out_
                 c.endx &= ~(1u << i);
                 v.fetch_block(*this, index);
             }
-            if (c.koff_pending & (1u << i)) v.adsr.key_off();
+            if (c.koff_pending & (1u << i)) {
+                if (trace_ && v.adsr.phase() != Adsr::Phase::off)
+                    trace("koff c%u v%u envelope 0x%04x adsr2 0x%04x", index, i, static_cast<unsigned>(v.adsr.level()), v.adsr2);
+                v.adsr.key_off();
+            }
         }
         c.kon_pending = c.koff_pending = 0;
     }
@@ -554,6 +585,7 @@ void Spu2::core_tick(unsigned index, int32_t ext_l, int32_t ext_r, int32_t& out_
                     if (v.flags & kLoopRepeat) {
                         v.nax = v.lsa;
                     } else {
+                        if (trace_) trace("end c%u v%u at 0x%05x envelope 0x%04x", index, i, v.nax, static_cast<unsigned>(v.adsr.level()));
                         v.adsr.stop();
                         v.nax = (v.nax + kAdpcmBlockBytes) & (kRamBytes - 1);
                         break;
@@ -681,6 +713,7 @@ void Spu2::reverb_tick(Core& c, int32_t in_l, int32_t in_r) {
 }
 
 void Spu2::tick(int32_t& left, int32_t& right) {
+    ++frames_;
     int32_t l0 = 0, r0 = 0;
     core_tick(0, 0, 0, l0, r0);
     core_tick(1, l0, r0, left, right);  // core 0's output is core 1's external input

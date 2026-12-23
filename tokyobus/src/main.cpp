@@ -784,6 +784,24 @@ int run(int argc, char** argv) {
     // stereo), to check the game's music and sounds without listening. Headless too: the null card pulls the mixer
     // at the card's rate (TOKYOBUS_SPEED times it), so the file holds the game's own 48 kHz either way.
     WavFile wav(qilin::env_path("TOKYOBUS_WAV"));
+    // TOKYOBUS_SOUND_TRACE=<file> (a development aid): the SPU2's key ons and offs, voices ended by their data, cuts to
+    // 0 and the sound modules' commands, each with the mixer's frame (the WAV's frame), to tell what made a sound.
+    std::FILE* sound_trace = nullptr;
+    if (const auto path = qilin::env_path("TOKYOBUS_SOUND_TRACE"); !path.empty()) {
+        sound_trace = qilin::open_file(path, "w");
+        if (!sound_trace) qilin::rt::fatal("TOKYOBUS_SOUND_TRACE: can't write %s", qilin::utf8_path(path).c_str());
+        const std::lock_guard lk(sound_modules.system().lock());
+        sound_modules.system().spu().set_trace(sound_trace);
+    }
+    auto close_sound_trace = [&sound_modules, &sound_trace] {
+        if (!sound_trace) return;
+        {
+            const std::lock_guard lk(sound_modules.system().lock());
+            sound_modules.system().spu().set_trace(nullptr);
+        }
+        std::fclose(sound_trace);
+        sound_trace = nullptr;
+    };
 #if defined(TOKYOBUS_WINDOW)
     if (!env_on("TOKYOBUS_HEADLESS")) {
         qilin::host::Display::Options opt;
@@ -1116,6 +1134,7 @@ int run(int argc, char** argv) {
         sound_out.reset();
         request_pause(true);
         wav.close();
+        close_sound_trace();
     } else
 #endif
     {
@@ -1193,6 +1212,7 @@ int run(int argc, char** argv) {
 #endif
         sound_out.reset();
         wav.close();
+        close_sound_trace();
     }
     watcher.join();
     exit_code = kernel::wait_exit();

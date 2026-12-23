@@ -251,9 +251,17 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   either way; `run_smoke.ps1 -Headless -CaptureAudio`). Headless sound checks (2026-12-23, 21:9, speed 2): tbg1 boot to
   the pause (181 s of sound) and tbg2 boot to driving off the first stop (126 s): no dropouts (no 2.7 ms block silent
   between loud ones), no clipping in tbg1; tbg2 reached the SPU2's clamp in 230 samples (its menu music's loudest
-  moments, the mix over full scale before the master volume, as the console clamps it). Not yet explained: in tbg1, just
-  before a load, one 0.6 ms pulse (about 30 samples at 19195, then 0), one ADPCM block's worth; and tbg2's menu music
-  stopping from -17780 to 0 in one sample at a screen change (a stream stopped, or a voice cut with no release).
+  moments, the mix over full scale before the master volume, as the console clamps it). Both oddities found then are
+  explained and fixed (TOKYOBUS_SOUND_TRACE, 2026-12-23): tbg1's 0.6 ms pulse at 19195 was a voice stream playing its
+  VAG's padding block (`docs/sound.md`, SSD); tbg2's hard stops were LIBSND2 notes keyed on over notes still sounding,
+  its init masks having been read as its only four voices (`docs/sound.md`, LIBSND2). Pitch: tbg2's 773 PCM streams are
+  all 48 kHz mono and start at PITCH 0x1000; its HD samples' rates are 11025-48000 Hz values, notes at equal-tempered
+  steps from them (0x0eb3 = 44100 Hz, 0x1285 four semitones up); tbg1's SE banks are 22050 Hz (0x0759), its guide
+  voices and jingles 44100 Hz (0x0eb3), its BGM 48 kHz into the data input. Nothing found off.
+- `TOKYOBUS_SOUND_TRACE=<file>`: the SPU2's key ons (address, pitch, ADSR, volumes, and the level the voice had, which
+  the key on cuts), key offs, voices ended by their data's end flag, volumes or pitches written to 0 on a sounding voice,
+  the data input's volume and clears, the sound modules' RPC calls (first four words) and LIBSND2's command words, each
+  line led by the mixer's output frame: the frame of TOKYOBUS_WAV's file, so a click in the WAV is found in the trace.
 - `QILIN_PRIORITY=normal` (Windows): the process stays at normal priority. Otherwise it raises itself to above normal
   at the start (`fault.hpp`'s `run_above_background`, as the Dreamcast ports do), so other programs keeping every core
   busy don't take the processor from the game's threads; the texture packs' reader and the pipeline cache's writer
