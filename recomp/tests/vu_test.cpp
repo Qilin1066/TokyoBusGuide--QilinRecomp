@@ -170,6 +170,27 @@ void lifter() {
     const VuLifted sl = vu_lift(st);
     expect(sl.stats.flag_sets_in_flight == 1 && sl.code.find("status_ = (status_ & ~0xfu) | fs0;") != std::string::npos,
            "an FSSET under an FMAC op in flight: the op's flags land after it");
+    // Block boundaries: a DIV, then a branch that ends the block 4 cycles before Q lands; the next block's mulq
+    // reads Q at once (the translation gives it the new Q, the hardware the old): a hazard, and `qilin vu` stops on
+    // it. With a waitq first there is none, and a VF result in flight costs the successor a stall only.
+    const auto boundary = [](bool wait) {
+        VuProgram b;
+        b.words = {0x800003bcu, kNopU, 0x52000001u, kNopU, kNopL, kNopU};
+        if (wait) b.words.insert(b.words.end(), {0x800003bfu, kNopU});
+        b.words.insert(b.words.end(), {kNopL, up(8, 0, 1, 3, 0x1c), kNopL, 0x400002ff, kNopL, kNopU});
+        return vu_lift(b);
+    };
+    const VuLifted bh = boundary(false), bw = boundary(true);
+    expect(bh.stats.boundary_edges_in_flight == 1 && bh.stats.boundary_value_hazards == 1 && bh.boundary_notes.size() == 1 &&
+               bh.boundary_notes[0] == "0010 -> 0018: Q read before the divider's result lands at 0018",
+           "a Q read across a block boundary before the DIV lands: " + (bh.boundary_notes.empty() ? std::string("none") : bh.boundary_notes[0]));
+    expect(bw.stats.boundary_value_hazards == 0 && bw.boundary_notes.empty(), "a waitq first: no hazard");
+    VuProgram vs;  // add.x vf1 then the branch: the next block's add reads vf1.x 2 cycles early
+    vs.words = {kNopL, up(8, 0, 0, 1, 0x28), 0x52000001u, kNopU, kNopL, kNopU, kNopL, up(8, 0, 1, 2, 0x28),
+                kNopL, 0x400002ff, kNopL, kNopU};
+    const VuLifted vl = vu_lift(vs);
+    expect(vl.stats.boundary_value_hazards == 0 && vl.stats.boundary_stall_edges == 1 && vl.stats.boundary_stall_cycles == 1,
+           "a VF result in flight across a boundary: a stall of " + std::to_string(vl.stats.boundary_stall_cycles) + " cycle(s), no hazard");
 }
 
 // An earlier run's translations that this one has no program for go (--scan-disc's stayed and were built for good);

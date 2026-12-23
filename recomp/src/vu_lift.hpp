@@ -60,6 +60,13 @@ struct VuLiftStats {
     uint32_t invalid = 0;              // undefined instructions (translated to a runtime stop)
     uint32_t flag_ops = 0;             // upper ops that set MAC/status
     uint32_t flagless_ops = 0;         // ... of which translated without their flags (nothing can read them)
+    // Block boundaries (docs/vu.md, "Block boundaries"): edges into an entry with a result still in flight, the
+    // successor reads of Q/P/flags before such a result lands (the translation, draining at the block's end, gives
+    // them the new value), the edges where the successor waits for a VF result in flight and the cycles that costs
+    // (not counted by the translation), and JR/JALR edges with anything in flight with the reads that would see an
+    // old value at any entry they might go to.
+    uint32_t boundary_edges_in_flight = 0, boundary_value_hazards = 0, boundary_stall_edges = 0,
+             boundary_stall_cycles = 0, boundary_through_register = 0, boundary_possible_hazards = 0;
 };
 
 struct VuLifted {
@@ -68,6 +75,7 @@ struct VuLifted {
     std::vector<uint32_t> entries;
     std::vector<uint32_t> patched;  // the patched branches' sites (sorted)
     VuLiftStats stats;
+    std::vector<std::string> boundary_notes;  // each value hazard at a block boundary: "<from> -> <to>: <what> at <site>"
 };
 
 std::string vu_fn_name(unsigned unit, uint64_t hash);

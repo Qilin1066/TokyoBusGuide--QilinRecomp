@@ -137,6 +137,16 @@ each block statically, from its entry, with the pipeline empty at the entry:
   end. This is exact when a block boundary is preceded by enough cycles (the usual case: loops are longer than the
   latencies, and code waits before branching on flags); it is the one simplification of the model, and the
   difftest's reference states the same rule.
+  `qilin vu` measures it (2026-12-23): for every edge into an entry it schedules the successor again with the
+  predecessor's pipeline (VF fields, the divider and EFU busy, Q/P and flag results in flight) and reports the reads
+  of Q, P, the status's I/D bits, MAC/status or clip (and FSSET/FCSET) made before such a result lands, which the
+  translation gives the new value, and the stalls the successor makes on VF results in flight, which cost cycles
+  only (the cycle count isn't used by the machine). A patched branch's edges go to the targets the game writes; a
+  JR/JALR with anything in flight is scanned against every entry. Measured: tbg1 56 edges with a result in flight,
+  **no** value hazard, 14 stalls (42 cycles), one JR with nothing it could misread at any entry; tbg2's five programs
+  10-17 edges each, no value hazard, at most one 2-cycle stall. A program with a value hazard stops `qilin vu` with
+  the list rather than being translated wrongly. The difftest's directed cases carry a DIV's I bit and an FMAC op's
+  sticky status across a boundary, read once they have landed.
 - **The integer branch rule**: a conditional branch or JR/JALR reads VI as the instruction just before left it
   (`VuLiftOptions::branch_reads_old_vi = false`). The alternative (the branch sees the VI from before the previous
   instruction's write) is implemented behind that option, but both games contradict it: tbg1's program dispatches

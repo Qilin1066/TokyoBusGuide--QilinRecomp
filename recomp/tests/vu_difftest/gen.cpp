@@ -6,7 +6,8 @@
 // (memory, integer, the divider and the EFU with waits, flag reads soon after flag writes, the random unit, xtop,
 // xgkick), forward branches of each kind with random delay slots, a counted loop closed by an ibne right after the
 // iaddi that steps its counter (the branch rule), a jr to an entry, and an end (E bit) with its delay slot.
-// After them, hand-written programs for the flag timing hazards (docs/vu.md), each with the vi1 it must leave.
+// After them, hand-written programs for the flag timing hazards and results carried across a block boundary
+// (docs/vu.md), each with the vi1 it must leave.
 #include <cstdio>
 #include <format>
 #include <fstream>
@@ -176,6 +177,19 @@ std::vector<Directed> directed() {
         Directed x{"status read of the divider's I/D under an FMAC op in flight", {kFsset0, kNopU, 0x800003bcu, kNopU}, 0x10};
         nops(x.words, 5);
         x.words.insert(x.words.end(), {kNopL, kAddZero, fsand1(0x30), kNopU});
+        d.push_back(x);
+    }
+    // Across a block boundary (docs/vu.md, "Block boundaries"): ibne vi0, vi0 ends the block one instruction after
+    // the result's issue, so it is still in flight there; the next block (an entry) reads it once it has landed.
+    constexpr uint32_t kIbneNext = 0x52000001u, kWaitq = 0x800003bfu;
+    {   // The divider's I bit (0/0), its Q still on its way at the boundary: waitq, then the status read.
+        Directed x{"the divider's I/D across a block boundary, read after waitq", {kFsset0, kNopU, 0x800003bcu, kNopU, kIbneNext, kNopU, kNopL, kNopU, kWaitq, kNopU, fsand1(0x30), kNopU}, 0x10};
+        d.push_back(x);
+    }
+    {   // An FMAC op's Z and sticky Z on their way at the boundary, read 4 instructions into the next block.
+        Directed x{"an FMAC op's status across a block boundary", {kFsset0, kNopU, kNopL, kSubZero, kIbneNext, kNopU, kNopL, kNopU}, 0x41};
+        nops(x.words, 4);
+        x.words.insert(x.words.end(), {fsand1(0x41), kNopU});
         d.push_back(x);
     }
     for (Directed& x : d) x.words.insert(x.words.end(), {kNopL, 0x400002ffu, kNopL, kNopU});

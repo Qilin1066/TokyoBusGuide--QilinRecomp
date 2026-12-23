@@ -494,6 +494,17 @@ int vu_command(const cli::Args& a) {
                      l.stats.entries, l.stats.delayed_flag_reads, l.stats.early_q_reads, l.stats.old_vi_branches, l.stats.invalid);
         std::println("      FMAC ops {}, of which without flags (nothing reads them) {}; FSSET/FCSET under a flag write in flight {}, flag writes landing late {}",
                      l.stats.flag_ops, l.stats.flagless_ops, l.stats.flag_sets_in_flight, l.stats.late_flag_writes);
+        std::println("      block boundaries with a result in flight {}: reads before it lands {}, stalls {} ({} cycles); jr/jalr with one {} (reads at an entry they may reach {})",
+                     l.stats.boundary_edges_in_flight, l.stats.boundary_value_hazards, l.stats.boundary_stall_edges,
+                     l.stats.boundary_stall_cycles, l.stats.boundary_through_register, l.stats.boundary_possible_hazards);
+        for (const std::string& n : l.boundary_notes) std::println("        {}", n);
+        // The translation drains the pipeline at each block's end: a read in the next block of a result still in
+        // flight would get the new value where the hardware gives the old one. Neither game has one; a program that
+        // does stops here rather than being translated wrongly.
+        if (l.stats.boundary_value_hazards)
+            throw std::runtime_error(std::format("{}: {} read(s) of a result still in flight across a block boundary (listed above), "
+                                                 "which the translation would give the new value (docs/vu.md, \"Block boundaries\")",
+                                                 l.name, l.stats.boundary_value_hazards));
         if (a.has("disasm"))
             for (uint32_t k = 0; k < f.program.size(); ++k) {
                 const uint32_t pc = f.program.load + k;

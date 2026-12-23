@@ -101,6 +101,7 @@ public:
         out.name = vu_fn_name(p_.unit, hash_);
         find_leaders();
         flag_liveness();
+        boundary_scan(out.boundary_notes);
         out.entries.assign(leaders_.begin(), leaders_.end());
         for (const auto& [site, targets] : p_.patched_branches) out.patched.push_back(site);
         stats_.instructions = n_;
@@ -315,6 +316,108 @@ private:
         }
     }
 
+    // The block boundaries (docs/vu.md, "Block boundaries"): each block is scheduled from an empty pipeline and what
+    // is pending lands at its end. For every edge into a known entry this measures what the hardware would still have
+    // in flight there: a Q, P or flag result that the successor reads (or sets, FSSET/FCSET) before it lands, where the
+    // translation gives the new value and the hardware the old one (a value hazard), and VF results the successor
+    // waits for, which only cost cycles the translation doesn't count (a stall). The successor is scheduled again with
+    // the predecessor's pipeline, so its issue cycles are the hardware's. Edges through JR/JALR or a patched branch go
+    // to whichever entry the register says: those with anything in flight are counted apart, every entry scanned as
+    // their successor (a hazard there is possible, not certain); a patched branch goes to the targets the game writes.
+    void boundary_scan(std::vector<std::string>& notes) {
+        const VuLiftStats saved = stats_;
+        const std::vector<uint8_t> saved_use = extra_use_;
+        collecting_ = true;
+        uint32_t edges = 0, hazards = 0, possible = 0, stall_edges = 0, stall_cycles = 0, unknown = 0;
+        for (uint32_t a : leaders_) {
+            Plan pa;
+            plan_block(a, pa);
+            if (pa.path.empty()) continue;
+            const uint32_t last = pa.path.back();
+            std::vector<uint32_t> succ;
+            bool through_register = false;
+            if (pa.end == End::Fall) succ.push_back(last + 1);
+            if (pa.end == End::Branch) {
+                const uint32_t b = pa.path[pa.path.size() - 2];
+                const Lower& l = at(b).lower;
+                if (const auto pb = p_.patched_branches.find(b); pb != p_.patched_branches.end()) {
+                    for (uint32_t t : pb->second) succ.push_back(t & mask_);  // the targets the game writes there
+                } else if (l.op == LOp::Jr || l.op == LOp::Jalr) {
+                    through_register = true;  // any entry: each is scanned, a hazard counted as possible
+                    succ.assign(leaders_.begin(), leaders_.end());
+                } else {
+                    succ.push_back(branch_target(l, b) & mask_);
+                    if (l.op != LOp::B && l.op != LOp::Bal) succ.push_back(last + 1);
+                }
+            }
+            Seed seed;
+            bool any = pa.q_pending || pa.p_pending || !pa.flags_out.empty();
+            const auto rel = [&](uint32_t c) { return c > pa.end_cycle ? c - pa.end_cycle : 0u; };
+            for (unsigned r = 0; r < 32; ++r)
+                for (unsigned f = 0; f < 4; ++f) {
+                    seed.ready[r][f] = rel(pa.ready[r][f]);
+                    any |= seed.ready[r][f] > 0;
+                }
+            seed.q_busy = rel(pa.q_busy), seed.p_busy = rel(pa.p_busy);
+            any |= seed.q_busy > 0 || seed.p_busy > 0;
+            if (!any) continue;
+            std::sort(succ.begin(), succ.end());
+            succ.erase(std::unique(succ.begin(), succ.end()), succ.end());
+            if (through_register) ++unknown;
+            for (uint32_t s : succ) {
+                if (!inside(s) || !leaders_.count(s)) continue;
+                if (!through_register) ++edges;
+                Plan cold, warm;
+                plan_block(s, cold);
+                plan_block(s, warm, &seed);
+                const auto note = [&](const char* what, uint32_t site) {
+                    ++(through_register ? possible : hazards);
+                    notes.push_back(std::format("{:04x} -> {:04x}{}: {} at {:04x}", last * 8, s * 8,
+                                                through_register ? " (if the register goes there)" : "", what, site * 8));
+                };
+                const uint32_t rq = pa.q_pending ? rel(pa.q_busy) : 0, rp = pa.p_pending ? rel(pa.p_busy) : 0;
+                for (size_t j = 0; j < warm.path.size(); ++j) {
+                    const Insn& in = at(warm.path[j]);
+                    const uint32_t c = warm.cycle[j];
+                    const LOp lop = in.lower.op;
+                    if (c < rq) {
+                        const bool reads_q = in.upper.form == UForm::Q && in.upper.op != UOp::Invalid && in.upper.op != UOp::Nop &&
+                                             lop != LOp::Waitq && !is_div(lop);
+                        const bool reads_id = lop == LOp::Fsand || lop == LOp::Fseq || lop == LOp::Fsor;
+                        if (reads_q) note("Q read before the divider's result lands", warm.path[j]);
+                        else if (reads_id) note("status read before the divider's I/D bits land", warm.path[j]);
+                    }
+                    if (c < rp && lop == LOp::Mfp) note("P read before the EFU's result lands", warm.path[j]);
+                    for (const Plan::InFlight& w : pa.flags_out) {
+                        if (c >= rel(w.lands)) continue;
+                        bool hit = false;
+                        if (w.kind == FlagKind::Clip)
+                            hit = lop == LOp::Fcand || lop == LOp::Fceq || lop == LOp::Fcor || lop == LOp::Fcget || lop == LOp::Fcset;
+                        else
+                            hit = lop == LOp::Fmand || lop == LOp::Fmeq || lop == LOp::Fmor || lop == LOp::Fsand ||
+                                  lop == LOp::Fseq || lop == LOp::Fsor || lop == LOp::Fsset;
+                        if (hit) {
+                            note(w.kind == FlagKind::Clip ? "clip flag read or set before a CLIPW's judgement lands"
+                                                          : "MAC/status read or set before an FMAC op's flags land",
+                                 warm.path[j]);
+                            break;
+                        }
+                    }
+                }
+                if (!through_register && warm.end_cycle > cold.end_cycle) ++stall_edges, stall_cycles += warm.end_cycle - cold.end_cycle;
+            }
+        }
+        collecting_ = false;
+        extra_use_ = saved_use;
+        stats_ = saved;
+        stats_.boundary_edges_in_flight = edges;
+        stats_.boundary_value_hazards = hazards;
+        stats_.boundary_stall_edges = stall_edges;
+        stats_.boundary_stall_cycles = stall_cycles;
+        stats_.boundary_through_register = unknown;
+        stats_.boundary_possible_hazards = possible;
+    }
+
     std::string target_jump(uint32_t t) const {
         if (inside(t) && leaders_.count(t)) return std::format("goto L_{};", hex4(t));
         return std::format("{{ start = 0x{}; goto L_unknown; }}", hex4(t));
@@ -339,30 +442,45 @@ private:
         // Upper flag writes at j that land later (docs/vu.md, "MAC / status / clip flags"): computed into these
         // locals at issue, put into the registers before the first instruction issued at or after landing.
         std::map<size_t, std::string> late_flags;
+        // What is still in flight when the block ends (cycles from the block's start; docs/vu.md, "Block boundaries").
+        struct InFlight {
+            FlagKind kind;
+            uint32_t lands;
+        };
+        uint32_t end_cycle = 0;  // the cycles the block spends
+        std::array<std::array<uint32_t, 4>, 32> ready{};
+        uint32_t q_busy = 0, p_busy = 0;  // the divider / EFU free (their result in Q / P) from these cycles
+        bool q_pending = false, p_pending = false;
+        std::vector<InFlight> flags_out;
+    };
+    // The pipeline as a predecessor leaves it, in cycles from the successor's start (0: nothing in flight).
+    struct Seed {
+        std::array<std::array<uint32_t, 4>, 32> ready{};
+        uint32_t q_busy = 0, p_busy = 0;
     };
 
-    void plan_block(uint32_t start, Plan& pl) {
+    void plan_block(uint32_t start, Plan& pl, const Seed* seed = nullptr) {
         // The path: from start to the block's end.
         uint32_t a = start;
         for (;;) {
             if (!inside(a)) {
                 pl.end = End::OffEnd;
-                return finish_plan(pl);
+                return finish_plan(pl, seed);
             }
             if (a != start && leaders_.count(a)) {
                 pl.end = End::Fall;
-                return finish_plan(pl);
+                return finish_plan(pl, seed);
             }
             const Insn& in = at(a);
             pl.path.push_back(a);
             if (in.lower.is_branch() || in.upper.e) {
                 if (in.lower.is_branch() && in.upper.e) {
                     pl.end = End::Bad, pl.bad = "a branch with the E bit";
-                    return finish_plan(pl);
+                    return finish_plan(pl, seed);
                 }
                 if (!inside(a + 1)) {
                     pl.end = End::OffEnd;
-                    return finish_plan(pl);
+                    return finish_plan(pl, seed);
                 }
                 const Insn& slot = at(a + 1);
                 pl.path.push_back(a + 1);
@@ -373,16 +491,17 @@ private:
                 } else {
                     pl.end = in.upper.e ? End::Stop : End::Branch;
                 }
-                return finish_plan(pl);
+                return finish_plan(pl, seed);
             }
             ++a;
         }
     }
 
-    void finish_plan(Plan& pl) {
+    void finish_plan(Plan& pl, const Seed* seed) {
         // Issue cycles.
         std::array<std::array<uint32_t, 4>, 32> ready{};
         uint32_t q_done = 0, p_done = 0, t = 0;
+        if (seed) ready = seed->ready, q_done = seed->q_busy, p_done = seed->p_busy;
         struct FlagWrite {
             size_t j;
             uint32_t cycle;
@@ -532,6 +651,14 @@ private:
                 pl.before[at_j].push_back(std::format("{} = {}; {} = ({} & ~0xfu) | fs{};", m, var, st, st, w.j));
             }
         }
+        // What is in flight at the block's end (for the boundary scan).
+        pl.end_cycle = pl.path.empty() ? 0 : pl.cycle.back() + 1;
+        pl.ready = ready;
+        pl.q_busy = q_done, pl.p_busy = p_done;
+        pl.q_pending = q.live, pl.p_pending = pp.live;
+        pl.flags_out.clear();
+        for (const FlagWrite& w : writes)
+            if (w.cycle + kFmacLatency > pl.end_cycle) pl.flags_out.push_back({w.kind, w.cycle + kFmacLatency});
         // At the block's end everything pending lands (docs/vu.md: the pipeline is drained between blocks).
         std::string tail;
         if (q.live) tail += commit_q(pl.q_var[q.j]) + " ";
