@@ -121,12 +121,12 @@ void fatal(const char* format, ...) {
     if (g_build[0] && length >= 0 && static_cast<std::size_t>(length) < sizeof text)
         std::snprintf(text + length, sizeof text - static_cast<std::size_t>(length), "\n\n%s", g_build);
 #endif
-    {
-        const std::lock_guard lock(g_mutex);
-        put_build(stderr);
-        put_build(g_log);
-        write_lines("stopped: ", format, arguments);
-    }
+    // The lock stays held until the exit: let go here, a second thread stopping at the same moment took it and
+    // wrote a second "stopped:" block after the first; it now waits until the process ends.
+    g_mutex.lock();
+    put_build(stderr);
+    put_build(g_log);
+    write_lines("stopped: ", format, arguments);
     va_end(arguments);
 #if defined(QILIN_IOS)
     if (g_fatal_hook) g_fatal_hook(text);
