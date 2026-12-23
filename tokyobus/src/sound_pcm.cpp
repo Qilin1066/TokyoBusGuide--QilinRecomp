@@ -51,6 +51,7 @@ struct PcmServer::Stream {
     unsigned channels = 0;
     bool loop = false;
     uint32_t next_block = 0;
+    uint32_t generation = 0;  // rewind()s: a block read across one is dropped
     std::deque<std::vector<uint8_t>> queue;  // whole blocks (channels x 0x800)
 
     // Playback (lock held).
@@ -188,13 +189,14 @@ void PcmServer::read_ahead(SoundDisc& disc, std::shared_ptr<Stream> s) {
                 break;
             }
         }
-        const uint32_t b = s->next_block++;
+        const uint32_t b = s->next_block++, generation = s->generation;
         const uint32_t bytes = s->channels * kSeg;
         std::vector<uint8_t> block(bytes);
         g.unlock();
         const bool ok = get(0x800 + uint64_t(b) * bytes, block);
         g.lock();
         if (!ok) qilin::rt::fatal("LIBPCM: reading block %u of the stream at LBA %u failed", b, s->lba);
+        if (s->generation != generation) continue;  // rewound meanwhile: this block is from before
         if (b + 1 == s->blocks && s->last_bytes && s->last_bytes < kSeg)  // the last block's tail is not data
             for (unsigned c = 0; c < s->channels; ++c) std::fill(block.begin() + c * kSeg + s->last_bytes, block.begin() + (c + 1) * kSeg, uint8_t{0});
         s->queue.push_back(std::move(block));
@@ -341,9 +343,25 @@ void PcmServer::tick() {
     }
 }
 
+// Back to the stream's first block: what was read ahead dropped, the end of the data forgotten.
+void PcmServer::rewind(Stream& s) {
+    std::lock_guard g(s.m);
+    s.queue.clear();
+    s.next_block = 0;
+    s.source_done = false;
+    ++s.generation;
+    s.data_ended = false;
+    s.end_seg = 0;
+    s.played = 0;
+}
+
 int32_t PcmServer::play(uint32_t handle, uint32_t fade) {
     Stream* s = find(handle);
     if (!s) return -0x1f2;
+    // A stream that has played and is back at state 1 (it ended, or was stopped) plays again from its start. It
+    // started its voices on an empty ring instead (the end of the data already passed, nothing left queued): a
+    // stream played again on the same handle was silence, its status at once back to 1 (ended).
+    if (s->started && s->state == 1 && !s->voices_on) rewind(*s);
     s->fade.value = s->state == 4 ? s->fade.value : 0;
     s->fade.set(1.0, static_cast<int>(fade));
     s->pause_after_fade = false;

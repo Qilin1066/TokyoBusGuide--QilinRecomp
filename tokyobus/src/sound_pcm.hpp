@@ -56,6 +56,7 @@ private:
     void request(std::shared_ptr<Stream> s);
     static void read_ahead(SoundDisc& disc, std::shared_ptr<Stream> s);
     void start_voices(Stream& s);
+    static void rewind(Stream& s);
     void apply_volume(Stream& s);
     void write_status(Stream& s);
 

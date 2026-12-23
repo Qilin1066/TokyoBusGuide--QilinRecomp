@@ -133,6 +133,9 @@ std::vector<HdBank::Voice> HdBank::note_on(unsigned program, unsigned note, unsi
     for (const Split& sp : p.splits) {
         if (note < sp.low || note > sp.high) continue;
         const SampleSet& set = sets[sp.sample_set];
+        // The set's own velocity range, as its samples' (it was read and never looked at: a soft and a hard layer
+        // kept in two sets of one split both sounded at every velocity).
+        if (velocity < set.vel_low || velocity > set.vel_high) continue;
         for (uint16_t si : set.samples) {
             const Sample& s = samples[si];
             if (velocity < s.vel_low || velocity > s.vel_high) continue;

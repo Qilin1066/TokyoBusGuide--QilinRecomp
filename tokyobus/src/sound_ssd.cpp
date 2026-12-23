@@ -205,12 +205,16 @@ void SsdServer::call(uint32_t fn, std::span<const uint8_t> s, std::span<uint8_t>
     case 0x80: {
         const uint32_t id = rd32(s, 0), target = rd32(s, 8);
         const int32_t ticks = static_cast<int32_t>(rd32(s, 4));
+        // A new fade of a voice replaces the one it has: both stepped the volume every tick, each its own way (a
+        // fade-out given while a fade-in ran went up and down by turns and ended at whichever finished last).
+        const unsigned core = id & 1, voice = ((id >> 1) & 31) % 24;
+        std::erase_if(fades_, [&](const std::unique_ptr<Fade>& o) { return o->core == core && o->voice == voice; });
         if (fades_.size() >= 0x30) {
             qilin::rt::log("SSD: fade count is over");
             return;
         }
         auto f = std::make_unique<Fade>();
-        f->core = id & 1, f->voice = ((id >> 1) & 31) % 24;
+        f->core = core, f->voice = voice;
         const uint16_t vid = static_cast<uint16_t>(f->core | f->voice << 1);
         // VOLX is the level now, in 15 bits (a fixed volume v reads as v * 2): back to the register's 14-bit units.
         // (Masking it with 0x3fff started a fade of a voice at 0x2000 from silence.)

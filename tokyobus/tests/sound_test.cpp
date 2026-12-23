@@ -1,6 +1,7 @@
 // SPU2 and SSD tests (no game data): ADPCM against a separately written reference, envelope curves, the
 // interpolation table, a rendered voice with loop flags, PCM input, and the SSD server against a fake disc.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -349,6 +350,25 @@ static void test_ssd() {
         if (l < 0x1f00) std::printf("fade from 0x2000: 0x%x after a tick\n", l);
         CHECK(l >= 0x1f00 && l <= 0x2000);
     }
+    // A second fade of a voice replaces its first: voice 5 fading in over 40 ticks, then out over 2, is silent
+    // after them (both stepped it before, the fade-in going on to 0x3000 once the fade-out had ended).
+    std::fill(send.begin(), send.end(), uint8_t{0});
+    put16(send, 2, 5);
+    rpc(0x60);
+    sys.render(out.data(), 8);
+    std::fill(send.begin(), send.end(), uint8_t{0});
+    put_le(send, 0, 5 << 1), put_le(send, 4, 40), put_le(send, 8, 0x3000u << 16 | 0x3000);
+    rpc(0x80);
+    sys.render(out.data(), 200 * 3);
+    put_le(send, 4, 2), put_le(send, 8, 0);
+    rpc(0x80);
+    for (int i = 0; i < 2; ++i) sys.render(out.data(), 200 * 6);  // (out holds 2000 frames)
+    {
+        std::lock_guard g(sys.lock());
+        const uint16_t l = sys.spu().get_param(5 << 1), r = sys.spu().get_param((5 << 1) | 0x100);
+        if (l || r) std::printf("two fades on voice 5: 0x%x/0x%x after the second\n", l, r);
+        CHECK(l == 0 && r == 0);
+    }
     // ENDX of voice 3 (its sample ended), and of a voice number past 23 (0, not a shift by 40).
     std::fill(send.begin(), send.end(), uint8_t{0});
     put16(send, 2, 3);
@@ -538,6 +558,12 @@ static void test_hd_sq() {
     CHECK(v.size() == 1 && v[0].pitch == 0x2000 && v[0].vol_l == 0x3fff && v[0].vol_r == 0x3fff && v[0].adsr2 == 0x1fc0);
     CHECK(b.note_on(0, 60, 127, 0, 127, 0)[0].vol_r == 0 && b.note_on(1, 60, 127, 64, 127, 0).empty());
     CHECK(pitch_for(24000, 0) == 0x800 && pitch_for(48000, 1200) == 0x2000);
+    {  // the sample set's velocity range (64-127 here): a softer note doesn't sound it
+        auto layered = hd;
+        layered[0xd0 + 1] = 64;
+        const HdBank lb = HdBank::parse(layered);
+        CHECK(lb.note_on(0, 60, 40, 64, 127, 0).empty() && lb.note_on(0, 60, 100, 64, 127, 0).size() == 1);
+    }
 
     const auto sq = make_sq();
     const auto seqs = parse_sq(sq);
@@ -745,6 +771,29 @@ static void test_pcm() {
     {
         std::lock_guard g(sys.lock());
         CHECK(sys.spu().get_param(Spu2::kVolL << 8 | 1) == 0x3fff && sys.spu().get_param(Spu2::kPitch << 8 | 1) == 0x1000);
+    }
+    sys.render(out.data(), 48000);
+    CHECK(pcm.state(h) == 1);
+    // Played again once it has ended: from its start (the ring was started empty, past the data's end: silence).
+    std::fill(send.begin(), send.end(), uint8_t{0});
+    put_le(send, 0, h);
+    sys.call(kLibPcmRpcId, 0x50, send, recv);
+    for (int i = 0; i < 20 && pcm.state(h) != 4; ++i) {
+        pcm.wait_idle();
+        sys.render(out.data(), 800);
+    }
+    CHECK(pcm.state(h) == 4);
+    {
+        // The ring's first part holds the stream's first block again (not a silent one flagged as the end).
+        std::lock_guard g(sys.lock());
+        std::array<uint8_t, 32> ring{};
+        sys.spu().read_ram(0x10000, ring);
+        CHECK(ring[2] == 0x22 && ring[17] == 0 && (ring[1] & kLoopEnd) == 0);
+    }
+    sys.render(out.data(), 1600);
+    {
+        std::lock_guard g(sys.lock());
+        CHECK(sys.spu().voice_on(1, 0));
     }
     sys.render(out.data(), 48000);
     CHECK(pcm.state(h) == 1);
