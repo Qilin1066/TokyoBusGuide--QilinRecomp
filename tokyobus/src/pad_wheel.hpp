@@ -64,6 +64,15 @@ WheelPadMapping default_pad_mapping(bool tbg2);
 // stick, its pedals on the mapping's controls and its buttons added.
 PadState apply_wheel_to_pad(const PadState& pad, const WheelState& wheel, const WheelPadMapping& mapping);
 
+// tbg2 with the wheel as its Driving Force (LGDEV): what the DualShock in port 1 is given as well. tbg2 reads its
+// controls through the key configuration chosen in its options ("Analog", "GT Force" or "GT Force Pro", the table at
+// 0x1e571d0), and the default, "Analog", reads only the DualShock: the Driving Force's steering and pedals came to
+// nothing until the player found that option. So the pad also gets the steering and pedals (through `mapping`, R1
+// and L1 by default) and the two extra buttons (the paddles) as Up and Down, "Analog"'s and "GT Force"'s forward
+// and reverse gear (actions 14 and 15; "GT Force Pro" reads them from LGDEV, as its codes 0x22 and 0x23). The
+// wheel's other buttons stay LGDEV's alone; "GT Force" and "GT Force Pro" bind none of these pad controls otherwise.
+WheelState lgdev_pad_share(const WheelState& wheel);
+
 // ---- The arithmetic of the input ----
 
 // The game's steering (-1..1) from the wheel's angle in degrees from the centre: `range` degrees of wheel, lock to

@@ -1017,6 +1017,7 @@ int run(int argc, char** argv) {
             last = now;
             if (tbg2 && settings.wheel.tbg2_mode == "lgdev") {
                 iop.lgdev().set_input(w);
+                iop.pads().set_wheel(0, lgdev_pad_share(w), settings.wheel.pad);  // (pad_wheel.hpp: the game's "Analog")
                 wheel.set_force(iop.lgdev().force());
             } else {
                 iop.pads().set_wheel(0, w, settings.wheel.pad);
@@ -1140,7 +1141,7 @@ int run(int argc, char** argv) {
                     WheelState w;
                     script.events.apply(g_clock_ticks.load(std::memory_order_relaxed), w);
                     if (lgdev) iop.lgdev().set_input(w);
-                    else iop.pads().set_wheel(0, w, settings.wheel.pad);
+                    iop.pads().set_wheel(0, lgdev ? lgdev_pad_share(w) : w, settings.wheel.pad);
                 }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(20));

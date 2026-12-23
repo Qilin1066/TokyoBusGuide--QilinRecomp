@@ -61,6 +61,16 @@ PadState apply_wheel_to_pad(const PadState& pad, const WheelState& wheel, const 
     return out;
 }
 
+WheelState lgdev_pad_share(const WheelState& wheel) {
+    WheelState out;
+    out.connected = wheel.connected;
+    out.steering = wheel.steering;
+    out.accelerator = wheel.accelerator;
+    out.brake = wheel.brake;
+    out.buttons = static_cast<uint16_t>(((wheel.extra & 1u) ? kPs2Up : 0u) | ((wheel.extra & 2u) ? kPs2Down : 0u));
+    return out;
+}
+
 float angle_of_axis(float axis, float rotation, float centre) {
     // The axis's two halves each span half the rotation from the centre's reading.
     const float a = std::clamp(axis, -1.0f, 1.0f), c = std::clamp(centre, -0.99f, 0.99f);

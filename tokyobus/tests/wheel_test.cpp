@@ -85,6 +85,23 @@ void test_maths() {
     const PadState q = apply_wheel_to_pad({}, w, m);
     CHECK((q.buttons & kPs2Cross) && q.pressure[kPressCross] == 255 && !(q.buttons & kPs2R2));
     CHECK(q.left_x == 128 + 64);
+    {
+        // tbg2's Driving Force shares its steering, pedals and paddles with the pad ("Analog"'s controls), not its
+        // other buttons (LGDEV's alone).
+        WheelState d;
+        d.connected = true;
+        d.steering = -1.0f;
+        d.accelerator = 0.5f;
+        d.buttons = kPs2Triangle | kPs2Up;
+        d.extra = 2;
+        const WheelState s = lgdev_pad_share(d);
+        CHECK(s.connected && s.steering == -1.0f && s.accelerator == 0.5f && s.buttons == kPs2Down && s.extra == 0);
+        const PadState t = apply_wheel_to_pad({}, s, default_pad_mapping(true));
+        CHECK(t.left_x == 0 && (t.buttons & kPs2R1) && (t.buttons & kPs2Down) && !(t.buttons & (kPs2Triangle | kPs2Up)));
+        d.extra = 1;
+        CHECK(lgdev_pad_share(d).buttons == kPs2Up);
+        CHECK(!lgdev_pad_share(WheelState{}).connected);
+    }
     w.steering = w.accelerator = w.brake = nan;
     w.buttons = 0;
     CHECK(apply_wheel_to_pad(pad, w, {}) == pad);

@@ -33,12 +33,26 @@ the mirrors and the horn. Traced in the games' code (2026-12-23):
   `0x1ce0b0`), steering the left stick, forward gear Up and reverse gear Down (taken only at a standstill, `0x16a468`:
   the bus starts in forward), the indicators square and circle, the menu Start; circle and cross are also the menus'
   OK and cancel. The bus leaves its first stop once the boarding is over and the doors have shut on their own
-  (about picture 8300 of `run_smoke.ps1`'s Tbg2Drive inputs); the accelerator held before that does nothing.
+  (about picture 8300 of `run_smoke.ps1`'s Tbg2Drive inputs); the accelerator held before that does nothing. That
+  hold is the game's (2026-12-23): the accelerator's value reaches the game's input table (`0x1d10750`, 0.5 at half
+  travel) and the driving code (`0x16a3d0`..`0x16ac0c`, action 6 read through `0x1ce0b0` and passed to `0x16b490`)
+  takes it only once the bus's state allows; the attract mode's replay, whose inputs the game makes itself, waits at
+  its stop the same way, and its bus state (the structure `*0x1ea8e0`) changes at the doors with no input given.
+- tbg2's key configuration is chosen in its own options (the word at `*0x1d15b88`, bits 12-16; 0 "Analog" on a new
+  game), not by the device: with a Driving Force connected the game still reads "Analog", the DualShock alone, so
+  the wheel's steering and pedals did nothing until the player changed that option. In `lgdev` mode the wheel's
+  steering and pedals now also reach the DualShock (the `pad` mapping: R1 and L1), and its two extra buttons as Up and
+  Down (forward and reverse gear in "Analog" and "GT Force"), whichever configuration is chosen (`lgdev_pad_share`).
+- The gears and the paddles (`0x183e88`, the game's conversion of the Driving Force's report into its codes): LGDEV's
+  bits 0x10000000 and 0x20000000 are the codes 0x22 and 0x23, which only "GT Force Pro" binds (forward and reverse
+  gear); "GT Force" puts the gears on the DualShock's Up and Down (codes 4 and 5 from the pad), the hat's directions
+  are codes 4-7 from the wheel. Checked headless (2026-12-23): `wheel-extra2` at a standstill, then `accel=50`, drives
+  the bus backwards off its stop (NEXT 183.6 m to 185.5 m) in "Analog".
 
 So a shifter is useful only as a box of buttons (or tbg2's forward and reverse gear): bind its gates to any of the controller's buttons on the
 Wheel page (e.g. the doors to a gate you can find without looking). tbg2's Driving Force has two buttons beyond the
 DualShock's (LGDEV bits 0x10000000/0x20000000, read by the game's conversion at 0x183e88; on the real wheel,
-inferred, the paddles): `button_extra1`/`extra2`, shown only for tbg2.
+inferred, the paddles): `button_extra1`/`extra2`, shown only for tbg2: forward and reverse gear (above).
 
 ## Steering
 
