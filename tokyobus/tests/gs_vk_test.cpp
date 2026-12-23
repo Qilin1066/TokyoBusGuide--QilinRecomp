@@ -4,16 +4,23 @@
 // lines, and triangle edges where float and fixed point disagree). At 2x the result written back to local memory
 // (one sample per GS pixel) is held to the same bounds.
 //
+// Then the display switched off (black, at the picture's size), and texture packs: a texture dumped, and a
+// replacement read and drawn in its place.
+//
 // Exit 77 (skipped) where there's no Vulkan 1.3 device; QILIN_REQUIRE_GRAPHICS makes that a failure.
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #include "gs.hpp"
 #include "gs_vk.hpp"
+#include "qilin/host/image.hpp"
+#include "texture_packs.hpp"
 
 using namespace tokyobus;
 using namespace tokyobus::gs;
@@ -245,6 +252,31 @@ void scenes(Gs& gs, std::vector<uint8_t>& readback) {
     gs.write_register(0x05, xyz(140, 220, 0));
     gs.write_register(0x00, 0);
     gs.write_register(0x05, xyz(5, 250, 0));
+    // An alpha test's FB_ONLY in one batch: the first sprite fails (its colour written), the second, over it, passes;
+    // the second's colour must be what is left where they overlap (the failing pass drawn after the passing one put
+    // the first's back on top).
+    gs.write_register(0x47, 1 | 6 << 1 | 0x40 << 4 | 1 << 12);
+    sprite(gs, 120, 60, 136, 76, 0, rgbaq(200, 10, 10, 0x20));
+    sprite(gs, 128, 60, 144, 76, 0, rgbaq(10, 200, 10, 0x60));
+    gs.write_register(0x47, 0);
+    // A glow texture: decal with the texture's alpha (TCC), alpha 0xFF, blended Cs * As + Cd: twice the colour. A
+    // fixed-point blend factor (dual-source) stops at 1, so the GPU must see the texture's alpha and use the shader.
+    {
+        LocalMemory& m = gs.local_memory();
+        ++m.stamp;
+        for (uint32_t y = 0; y < 4; ++y)
+            for (uint32_t x = 0; x < 4; ++x) m.write(PSMCT32, 0x2600, 1, x, y, 0xFF0A1428u);
+        gs.write_register(0x06, uint64_t(0x2600) | uint64_t(1) << 14 | uint64_t(PSMCT32) << 20 | uint64_t(2) << 26 |
+                                    uint64_t(2) << 30 | uint64_t(1) << 34 | uint64_t(1) << 35);
+        gs.write_register(0x14, 0);
+        gs.write_register(0x42, uint64_t(0) | 2 << 2 | 0 << 4 | 1 << 6);
+        gs.write_register(0x00, 6 | 1 << 4 | 1 << 6 | 1 << 8);
+        gs.write_register(0x01, rgbaq(128, 128, 128, 0x80));
+        gs.write_register(0x03, 0);
+        gs.write_register(0x05, xyz(100, 44, 0));
+        gs.write_register(0x03, 64 | uint64_t(64) << 16);
+        gs.write_register(0x05, xyz(110, 54, 0));
+    }
     // Local->host of drawn pixels: written back from the GPU first.
     gs.write_register(0x50, uint64_t(0) | uint64_t(4) << 16 | uint64_t(PSMCT32) << 24);
     gs.write_register(0x51, uint64_t(8) | uint64_t(8) << 16);
@@ -325,6 +357,27 @@ int run(qilin::host::Gpu& gpu, unsigned resolution, const std::filesystem::path&
         CHECK(bad <= kEdgePixels, "%ux: the displayed picture differs in %d pixels", resolution, bad);
     }
 
+    // Both circuits switched off: black at the picture's size, from either renderer (the last picture was left).
+    {
+        int soft_shown = 0;
+        soft->on_present = [&](const Gs::Frame& f) {
+            ++soft_shown;
+            pic_soft.assign(f.rgba, f.rgba + size_t(f.width) * f.height * 4);
+        };
+        soft->write_privileged(0x12000000, 0);
+        hard->write_privileged(0x12000000, 0);
+        soft->vsync();
+        hard->vsync();
+        uint32_t bw = 0, bh = 0;
+        const std::vector<uint8_t> black = vk.read_picture(bw, bh);
+        bool dark = soft_shown == 1 && pic_soft.size() == 256 * 256 * 4 && !black.empty();
+        for (size_t i = 0; dark && i < pic_soft.size(); i += 4) dark = !pic_soft[i] && !pic_soft[i + 1] && !pic_soft[i + 2];
+        for (size_t i = 0; dark && i < black.size(); i += 4) dark = !black[i] && !black[i + 1] && !black[i + 2];
+        CHECK(presented == 2 && bw == 256 * resolution && bh == 256 * resolution && dark,
+              "%ux: display off: presented %d, %ux%u, software %d, black %d", resolution, presented, bw, bh, soft_shown,
+              int(dark));
+    }
+
     vk.write_back_all();
     const LocalMemory &a = soft->local_memory(), &b = hard->local_memory();
     struct Region { uint32_t psm, bp, w, h; const char* what; } regions[] = {
@@ -350,6 +403,75 @@ int run(qilin::host::Gpu& gpu, unsigned resolution, const std::filesystem::path&
                 (unsigned long long)vk.stats.pipelines, (unsigned long long)vk.stats.pipeline_us);
     hard->renderer = nullptr;
     return 0;
+}
+
+// Texture packs: a texture drawn is saved to the dump folder under its name; a PNG put under that name in the load
+// folder is drawn instead of it once read.
+void packs(qilin::host::Gpu& gpu) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "tokyobus_gs_vk_test_packs";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "load", ec);
+    auto draw = [](Gs& gs) {
+        gs.write_register(0x06, uint64_t(0x2000) | uint64_t(1) << 14 | uint64_t(PSMCT32) << 20 | uint64_t(2) << 26 |
+                                    uint64_t(2) << 30 | uint64_t(1) << 34 | uint64_t(1) << 35);
+        gs.write_register(0x14, 0);
+        gs.write_register(0x00, 6 | 1 << 4 | 1 << 8);
+        gs.write_register(0x03, 0);
+        gs.write_register(0x05, xyz(0, 0, 0));
+        gs.write_register(0x03, 64 | uint64_t(64) << 16);
+        gs.write_register(0x05, xyz(16, 16, 0));
+    };
+    std::string name;
+    {
+        TexturePacks tp;
+        tp.configure({}, dir / "dump");
+        auto g = std::make_unique<Gs>();
+        GsVk vk(gpu, g->local_memory(), fs::path{});
+        vk.set_texture_packs(&tp);
+        g->renderer = &vk;
+        setup(*g);
+        display(*g);
+        g->vsync();  // (the folders taken up)
+        upload_ct32(*g, 0x2000, 4, 4, 3);
+        draw(*g);
+        g->vsync();
+        g->renderer = nullptr;
+    }  // (the dumps written before the packs go)
+    for (const auto& e : fs::directory_iterator(dir / "dump", ec)) name = e.path().filename().string();
+    CHECK(name.size() > 4 && name.starts_with("4x4_"), "texture packs: dumped \"%s\"", name.c_str());
+    if (name.empty()) return;
+    std::vector<uint32_t> green(16 * 16, 0xFF00FF00u);
+    std::string error;
+    CHECK(qilin::host::save_png(dir / "load" / name, 16, 16, green.data(), error), "texture packs: %s", error.c_str());
+    {
+        TexturePacks tp;
+        tp.configure(dir / "load", {});
+        auto g = std::make_unique<Gs>();
+        GsVk vk(gpu, g->local_memory(), fs::path{});
+        vk.set_texture_packs(&tp);
+        g->renderer = &vk;
+        setup(*g);
+        display(*g);
+        g->vsync();
+        upload_ct32(*g, 0x2000, 4, 4, 3);
+        for (int i = 0; i < 300 && tp.replaced() == 0; ++i) {  // (read on the packs' own thread)
+            draw(*g);
+            g->vsync();
+            if (tp.replaced() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        draw(*g);
+        g->vsync();
+        uint32_t w = 0, h = 0;
+        const std::vector<uint8_t> pic = vk.read_picture(w, h);
+        const size_t at = (size_t(8 * vk.scale()) * w + 8 * vk.scale()) * 4;
+        CHECK(tp.replaced() > 0 && pic.size() > at + 3 && pic[at] < 8 && pic[at + 1] > 247 && pic[at + 2] < 8,
+              "texture packs: the replacement drawn (%u, pixel %d %d %d)", tp.replaced(),
+              pic.size() > at + 3 ? pic[at] : -1, pic.size() > at + 3 ? pic[at + 1] : -1, pic.size() > at + 3 ? pic[at + 2] : -1);
+        g->renderer = nullptr;
+    }
+    fs::remove_all(dir, ec);
 }
 
 }  // namespace
@@ -378,6 +500,7 @@ int main() {
     CHECK(second > 0, "pipelines: nothing given back from the file on the second run");
     std::printf("gs_vk_test: pipeline cache: %zu bytes given back\n", second);
     fs::remove_all(dir, ec);
+    packs(gpu);
     gpu.destroy();
     if (failures) { std::printf("gs_vk_test: %d failures\n", failures); return 1; }
     std::printf("gs_vk_test: ok\n");

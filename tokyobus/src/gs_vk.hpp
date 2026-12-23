@@ -24,6 +24,8 @@
 
 namespace tokyobus {
 
+class TexturePacks;
+
 class GsVk final : public GsRenderer {
 public:
     // `gpu`: the display's (host::Display::gpu()), or a headless one. `mem`: the GS's local memory.
@@ -58,6 +60,10 @@ public:
     // For RendererOptions::resolution 0: the window's height in pixels.
     void set_window_height(uint32_t height) { window_height_ = height; }
     unsigned scale() const;
+    // Texture packs (texture_packs.hpp; null: none): each texture decoded is named by its contents, saved to the
+    // dump folder when dumping, and drawn from its replacement once that has been read. The packs are updated at
+    // each vsync, on the thread that draws (theirs: "the renderer's thread"); configure()/reload() from any thread.
+    void set_texture_packs(TexturePacks* packs);
 
     // Submit everything and wait for it (tests, shutdown).
     void finish();

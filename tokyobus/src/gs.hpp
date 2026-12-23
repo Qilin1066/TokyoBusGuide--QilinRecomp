@@ -243,6 +243,8 @@ private:
     uint64_t dispfb_[2] = {}, display_[2] = {}, extbuf_ = 0, extdata_ = 0, extwrite_ = 0, bgcolor_ = 0;
     uint64_t csr_ = 0, imr_ = 0xFF00, busdir_ = 0, siglblid_ = 0;
     bool field_ = false;
+    // The last picture's size: with both circuits switched off (PMODE EN1 = EN2 = 0) the display shows black at it.
+    uint32_t shown_w_ = 0, shown_h_ = 0;
 
     // Texture cache (gs_draw.cpp).
     std::vector<std::unique_ptr<Texture>> textures_;

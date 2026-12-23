@@ -687,8 +687,12 @@ void Gs::compose(std::vector<uint8_t>& out, uint32_t& w, uint32_t& h, uint32_t& 
             h = std::max(h, c[i].h);
         }
     }
+    // Both circuits off (a game blanking the screen while it loads): black at the last picture's size, not the
+    // last picture held on screen. Nothing yet shown: nothing to show.
+    if (!en[0] && !en[1]) w = shown_w_, h = shown_h_;
     lines = h;
     if (!w || !h) return;
+    shown_w_ = w, shown_h_ = h;
     out.assign(size_t(w) * h * 4, 0);
     bool mmod = bits(pmode_, 5, 1), slbg = bits(pmode_, 7, 1);
     uint32_t alp = bits(pmode_, 8, 8);

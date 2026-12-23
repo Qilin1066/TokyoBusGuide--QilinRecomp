@@ -93,7 +93,9 @@ effects, FBMSK, CLUTs drawn by the game and readbacks are exact because they sha
 At vsync both circuits are read through DISPFB (FBP, FBW, PSM, DBX, DBY) and DISPLAY (DW/MAGH, DH/MAGV). In field
 mode (SMODE2 INT=1, FFMD=1) half the lines are read. The circuits are merged by PMODE: MMOD/ALP or the pixel's alpha
 (0x80 = 1), with circuit 2 or BGCOLOR (SLBG) underneath. The result goes to `on_present` as RGBA8 with aspect
-`4/3 * widescreen`. The machine passes it to `host::Display::present`, which applies Vulkan scaling and the
+`4/3 * widescreen`. With both circuits switched off (PMODE EN1 = EN2 = 0, a game blanking the screen while it loads)
+the picture is black at the last one's size; it used to present nothing, so the last picture stayed on screen.
+Before anything was shown, nothing is presented. The machine passes it to `host::Display::present`, which applies Vulkan scaling and the
 SMAA/FSR/CRT looks.
 
 **Open:** differences between the two circuits' DX/DY offsets are ignored (the circuits are assumed to be aligned).
@@ -228,6 +230,15 @@ gs.renderer = &vk;
   used.
 - The decode reads T8, T4 and CT32 a block's width at a time (`gs::inner_table`: a pixel's place in its block from a
   table, the block's address once); the other formats go through `LocalMemory::read`.
+- Texture packs (`texture_packs.hpp`, `GsVk::set_texture_packs`): each texture decoded with packs on is named
+  `<width>x<height>_<hash>.png` from its texels as the game stored them (CLUT indices, not their place in memory), its
+  format and its CLUT's entries (`pack_name_of`). With dumping on it is saved once a run to the dump folder, its alpha
+  doubled (the GS's 0x80 as a PNG's 255); turning dumping on decodes the cached textures again at their next use so
+  that they are saved too. A PNG under that name in the load folder (or a folder in it) is read on the packs' thread,
+  with every level where its sides are powers of two, and once read is drawn instead of the texture through the
+  hardware sampler (linear, its levels, REPEAT/CLAMP; its alpha halved back). Region-clamped or -repeated textures and
+  render targets keep the game's own. The packs are updated at each vsync on the GS's thread; changing the folders or
+  Reload looks every replacement up again.
 - Sampling is done in the shader with `texelFetch`: the GS wrap modes (REPEAT, CLAMP, REGION_*), and nearest or
   bilinear chosen by the LOD as `fragment()` does it. Anisotropic filtering (`options.anisotropy` > 1) switches to a
   hardware sampler with anisotropy. That applies to 3D textures only (STQ, not FST), with both filters linear and
@@ -273,10 +284,15 @@ Every pipeline is made through Vulkan's pipeline cache, kept between runs in `pi
   - **Dual-source** for C = As (with D = Cd or 0, the common alpha blend): `host::Gpu` enables `dualSrcBlend` when
     the device has it (`Gpu::dual_source_blend`), and the fixed-function factors become SRC1_ALPHA /
     ONE_MINUS_SRC1_ALPHA with `prim.frag` built with `DUAL` writing `min(As, 128)/128` as the second output. As > 0x80
-    clamps to 1 there (the GS would scale by up to 2); tbg1's alphas are <= 0x80. Without the feature those blends
-    take the shader path. In tbg1's menus this took ~11,000 shader-blend copies a second to 0.
+    would clamp to 1 there (the GS scales by up to 2), so such draws take the shader path: As from the vertices (no
+    texture, or TCC 0) above 0x80, or with TCC 1 As as TFX makes it from the decoded texels' largest alpha (At * Af >> 7,
+    At, or At + Af for highlight): a glow texture with alpha 0xFF drawn Cs * As + Cd was half as bright before. A
+    render target's alpha isn't known and is taken as at most 0x80. Without the feature those blends take the shader
+    path. In tbg1's menus this took ~11,000 shader-blend copies a second to 0.
 - Alpha test: KEEP discards. FB_ONLY, ZB_ONLY and RGB_ONLY draw the primitive twice: passing pixels with the normal
-  masks, then failing pixels with that mode's masks (no Z write, no colour, or RGB only).
+  masks, then failing pixels with that mode's masks (no Z write, no colour, or RGB only). As the second pass is
+  drawn after the whole batch's first, a batch never holds two such primitives whose rectangles overlap (an earlier
+  primitive's failing pixels were left over a later one's passing ones).
 - FBMSK with whole bytes uses the colour write mask; CT24 never writes alpha.
 - ZTST NEVER draws nothing. With ZTE off, depth is ALWAYS, and Z is written unless ZMSK is set, as in the software
   path.
@@ -350,10 +366,13 @@ differ by more, which covers rasterisation edges. Measured on a GTX 1080 Ti: eve
 points, Z, blending, textures, the 16-bit frame and render-to-texture match.
 
 **Open (GPU path):**
-- Lines are drawn by Vulkan's rules: a pixel off along some slopes, and 1 scaled pixel wide when upscaled.
+- A line is a band one GS pixel wide centred on it along its minor axis (two triangles from the first pixel to the
+  last, which is left out as the GS does; halves rounded away from the first pixel, as the software renderer does),
+  not a Vulkan line one scaled pixel wide (which stepped a pixel off along some slopes, and was thin when
+  upscaled). The band is moved by 1/64 pixel so that no sample sits on its edges.
 - Z32 depth precision is 24 bits.
-- As > 0x80 is clamped to 1 in dual-source blends; Ad and FIX > 0x80 blends take the shader (copy) path.
-- With AFAIL two-pass, overlapping primitives in one batch can be ordered differently from the GS.
+- A render target sampled as a texture with TCC is taken to have alphas <= 0x80 in dual-source blends; Ad and
+  FIX > 0x80 blends take the shader (copy) path.
 - Feedback textures read the batch's starting picture.
 - Mipmaps (MXL > 0) use the base level, as in the software path.
 - Region-clamped textures larger than their target clamp at the target's edge, instead of reading the memory
@@ -365,6 +384,10 @@ points, Z, blending, textures, the 16-bit frame and render-to-texture match.
   scripted runs were looked at; other 2D drawn through VU1 with a perspective matrix would be widened, not kept.
 - The GPU's pictures were compared with the software renderer's at a few points by eye (the same pictures, 1x), not
   pixel by pixel over a run.
+- `path1_flat` (tbg1's HUD through VU1) is asked when the GS draws the packet, on the GS's thread (main.cpp
+  `GsThread`), not when VU1 kicked it: a packet still queued when the next MSCAL 0x0720 loads the other matrix is
+  placed by that matrix's state. The state should travel with each PATH1 packet (`Widescreen::vu1_flat` read at the
+  kick); the flag itself is an atomic now (it was a plain bool written by the VU's thread and read by the GS's).
 
 ## Measured
 

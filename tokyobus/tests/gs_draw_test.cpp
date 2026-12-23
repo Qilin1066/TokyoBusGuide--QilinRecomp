@@ -1,6 +1,7 @@
 // Drawing known primitives into local memory and checking pixels: sprites, triangles (flat and Gouraud), Z test,
 // alpha blending, alpha test, textures uploaded through IMAGE (CT32, T8 with a CLUT), local->host readback,
-// SIGNAL/FINISH interrupts, the display composition handed to on_present, and a packed ST's Q (tbg2's caption).
+// SIGNAL/FINISH interrupts, the display composition handed to on_present (black at its size once both circuits are
+// switched off), and a packed ST's Q (tbg2's caption).
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -492,6 +493,35 @@ int main() {
         g->write_register(0x04, xyz(111, 111, 0) | uint64_t(0x40) << 56);
         const uint32_t want = (0x40 * 100 + (255 - 0x40) * 200) >> 8;
         CHECK(px(*g, 110, 110) == (0x80000000u | want), "fog %08x, want R %u", px(*g, 110, 110), want);
+    }
+
+    // The display switched off (PMODE EN1 = EN2 = 0): nothing before anything was shown; afterwards black at the last
+    // picture's size, not the last picture held.
+    {
+        auto g = std::make_unique<Gs>();
+        setup(*g);
+        sprite(*g, 0, 0, 8, 8, 0, rgbaq(200, 100, 50, 0x80));
+        int shown = 0;
+        uint32_t w = 0, h = 0;
+        std::vector<uint8_t> pic;
+        g->on_present = [&](const Gs::Frame& f) {
+            ++shown;
+            w = f.width, h = f.height;
+            pic.assign(f.rgba, f.rgba + size_t(f.width) * f.height * 4);
+        };
+        g->vsync();
+        CHECK(shown == 0, "display off from the start: %d pictures", shown);
+        g->write_privileged(0x12000000, 1 | 1 << 5 | 0xFF << 8);             // PMODE: circuit 1, ALP 0xFF
+        g->write_privileged(0x12000070, uint64_t(4) << 9);                   // DISPFB1: FBW 4
+        g->write_privileged(0x12000080, uint64_t(63) << 32 | uint64_t(31) << 44);  // DISPLAY1: 64x32
+        g->vsync();
+        CHECK(shown == 1 && w == 64 && h == 32 && pic.size() >= 4 && pic[0] == 200 && pic[1] == 100 && pic[2] == 50,
+              "display on: %d pictures, %ux%u", shown, w, h);
+        g->write_privileged(0x12000000, 0);
+        g->vsync();
+        bool black = pic.size() == 64 * 32 * 4;
+        for (size_t i = 0; black && i < pic.size(); i += 4) black = !pic[i] && !pic[i + 1] && !pic[i + 2] && pic[i + 3] == 255;
+        CHECK(shown == 2 && w == 64 && h == 32 && black, "display off: %d pictures, %ux%u, black %d", shown, w, h, int(black));
     }
 
     if (failures) { std::printf("gs_draw_test: %d failures\n", failures); return 1; }

@@ -94,10 +94,11 @@ void Widescreen::after_vu_run(qilin::rt::vu::Vu& vu, unsigned unit, uint32_t pc)
     if (pc != kTbg1ClipMatrixEntry || !supported_) return;
     // clip w = vf1.w x + vf2.w y + vf3.w z + vf4.w: none of x, y, z in it is a parallel (2D) projection, the game's
     // screen-space matrix (x row 1/320, -1: pixels to clip space) for its HUD and menus.
-    vu1_flat_ = vu.vf[1].f[3] == 0.0f && vu.vf[2].f[3] == 0.0f && vu.vf[3].f[3] == 0.0f;
-    if (distance != 1 && !vu1_flat_) extend_depth(vu.vf + 1, nullptr, distance, distance_logged_);
+    const bool flat = vu.vf[1].f[3] == 0.0f && vu.vf[2].f[3] == 0.0f && vu.vf[3].f[3] == 0.0f;
+    vu1_flat_.store(flat, std::memory_order_relaxed);
+    if (distance != 1 && !flat) extend_depth(vu.vf + 1, nullptr, distance, distance_logged_);
     const float f = factor();
-    if (f == 1.0f || vu1_flat_) return;
+    if (f == 1.0f || flat) return;
     const float k = 1.0f / f;
     for (int r = 1; r <= 4; ++r) vu.vf[r].f[0] *= k;
 }

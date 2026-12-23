@@ -36,7 +36,8 @@ public:
     void after_vu_run(qilin::rt::vu::Vu& vu, unsigned unit, uint32_t pc);
     // Whether what VU1 draws now is 2D (the matrix its last 0x0720 entry loaded is a parallel projection: the HUD
     // and menus, which the GS then places as 2D) rather than 3D (widened). The guest's thread.
-    bool vu1_flat() const { return vu1_flat_; }
+    // (Set on the thread that runs the VU, read on the GS's: an atomic.)
+    bool vu1_flat() const { return vu1_flat_.load(std::memory_order_relaxed); }
     // Whether a 2D primitive (its leftmost and rightmost window X, 12.4; the frame it draws into) keeps its shape: not
     // one that spans the whole 640-wide screen (backgrounds, fades, full-screen copies, the HUD's dark strip), which
     // is widened with the picture.
@@ -48,7 +49,7 @@ private:
     bool distance_logged_ = false;
     std::atomic<unsigned> draw_distance_{1};
     std::atomic<float> factor_{1.0f};
-    bool vu1_flat_ = false;
+    std::atomic<bool> vu1_flat_{false};
 };
 
 }  // namespace tokyobus

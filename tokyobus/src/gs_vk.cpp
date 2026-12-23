@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "gs_shaders.inc"
+#include "texture_packs.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/pipeline_cache.hpp"
 #include "qilin/path.hpp"
@@ -135,7 +136,15 @@ struct Tex {
     // hash of the pages the texture reads, so that a texture uploaded again unchanged isn't decoded again.
     uint64_t key = 0, texa = 0, clut = 0, data = 0, built = 0, last_use = 0;
     uint32_t w = 0, h = 0, page_first = 0, page_count = 0;
+    bool redo = false;  // decoded again at its next use (texture packs: dumping turned on)
+    uint32_t max_alpha = 0;  // the largest texel alpha decoded (blending: As above 0x80 can't be a blend factor)
     Image img;
+    // Texture packs (texture_packs.hpp): the name the texture is known by ("" until asked with packs on), the packs'
+    // generation it was looked up in, and its replacement once read (drawn instead, sampled by the hardware sampler).
+    std::string pack;
+    uint64_t pack_gen = 0;
+    Image rep;
+    uint32_t rep_max_alpha = 0;
 };
 
 uint64_t tex_index_key(uint64_t key, uint64_t texa, uint64_t clut) {
@@ -194,6 +203,7 @@ struct TexBind {
     VkImageView view = VK_NULL_HANDLE, hw = VK_NULL_HANDLE;
     int kind = 0, scale = 1, ox = 0, oy = 0;
     bool feedback = false, use_hw = false;
+    int max_alpha = -1;  // the texels' largest alpha (-1: not known: a render target's)
 };
 
 struct GsVk::Impl {
@@ -239,10 +249,13 @@ struct GsVk::Impl {
     Image dummy, display_src[2], out[2];
     bool out_presented[2] = {};
     unsigned out_idx = 0;
+    uint32_t shown_w = 0, shown_h = 0;  // the last picture's size (1x): black at it while both circuits are off
     bool dummy_ready = false;
 
     BatchKey batch{};
     std::vector<GpuVertex> verts;
+    TexturePacks* packs = nullptr;  // GsVk::set_texture_packs
+    bool packs_limit_set = false;
     Rect area;  // the batch's pixels (1x)
 
     Impl(Gpu& g, LocalMemory& m, GsVk& s, std::filesystem::path file)
@@ -357,10 +370,10 @@ struct GsVk::Impl {
         vkCmdPipelineBarrier2(cb(), &d);
     }
 
-    Image new_image(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage) {
+    Image new_image(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage, uint32_t levels = 1) {
         flush();
         end_rendering();
-        Image im = Image::create(gpu, w, h, f, usage);
+        Image im = Image::create(gpu, w, h, f, usage, levels);
         qilin::host::transition(cb(), im.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                                 f == kDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
         return im;
@@ -443,7 +456,9 @@ struct GsVk::Impl {
         for (int i = 0; i < 4; ++i) {
             VkSamplerCreateInfo ci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
             ci.magFilter = ci.minFilter = VK_FILTER_LINEAR;
-            ci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            // (Every level: a texture pack's replacement has its own; the GS's textures are one level.)
+            ci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+            ci.maxLod = VK_LOD_CLAMP_NONE;
             ci.addressModeU = (i & 1) ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT;
             ci.addressModeV = (i & 2) ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT;
             ci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
@@ -518,7 +533,7 @@ struct GsVk::Impl {
         }
         vkDeviceWaitIdle(gpu.device);
         for (auto& t : targets) { t->img.destroy(gpu); t->copy.destroy(gpu); t->stage.destroy(gpu); }
-        for (auto& t : textures) t->img.destroy(gpu);
+        for (auto& t : textures) { t->img.destroy(gpu); t->rep.destroy(gpu); }
         dummy.destroy(gpu);
         for (Image& i : display_src) i.destroy(gpu);
         for (Image& i : out) i.destroy(gpu);
@@ -1007,9 +1022,11 @@ struct GsVk::Impl {
         // since, or else (games stream their textures through the same few addresses every frame) one with the same
         // contents. Older contents stay cached under their hash until they're the least recently used.
         Tex* hit = nullptr;
+        Tex* redo = nullptr;  // an entry to decode again (texture packs' dumping turned on: decoded to be saved)
         for (auto it = candidates.first; it != candidates.second; ++it) {
             Tex* t = it->second;
             if (t->key != key || t->texa != texa || t->clut != cg) continue;
+            if (t->redo) { redo = t; continue; }
             bool valid = true;
             for (uint32_t p = 0; p < t->page_count && valid; ++p)
                 valid = mem.page_stamp[(t->page_first + p) & 511] <= t->built;
@@ -1019,7 +1036,7 @@ struct GsVk::Impl {
             for (auto it = candidates.first; it != candidates.second; ++it) {
                 Tex* t = it->second;
                 if (t->key == key && t->texa == texa && t->clut == cg && t->page_first == page_first &&
-                    t->page_count == page_count && t->data == data_hash()) {
+                    t->page_count == page_count && !t->redo && t->data == data_hash()) {
                     t->built = mem.stamp;  // these bytes again
                     ++mem.stamp;
                     ++self.stats.tex_reused;
@@ -1028,9 +1045,9 @@ struct GsVk::Impl {
                 }
             }
         if (!hit) {
-            Tex* slot = nullptr;
+            Tex* slot = redo;
             for (auto& t : textures)
-                if (t->key == ~uint64_t(0)) { slot = t.get(); break; }
+                if (!slot && t->key == ~uint64_t(0)) { slot = t.get(); break; }
             if (!slot && textures.size() >= kMaxTextures) {
                 auto lru = std::min_element(textures.begin(), textures.end(),
                                             [](auto& a, auto& z) { return a->last_use < z->last_use; });
@@ -1042,6 +1059,10 @@ struct GsVk::Impl {
             }
             Tex& t = *slot;
             if (t.img.image && (t.w != w || t.h != h)) drop(t.img);
+            drop(t.rep);  // (another texture's replacement, or this one's again from the packs)
+            t.pack.clear();
+            t.pack_gen = 0;
+            t.redo = false;
             if (t.key != ~uint64_t(0) || t.img.image) {  // (a slot in use: out of the index under its old registers)
                 auto range = tex_index.equal_range(tex_index_key(t.key, t.texa, t.clut));
                 for (auto it = range.first; it != range.second; ++it)
@@ -1077,6 +1098,7 @@ struct GsVk::Impl {
             // palettes expanded once.
             const uint32_t* mw = mem.words();
             bool done = false;
+            uint32_t amax = 0;  // (the texels' largest alpha, for the blending's choice of path)
             // A block's width of texels at a time: the block's address once, each texel's place in it from a table.
             auto by_blocks = [&](auto&& address, auto&& texel) {
                 const InnerTable& tab = inner_table(psm);
@@ -1087,6 +1109,7 @@ struct GsVk::Impl {
                         const uint32_t base = address(xx, yy) - tab.at[row][in];
                         for (uint32_t j = 0; j < span; ++j) {
                             const uint32_t v = texel(base + tab.at[row][in + j]);
+                            amax = std::max(amax, v >> 24);
                             std::memcpy(dst + (size_t(y) * w + x + j) * 4, &v, 4);
                         }
                         x += span;
@@ -1117,8 +1140,20 @@ struct GsVk::Impl {
                     case PSMCT16: case PSMCT16S: case PSMZ16: case PSMZ16S: v = expand16(p, ta0, ta1, aem); break;
                     default: v = lut(p); break;
                     }
+                    amax = std::max(amax, v >> 24);
                     std::memcpy(dst + (size_t(y) * w + x) * 4, &v, 4);
                 }
+            t.max_alpha = amax;
+            if (packs_on()) {
+                t.pack = pack_name_of(psm, tbp, tbw, w, h, cpsm, csa, c.clut);
+                if (packs->want_dump(t.pack)) {
+                    // Saved as a PNG's alpha (0x80, the GS's 1.0, as 255); a replacement's is halved back (upload_rep).
+                    std::vector<uint32_t> rgba(size_t(w) * h);
+                    std::memcpy(rgba.data(), dst, rgba.size() * 4);
+                    for (uint32_t& v : rgba) v = (v & 0xFFFFFFu) | std::min<uint32_t>(255, (v >> 24) * 2) << 24;
+                    packs->dump(t.pack, w, h, std::move(rgba));
+                }
+            }
             VkBufferImageCopy r{};
             r.bufferOffset = off;
             r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -1132,10 +1167,107 @@ struct GsVk::Impl {
         hit->last_use = ++use_clock;
         b.view = hit->img.view;
         b.hw = hit->img.view;
+        b.max_alpha = static_cast<int>(hit->max_alpha);
         uint32_t wms = bits(c.clamp, 0, 2), wmt = bits(c.clamp, 2, 2);
         bool lin = o.bilinear && bits(c.tex1, 5, 1) && mmin_linear(c.tex1);
         b.use_hw = o.anisotropy > 1 && !fst && lin && wms < 2 && wmt < 2;
+        // A texture pack's replacement: drawn by the hardware sampler (at its own size, every level, REPEAT/CLAMP; a
+        // region-clamped or -repeated texture keeps the game's own).
+        if (packs_on() && wms < 2 && wmt < 2) {
+            Tex& ht = *hit;
+            if (ht.pack.empty()) ht.pack = pack_name_of(psm, tbp, tbw, w, h, cpsm, csa, c.clut);
+            if (ht.pack_gen != packs->generation()) {
+                drop(ht.rep);
+                ht.pack_gen = packs->generation();
+            }
+            if (!ht.rep.image && packs->has(ht.pack))
+                if (const PackImage* r = packs->replacement(ht.pack, true)) upload_rep(ht, *r);
+            if (ht.rep.image) {
+                b.hw = ht.rep.view;
+                b.use_hw = true;
+                b.max_alpha = static_cast<int>(ht.rep_max_alpha);
+            }
+        }
         return b;
+    }
+
+    // ---- Texture packs (texture_packs.hpp) -----------------------------------------------------------------
+
+    bool packs_on() const { return packs && packs->active(); }
+
+    // The name a texture is known by in a pack: its size and a hash of its texels as the game stored them (indices for
+    // a CLUT format; not where they are in local memory), its format and its CLUT's entries.
+    std::string pack_name_of(uint32_t psm, uint32_t tbp, uint32_t tbw, uint32_t w, uint32_t h, uint32_t cpsm,
+                             uint32_t csa, const uint16_t* clut) const {
+        std::vector<uint32_t> raw(size_t(w) * h);
+        for (uint32_t y = 0; y < h; ++y)
+            for (uint32_t x = 0; x < w; ++x) raw[size_t(y) * w + x] = mem.read(psm, tbp, tbw, x & 2047, y & 2047);
+        const uint64_t texels = hash_words(raw.data(), raw.size(), 0x5041434B);
+        uint64_t entries = 0;
+        if (psm_bits(psm) <= 8) {
+            const uint32_t n = psm_bits(psm) == 4 ? 16u : 256u;
+            std::vector<uint32_t> e(n);
+            for (uint32_t i = 0; i < n; ++i) {
+                if (cpsm == PSMCT32) {
+                    const uint32_t idx = n == 16 ? (csa * 16 + i) & 255 : i;
+                    e[i] = clut[idx] | uint32_t(clut[256 + idx]) << 16;
+                } else {
+                    e[i] = clut[(csa * 16 + i) & 511];
+                }
+            }
+            entries = hash_words(e.data(), n, cpsm);
+        }
+        return pack_name(w, h, pack_key(texels, psm, entries));
+    }
+
+    // A replacement read: its image made with every level, the PNG's alpha (255) back to the GS's (0x80).
+    void upload_rep(Tex& t, const PackImage& r) {
+        const uint32_t levels = std::max<uint32_t>(r.levels, 1);
+        size_t total = 0;
+        for (uint32_t l = 0; l < levels; ++l) total += size_t(std::max(r.width >> l, 1u)) * std::max(r.height >> l, 1u);
+        if (!r.width || !r.height || r.pixels.size() < total) return;
+        t.rep = new_image(r.width, r.height, kColor, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, levels);
+        const VkDeviceSize off = alloc(VkDeviceSize(total) * 4);
+        uint8_t* dst = staging_at(off);
+        uint32_t amax = 0;
+        for (size_t i = 0; i < total; ++i) {
+            const uint32_t a = ((r.pixels[i] >> 24) + 1) / 2, v = (r.pixels[i] & 0xFFFFFFu) | a << 24;
+            amax = std::max(amax, a);
+            std::memcpy(dst + i * 4, &v, 4);
+        }
+        std::vector<VkBufferImageCopy> regions;
+        VkDeviceSize at = off;
+        for (uint32_t l = 0; l < levels; ++l) {
+            VkBufferImageCopy c{};
+            c.bufferOffset = at;
+            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1};
+            c.imageExtent = {std::max(r.width >> l, 1u), std::max(r.height >> l, 1u), 1};
+            regions.push_back(c);
+            at += VkDeviceSize(c.imageExtent.width) * c.imageExtent.height * 4;
+        }
+        barrier();
+        vkCmdCopyBufferToImage(cb(), slots[cur].staging.buffer, t.rep.image, VK_IMAGE_LAYOUT_GENERAL,
+                               static_cast<uint32_t>(regions.size()), regions.data());
+        barrier();
+        t.rep_max_alpha = amax;
+        ++self.stats.tex_uploads;
+    }
+
+    // Once a picture (the renderer's thread): the packs' changes taken up; replacements read since become usable.
+    void update_packs() {
+        if (!packs) return;
+        if (!packs_limit_set) {
+            packs->set_device_limit(gpu.properties.limits.maxImageDimension2D);
+            packs_limit_set = true;
+        }
+        if (!packs->update()) return;
+        // The folders changed (or Reload): every replacement looked up again, and with dumping on every texture
+        // decoded again at its next use, so that the ones already cached are saved too.
+        for (auto& t : textures) {
+            drop(t->rep);
+            t->pack_gen = 0;
+            if (packs->dumping()) t->redo = true;
+        }
     }
 
     // ---- Drawing --------------------------------------------------------------------------------------------
@@ -1278,6 +1410,17 @@ struct GsVk::Impl {
             }
         }
 
+        // Targets: the Z buffer is as tall as the frame's.
+        const bool need_z = (zte && ztst >= 2) || passes[0].zwrite || passes[1].zwrite;
+        Target* t = get_target(fbp, fbw, fpsm, false, static_cast<uint32_t>(scy1) + 1);
+        Target* z = need_z ? get_target(zbp, fbw, zpsm, true, t->h) : nullptr;
+        if (z) refresh(*t);  // a Z target's write-back may have touched the frame's pages
+        t->last_use = ++use_clock;
+
+        TexBind tb;
+        if (tme) tb = texture(c, o, t, fst);
+        if (tme && tb.feedback && !t->copy.image) qilin::rt::fatal("GS (Vulkan): feedback texture without a copy");
+
         // Blending: fixed-function where Vulkan's equation expresses it, otherwise in the shader.
         bool accurate = (date && fbits != 24) || fbmsk_shader;
         VkBlendFactor sf = VK_BLEND_FACTOR_ONE, df = VK_BLEND_FACTOR_ZERO;
@@ -1291,9 +1434,20 @@ struct GsVk::Impl {
             // f: FIX/128 as the blend constant, or As/128 as the shader's second output (dual-source blending). As
             // above 0x80 (up to 2.0: a glow's Cs*2 + Cd) can't be a fixed-point blend factor, which is clamped to 1;
             // where As is the vertices' own (no texture, or TCC 0), a draw with one above 0x80 goes to the shader.
+            // With the texture's alpha (TCC 1) As is TFX's: At * Af >> 7 (modulate), At (decal, highlight2) or At + Af
+            // (highlight), from the decoded texels' largest alpha (a glow texture's 0xFF made the blend Cs + Cd
+            // instead of 2 Cs + Cd). A render target's alpha isn't known: taken as at most 0x80.
             bool as_over_one = false;
-            if (sc == 0 && (!tme || !bits(c.tex0, 34, 1)))
-                for (unsigned i = 0; i < c.count && i < 3; ++i) as_over_one = as_over_one || c.v[i].a > 0x80;
+            if (sc == 0) {
+                uint32_t va = 0;
+                for (unsigned i = 0; i < c.count && i < 3; ++i) va = std::max<uint32_t>(va, c.v[i].a);
+                if (!tme || !bits(c.tex0, 34, 1)) {
+                    as_over_one = va > 0x80;
+                } else if (tb.max_alpha >= 0) {
+                    const uint32_t ta = static_cast<uint32_t>(tb.max_alpha), tfx = bits(c.tex0, 35, 2);
+                    as_over_one = (tfx == 0 ? (va * ta) >> 7 : tfx == 2 ? ta + va : ta) > 0x80;
+                }
+            }
             dual = uses_f && sc == 0 && prim_frag_dual && !as_over_one;
             const VkBlendFactor kf = dual ? VK_BLEND_FACTOR_SRC1_ALPHA : VK_BLEND_FACTOR_CONSTANT_COLOR;
             const VkBlendFactor kf1 = dual ? VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA : VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
@@ -1319,17 +1473,6 @@ struct GsVk::Impl {
         }
         if (accurate) fixed_blend = false;
         if (!fixed_blend) dual = false;
-
-        // Targets: the Z buffer is as tall as the frame's.
-        const bool need_z = (zte && ztst >= 2) || passes[0].zwrite || passes[1].zwrite;
-        Target* t = get_target(fbp, fbw, fpsm, false, static_cast<uint32_t>(scy1) + 1);
-        Target* z = need_z ? get_target(zbp, fbw, zpsm, true, t->h) : nullptr;
-        if (z) refresh(*t);  // a Z target's write-back may have touched the frame's pages
-        t->last_use = ++use_clock;
-
-        TexBind tb;
-        if (tme) tb = texture(c, o, t, fst);
-        if (tme && tb.feedback && !t->copy.image) qilin::rt::fatal("GS (Vulkan): feedback texture without a copy");
         if (accurate && !t->copy.image)
             t->copy = new_image(t->img.width, t->img.height, kColor,
                                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -1365,13 +1508,35 @@ struct GsVk::Impl {
             break;
         }
         case 1: case 2: {
-            for (int i = 0; i < 2; ++i) {
-                const Gs::Vertex& v = c.v[i];
-                float s, tt, q;
-                stq(v, s, tt, q);
-                put(v, float((v.x + 8) >> 4), float((v.y + 8) >> 4), iip ? v : c.v[1], s, tt, q);
-            }
-            topo = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+            // A Vulkan line is one scaled pixel wide and steps by its own rule; a GS line is one GS pixel wide, the
+            // pixel nearest it in each column or row. Drawn as a band one GS pixel wide around the line along its
+            // minor axis, from the first pixel to the last, which the GS leaves out: two triangles. The band is moved
+            // by a 64th of a pixel so that no sample falls on an edge (where Vulkan's rule would pick the other
+            // pixel). A GS pixel is sampled at its corner, x.0 (prim.vert).
+            const Gs::Vertex &v0 = c.v[0], &v1 = c.v[1];
+            const float x0 = float((v0.x + 8) >> 4), y0 = float((v0.y + 8) >> 4);
+            const float x1 = float((v1.x + 8) >> 4), y1 = float((v1.y + 8) >> 4);
+            const float dx = x1 - x0, dy = y1 - y0;
+            const bool x_major = std::abs(dx) >= std::abs(dy);
+            const float major = std::max(std::abs(dx), std::abs(dy));
+            if (major == 0) return;  // (no pixel)
+            constexpr float kNudge = 1.0f / 64;
+            const float back = (-0.5f + kNudge) / major;  // along the line: the first pixel's half before it
+            const float ax = x0 + dx * back, ay = y0 + dy * back, bx = x1 + dx * back, by = y1 + dy * back;
+            // Across it: a half rounded away from the first pixel, as the software renderer's lround does.
+            const float nudge = (x_major ? dy : dx) < 0 ? -kNudge : kNudge;
+            const float lo = -0.5f + nudge, hi = 0.5f + nudge;
+            const float mx = x_major ? 0.0f : 1.0f, my = x_major ? 1.0f : 0.0f;
+            float s0, t0, q0, s1, t1, q1;
+            stq(v0, s0, t0, q0);
+            stq(v1, s1, t1, q1);
+            const Gs::Vertex& c0 = iip ? v0 : v1;
+            put(v0, ax + mx * lo, ay + my * lo, c0, s0, t0, q0);
+            put(v1, bx + mx * lo, by + my * lo, v1, s1, t1, q1);
+            put(v0, ax + mx * hi, ay + my * hi, c0, s0, t0, q0);
+            put(v1, bx + mx * lo, by + my * lo, v1, s1, t1, q1);
+            put(v1, bx + mx * hi, by + my * hi, v1, s1, t1, q1);
+            put(v0, ax + mx * hi, ay + my * hi, c0, s0, t0, q0);
             break;
         }
         case 3: case 4: case 5: {
@@ -1492,7 +1657,12 @@ struct GsVk::Impl {
         pu.misc2[3] = static_cast<int32_t>((c.scanmsk & 3) | uint64_t(tme ? tb.scale : 1) << 8);
 
         // Batch: the same state, and (when the shader reads the target) no pixel drawn twice in one batch.
-        if (!verts.empty() && (std::memcmp(&k, &batch, sizeof k) != 0 || (k.copy == 1 && area.overlaps(box)))) flush();
+        // (An alpha test's second pass, the failing pixels, is drawn after the whole batch's first: two overlapping
+        // primitives in one batch would leave the earlier one's failing pixels over the later one's passing ones.)
+        const bool two_pass = k.pass[1] != VK_NULL_HANDLE;
+        if (!verts.empty() &&
+            (std::memcmp(&k, &batch, sizeof k) != 0 || ((k.copy == 1 || two_pass) && area.overlaps(box))))
+            flush();
         if (verts.empty()) batch = k;
         verts.insert(verts.end(), gv, gv + n);
         area.unite(box);
@@ -1505,6 +1675,7 @@ struct GsVk::Impl {
 
     bool vsync(const Gs::DisplayRegs& r, const RendererOptions& o, uint32_t window_h) {
         flush();
+        update_packs();
         bool en[2] = {bits(r.pmode, 0, 1) != 0, bits(r.pmode, 1, 1) != 0};
         bool field_mode = bits(r.smode2, 0, 1) && bits(r.smode2, 1, 1);
         struct Circ {
@@ -1519,7 +1690,11 @@ struct GsVk::Impl {
             if (field_mode) c[i].h /= 2;
             if (en[i]) { w = std::max(w, c[i].w); h = std::max(h, c[i].h); }
         }
+        // Both circuits off (PMODE EN1 = EN2 = 0: a game blanking the screen): a black picture at the last one's size,
+        // instead of the last picture left on screen. compose.frag gives black with neither enabled.
+        if (!en[0] && !en[1]) w = shown_w, h = shown_h;
         if (!w || !h) return true;
+        shown_w = w, shown_h = h;
         unsigned want = o.resolution ? std::min(o.resolution, 4u)
                                      : std::clamp<unsigned>(window_h ? (window_h + h / 2) / h : 1, 1, 4);
         if (want != scale) rescale(want);
@@ -1699,6 +1874,7 @@ bool GsVk::vsync(const Gs::DisplayRegs& regs, const RendererOptions& options) {
     return d_->vsync(regs, options, window_height_);
 }
 unsigned GsVk::scale() const { return d_->scale; }
+void GsVk::set_texture_packs(TexturePacks* packs) { d_->packs = packs; }
 void GsVk::finish() {
     d_->flush();
     d_->submit(true);
