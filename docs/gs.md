@@ -110,10 +110,17 @@ SMAA/FSR/CRT looks.
   its shape on the wider picture.
 - 2D is every sprite, and with `options.flat_paths` every primitive that comes through PATH2/PATH3, and through PATH1
   while `options.path1_flat()` says the game is drawing 2D with VU1. `Gs::vertex_kick` places a 2D primitive's
-  vertices before either renderer sees them (`Gs::place_2d`), one placement per primitive; a strip's or fan's later
-  triangles take its first triangle's placement, so it stays in one piece.
+  vertices before either renderer sees them (`Gs::place_2d`), one placement per primitive. A 2D strip or fan is held
+  (`Gs::flush_pending`) until anything but its vertices' data is written (PRIM, a context register, a transfer, the
+  vertical blank, a change of GIF path), then placed by all of its vertices, as one piece. Placed by its first
+  triangle, as it was before 2026-12-23, tbg1's pause dimming (two fans, the first's first triangle a sliver at the
+  left edge) was narrowed against the left edge: a dark wedge over the upper left, the rest of the street undimmed,
+  a darker band where the second fan was narrowed into the middle.
 - `options.sprite_classifier(x0, x1, fbp)` (on the primitive's x extent) lets a game keep some 2D at full width, for
   example full-screen copies and fades.
+- 2D covering the whole screen is drawn as the game draws it (not narrowed) whatever the classifier says: nine
+  tenths of the screen's height, and either within a pixel of both sides or from one side across nineteen twentieths
+  of its width (tbg1's dimming fans: the upper left half to x 619, the lower right from x 21).
 - `options.hud` places the narrowed 2D (`place_hud_sprite` in `gs.hpp`, the same for both renderers): 0 middle
   (all of the 2D in the middle 4:3), 1 edges (a sprite whose centre is in the left or right third keeps its distance
   from that edge), 2 stretched (sprites not narrowed). `hud_inset_x`/`hud_inset_y` move the sprites in the side
@@ -124,8 +131,13 @@ SMAA/FSR/CRT looks.
   sprite in a side third went to its edge: at 21:9 with `edges` tbg2's title, game, mode and bus select screens and
   its pause menu (its labels cut in two), and tbg1's title, card slot select, mode select, course card and the
   passengers' talk were torn into strips with black between them. A menu's small 3D (tbg1's sign on the title, the
-  card, the globe, the instructor) doesn't count; tbg2's bus select, whose checkered floor is a widened 3D plane,
-  does, so its mascots and arrow sit at the edges there.
+  card, the globe, the instructor) doesn't count.
+- **A menu's 3D floor** (`Gs::menu_scene_`, 2026-12-23): 2D kept in shape and drawn before any 3D that together
+  covers the screen (a backdrop in pieces) makes the frame a menu's until the next full-screen 2D, whatever 3D follows.
+  tbg2's bus select draws its wall as two sprites (x 0-512 and 512-768), then a street-wide checkered floor and the bus:
+  the floor made the screen count as HUD, so at 21:9 with `edges` its mascots, the bus icon, the start sign, the
+  name label's end caps and the control-type dialog's frame went to the sides, away from the wall. They stay with the
+  wall in the middle now; the wall stays 4:3 (black above the widened floor at the sides, as the game draws no more).
 
 ### tbg1 (`tokyobus/src/widescreen.{hpp,cpp}`)
 

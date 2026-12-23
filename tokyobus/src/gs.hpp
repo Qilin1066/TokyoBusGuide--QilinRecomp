@@ -193,6 +193,12 @@ private:
     // scissor's box, on the frame's width: a panel stays in its frame. The scissor is placed with the primitive
     // (place_scissor_), so 2D the game draws off the screen or the panel stays out of view.
     void place_2d(Vertex* v, unsigned n, const Context& c, bool continues);
+    // Where 2D with these vertices goes (place_, place_keep_, place_scissor_), and what it says about the frame.
+    void decide_place(const Vertex* v, size_t n, const Context& c);
+    // A 2D strip or fan under widescreen is held (pending_, pending_need_ vertices a primitive) until anything but its
+    // vertices' data is written, then placed by all of its vertices and drawn (flush_pending).
+    void flush_pending();
+    void draw_now(const Vertex* v, unsigned need, bool placed_scissor);
     void raise(uint32_t csr_bit);
     void load_clut(uint64_t tex0);
     void host_to_local(const uint8_t* data, size_t bytes);
@@ -216,6 +222,8 @@ private:
     int path_ = 3;
     bool path1_2d_ = false;  // gif_path's, for the PATH1 packet being fed
     bool place_set_ = false, place_keep_ = false;  // place_2d's for the strip/fan being drawn
+    std::vector<Vertex> pending_;
+    unsigned pending_need_ = 3;
     HudPlace place_;  // the GIF path being fed (widescreen's flat_paths)
     // place_2d's scissor, placed with the primitive; the drawing uses it (draw_scissor_ while the software renderer
     // draws one).
@@ -227,7 +235,12 @@ private:
     // frame's backdrop or clear, a pause's dimming): a street, not a menu's small 3D (tbg1's title sign, its card
     // and globe, its instructor). Title screens and menus, and a pause menu over a dimmed street, stay in the middle
     // (docs/gs.md, "Widescreen"). The 3D's x extent so far (12.4), empty while x0 > x1.
+    // A menu with a 3D floor or model in front of its own 2D backdrop (tbg2's bus select: a wall in two sprites, then a
+    // street-wide checkered floor and the bus) is still a menu: 2D kept in shape and drawn before any 3D that together
+    // covers the screen (backdrop_*, 12.4, empty while x0 > x1) makes the scene a menu's until the next full-screen 2D.
     bool hud_frame_ = false;
+    bool menu_scene_ = false;
+    int32_t backdrop_x0_ = 1, backdrop_x1_ = 0, backdrop_y0_ = 1, backdrop_y1_ = 0;
     int32_t world_x0_ = 1, world_x1_ = 0;
 
     // General registers.

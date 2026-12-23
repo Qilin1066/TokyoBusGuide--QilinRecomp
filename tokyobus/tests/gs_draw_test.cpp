@@ -1,10 +1,13 @@
 // Drawing known primitives into local memory and checking pixels: sprites, triangles (flat and Gouraud), Z test,
 // alpha blending, alpha test, textures uploaded through IMAGE (CT32, T8 with a CLUT), local->host readback,
 // SIGNAL/FINISH interrupts, the display composition handed to on_present (black at its size once both circuits are
-// switched off), and a packed ST's Q (tbg2's caption).
+// switched off), a packed ST's Q (tbg2's caption), and the widescreen placement of 2D (strips and fans as one piece, a
+// dimming in fans, a menu's backdrop in pieces under its 3D floor).
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
+#include <utility>
 #include <vector>
 
 #include "gs.hpp"
@@ -249,6 +252,48 @@ int main() {
         tri(1, 230, 0, 256);
         sprite(*g, 8, 206, 48, 210, 0, rgbaq(0, 255, 0, 0x80));  // a street again: the edge
         CHECK(px(*g, 7, 207) == 0x8000FF00 && px(*g, 37, 207) == 0, "widescreen: edges again after a street");
+        // A strip or fan through PATH3 (A+D: PRIM, RGBAQ, then its vertices), then TEXFLUSH (what draws a held one).
+        auto strip = [&](uint64_t prim, std::initializer_list<std::pair<int, int>> vs, uint64_t color) {
+            std::vector<U128> q;
+            U128 tag{};
+            tag.d[0] = (2 + vs.size()) | uint64_t(1) << 15 | uint64_t(0) << 58 | uint64_t(1) << 60;
+            tag.d[1] = 0xE;
+            q.push_back(tag);
+            auto ad = [&](uint32_t reg, uint64_t v) { U128 x{}; x.d[0] = v; x.d[1] = reg; q.push_back(x); };
+            ad(0x00, prim);
+            ad(0x01, color);
+            for (const auto& [vx, vy] : vs) ad(0x05, xyz(vx, vy, 0));
+            g->gif_path(3, q);
+            g->write_register(0x3F, 0);
+        };
+        // A strip is placed by all of it, not by its first triangle: 8..200 is about the middle (8 -> 38), though its
+        // first triangle (8..40) is in the left third (about the left edge it would start at 6).
+        strip(4, {{8, 20}, {8, 28}, {40, 20}, {40, 28}, {200, 20}, {200, 28}}, rgbaq(255, 0, 0, 0x80));
+        CHECK(px(*g, 7, 24) == 0 && px(*g, 40, 24) == 0x800000FF && px(*g, 170, 24) == 0x800000FF,
+              "widescreen: a strip placed as one piece by all its vertices");
+        // A pause's dimming in two fans (tbg1's): the upper left half to x 246, then the lower right from x 10. Each
+        // touches a side and covers the screen's height and nineteen twentieths of its width: the whole screen, drawn
+        // as the game draws it (not narrowed, so the sides are dimmed too), and the HUD's part of the frame ends.
+        strip(5, {{0, 0}, {0, 255}, {12, 255}, {246, 0}}, rgbaq(0, 0, 255, 0x80));
+        strip(5, {{10, 255}, {246, 0}, {255, 0}, {255, 255}}, rgbaq(0, 0, 255, 0x80));
+        CHECK(px(*g, 200, 4) == 0x80FF0000 && px(*g, 2, 120) == 0x80FF0000 && px(*g, 253, 250) == 0x80FF0000,
+              "widescreen: a dimming drawn in fans covers the whole screen");
+        sprite(*g, 8, 60, 48, 64, 0, rgbaq(0, 255, 0, 0x80));  // after the dimming: a menu's, about 128 -> 38..68
+        CHECK(px(*g, 39, 61) == 0x8000FF00 && px(*g, 7, 61) != 0x8000FF00, "widescreen: a dimming in fans ends the HUD's frame");
+        sprite(*g, 0, 0, 256, 256, 0, rgbaq(0, 0, 0, 0));
+        // A menu's backdrop in two pieces (tbg2's bus select: its wall) before street-wide 3D (its floor): still a
+        // menu, its 2D about the middle. The next frame's full-screen 2D, a street and the HUD: the edge again.
+        sprite(*g, 0, 0, 160, 256, 0, rgbaq(0, 0, 0, 0));
+        sprite(*g, 160, 0, 256, 256, 0, rgbaq(0, 0, 0, 0));
+        tri(1, 230, 0, 256);
+        sprite(*g, 8, 216, 48, 220, 0, rgbaq(0, 255, 0, 0x80));
+        CHECK(px(*g, 39, 217) == 0x8000FF00 && px(*g, 7, 217) != 0x8000FF00,
+              "widescreen: a menu with a backdrop in pieces and a 3D floor keeps its 2D in the middle");
+        sprite(*g, 0, 0, 256, 256, 0, rgbaq(0, 0, 0, 0));
+        tri(1, 230, 0, 256);
+        sprite(*g, 8, 216, 48, 220, 0, rgbaq(0, 255, 0, 0x80));
+        CHECK(px(*g, 7, 217) == 0x8000FF00 && px(*g, 37, 217) == 0, "widescreen: edges again after the menu's frame");
+        sprite(*g, 0, 0, 256, 256, 0, rgbaq(0, 0, 0, 0));
         g->options.hud = 0;
         // Under a scissor narrower than the frame (a panel, x 64-127), 2D is placed as one piece the scissor's size
         // on the whole frame (about 128: 64..128 -> 80..128) and the scissor with it, so what it draws stays inside

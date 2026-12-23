@@ -46,6 +46,7 @@ void Gs::raise(uint32_t bit) {
 // ---- Privileged registers -------------------------------------------------------------------------------------
 
 void Gs::write_privileged(uint32_t addr, uint64_t v) {
+    flush_pending();
     uint32_t off = addr & 0x1FF0;
     switch (off) {
     case 0x0000: pmode_ = v; return;
@@ -108,12 +109,14 @@ uint64_t Gs::read_privileged(uint32_t addr) {
 
 size_t Gs::gif_path(int path, std::span<const U128> q, bool path1_2d) {
     if (path < 1 || path > 3) qilin::rt::fatal("GS: GIF path %d", path);
+    if (path != path_ || (path == 1 && path1_2d) != path1_2d_) flush_pending();
     path_ = path;
     path1_2d_ = path == 1 && path1_2d;
     return paths_[path - 1].feed(*this, q, path == 1);
 }
 
 void Gs::gif_image(std::span<const U128> q) {
+    flush_pending();
     if (!xfer_active_) {
         // More data than TRXREG's area, in a later IMAGE tag (or call): ignored, as the excess within one is. It
         // stopped the game with "no transfer started", which wasn't so.
@@ -140,6 +143,10 @@ void Gs::gif_packed_rgba(uint64_t rgba) { rgbaq_ = (rgba & 0xFFFFFFFFu) | uint64
 // ---- General registers ----------------------------------------------------------------------------------------
 
 void Gs::write_register(uint32_t reg, uint64_t v) {
+    // A held strip or fan is drawn before anything but its vertices' data changes.
+    if (!pending_.empty() && reg != 0x01 && reg != 0x02 && reg != 0x03 && reg != 0x04 && reg != 0x05 && reg != 0x0A &&
+        reg != 0x0C && reg != 0x0D)
+        flush_pending();
     switch (reg) {
     case 0x00: prim_ = v & 0x7FF; queued_ = 0; fan_first_ = false; place_set_ = false; return;
     case 0x01: rgbaq_ = v; return;
@@ -231,8 +238,19 @@ void Gs::write_register(uint32_t reg, uint64_t v) {
 void Gs::place_2d(Vertex* v, unsigned n, const Context& c, bool continues) {
     if (!continues || !place_set_) {
         place_set_ = true;
+        decide_place(v, n, c);
+    }
+    if (!place_keep_) return;
+    for (unsigned i = 0; i < n; ++i) {
+        v[i].x = place_.x(v[i].x);
+        v[i].y = place_.y(v[i].y);
+    }
+}
+
+void Gs::decide_place(const Vertex* v, size_t n, const Context& c) {
+    {
         int32_t x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
-        for (unsigned i = 1; i < n; ++i) {
+        for (size_t i = 1; i < n; ++i) {
             x0 = std::min(x0, v[i].x), x1 = std::max(x1, v[i].x);
             y0 = std::min(y0, v[i].y), y1 = std::max(y1, v[i].y);
         }
@@ -243,11 +261,25 @@ void Gs::place_2d(Vertex* v, unsigned n, const Context& c, bool continues) {
         const bool panel = frame_w > 0.0f && (left > 0.0f || right < frame_w);
         const int32_t bx0 = static_cast<int32_t>(left), bx1 = static_cast<int32_t>(right);
         const int32_t by0 = static_cast<int32_t>(top), by1 = static_cast<int32_t>(bottom);
-        // 2D over the whole screen (within a pixel of each side, nine tenths of its height) ends the HUD's part of a
-        // frame: what follows is a new frame's 2D or a menu over the picture, until widened 3D is drawn again.
-        if (!panel && x0 <= static_cast<int32_t>(left) + 16 && x1 >= static_cast<int32_t>(right) - 32 &&
-            float(y1 - y0) >= 0.9f * (bottom - top))
-            hud_frame_ = false, world_x0_ = 1, world_x1_ = 0;
+        // 2D over the whole screen ends the HUD's part of a frame: what follows is a new frame's 2D or a menu over the
+        // picture, until widened 3D is drawn again. The whole screen: nine tenths of its height, and within a pixel of
+        // each side, or from one side across nineteen twentieths of the width (tbg1's pause dims the street with two
+        // fans, the upper left half to x 619 and the lower right from x 21, each placed as a whole: as kept-in-shape
+        // 2D they were narrowed into the middle, the sides left bright).
+        const bool touches = x0 <= static_cast<int32_t>(left) + 16 || x1 >= static_cast<int32_t>(right) - 32;
+        const bool full_screen = !panel && touches && float(x1 - x0) >= 0.95f * (right - left) &&
+                                 float(y1 - y0) >= 0.9f * (bottom - top);
+        if (full_screen) {
+            hud_frame_ = menu_scene_ = false, world_x0_ = backdrop_x0_ = backdrop_y0_ = 1, world_x1_ = backdrop_x1_ = backdrop_y1_ = 0;
+        } else if (!panel && !hud_frame_ && world_x0_ > world_x1_ &&
+                   (!options.sprite_classifier || options.sprite_classifier(x0, x1, fbp))) {
+            // 2D before any 3D, kept in shape: a backdrop in pieces once together they cover the screen.
+            if (backdrop_x0_ > backdrop_x1_) backdrop_x0_ = x0, backdrop_x1_ = x1, backdrop_y0_ = y0, backdrop_y1_ = y1;
+            backdrop_x0_ = std::min(backdrop_x0_, x0), backdrop_x1_ = std::max(backdrop_x1_, x1);
+            backdrop_y0_ = std::min(backdrop_y0_, y0), backdrop_y1_ = std::max(backdrop_y1_, y1);
+            menu_scene_ = backdrop_x0_ <= static_cast<int32_t>(left) + 16 && backdrop_x1_ >= static_cast<int32_t>(right) - 32 &&
+                          float(backdrop_y1_ - backdrop_y0_) >= 0.9f * (bottom - top);
+        }
         // Menus stay in the middle (no edges, no insets): only the driving HUD moves.
         RendererOptions menu;
         const bool as_menu = !hud_frame_ && (options.hud == 1 || options.hud_inset_x > 0.0f || options.hud_inset_y > 0.0f);
@@ -255,7 +287,7 @@ void Gs::place_2d(Vertex* v, unsigned n, const Context& c, bool continues) {
         const RendererOptions& o = as_menu ? menu : options;
         if (!panel) {
             screen_top_ = top, screen_bottom_ = bottom;
-            place_keep_ = !options.sprite_classifier || options.sprite_classifier(x0, x1, fbp);
+            place_keep_ = !full_screen && (!options.sprite_classifier || options.sprite_classifier(x0, x1, fbp));
             place_ = hud_place(o, left, right, top, bottom, x0, x1, y0, y1);
         } else {
             // A panel: placed as a primitive its scissor's size would be on the whole frame.
@@ -274,10 +306,52 @@ void Gs::place_2d(Vertex* v, unsigned n, const Context& c, bool continues) {
         const uint64_t sy0 = pixel(place_.y(by0), false), sy1 = pixel(place_.y(by1), true);
         place_scissor_ = sx0 | (std::max(sx1, sx0 + 1) - 1) << 16 | sy0 << 32 | (std::max(sy1, sy0 + 1) - 1) << 48;
     }
-    if (!place_keep_) return;
-    for (unsigned i = 0; i < n; ++i) {
-        v[i].x = place_.x(v[i].x);
-        v[i].y = place_.y(v[i].y);
+}
+
+// A 2D strip or fan, held until its last vertex (the next write that isn't a vertex's), so that it is placed by all of
+// it: tbg1's pause dims the screen with fans whose first triangle is a sliver at the left edge, and placing the whole
+// fan as that sliver narrowed it against the left edge (a dark wedge, the rest of the street undimmed, a darker band
+// where the second fan was narrowed against the right). Drawing state can't change while it is held: every register
+// write but a vertex's data draws it first.
+void Gs::flush_pending() {
+    if (pending_.empty()) return;
+    const Context& c = ctx_[prmodecont_ ? bits(prim_, 9, 1) : bits(prmode_, 9, 1)];
+    if (!place_set_) {
+        place_set_ = true;
+        decide_place(pending_.data(), pending_.size(), c);
+    }
+    const unsigned need = pending_need_;
+    for (size_t at = 0; at + need <= pending_.size(); at += need) {
+        Vertex v[3];
+        for (unsigned i = 0; i < need; ++i) {
+            v[i] = pending_[at + i];
+            if (place_keep_) v[i].x = place_.x(v[i].x), v[i].y = place_.y(v[i].y);
+        }
+        draw_now(v, need, place_keep_);
+    }
+    pending_.clear();
+}
+
+void Gs::draw_now(const Vertex* v, unsigned need, bool placed_scissor) {
+    if (renderer && options.backend == RendererBackend::vulkan) {
+        DrawCall dc;
+        dc.prim = prim_;
+        dc.attr = prmodecont_ ? prim_ : prmode_;
+        const Context& k = ctx_[bits(dc.attr, 9, 1)];
+        dc.scissor = placed_scissor ? place_scissor_ : k.scissor; dc.tex0 = k.tex0; dc.tex1 = k.tex1; dc.clamp = k.clamp; dc.alpha = k.alpha;
+        dc.test = k.test; dc.fba = k.fba; dc.frame = k.frame; dc.zbuf = k.zbuf;
+        dc.texa = texa_; dc.fogcol = fogcol_; dc.dimx = dimx_; dc.dthe = dthe_; dc.colclamp = colclamp_;
+        dc.pabe = pabe_; dc.scanmsk = scanmsk_;
+        dc.clut = clut_;
+        dc.clut_gen = clut_gen_;
+        dc.count = need;
+        for (unsigned i = 0; i < need; ++i) dc.v[i] = v[i];
+        ++stats.prims;
+        renderer->draw(dc, options);
+    } else {
+        draw_scissor_ = placed_scissor ? &place_scissor_ : nullptr;
+        draw_queued(v);
+        draw_scissor_ = nullptr;
     }
 }
 
@@ -319,11 +393,17 @@ void Gs::vertex_kick(uint64_t xyz, bool has_fog, bool draw) {
             return prim_type == 6 || (options.flat_paths && (path_ != 1 || path1_2d_));
         };
         bool placed_scissor = false;
-        if (options.widescreen != 1.0f && options.hud != 2 && flat()) {
-            place_2d(v, need, ctx_[prmodecont_ ? bits(prim_, 9, 1) : bits(prmode_, 9, 1)],
-                     prim_type == 2 || prim_type == 4 || prim_type == 5);
+        const bool strip = prim_type == 2 || prim_type == 4 || prim_type == 5;
+        const bool hold = options.widescreen != 1.0f && options.hud != 2 && flat() && strip;
+        if (!hold) flush_pending();
+        if (hold) {
+            // (Placed and drawn by flush_pending, as one piece.)
+            pending_need_ = need;
+            pending_.insert(pending_.end(), v, v + need);
+        } else if (options.widescreen != 1.0f && options.hud != 2 && flat()) {
+            place_2d(v, need, ctx_[prmodecont_ ? bits(prim_, 9, 1) : bits(prmode_, 9, 1)], strip);
             placed_scissor = place_keep_;
-        } else if (options.widescreen != 1.0f && options.flat_paths && !flat() && !hud_frame_) {
+        } else if (options.widescreen != 1.0f && options.flat_paths && !flat() && !hud_frame_ && !menu_scene_) {
             // Widened 3D: once it reaches across the screen (a street), the 2D after it is the driving HUD.
             const Context& k = ctx_[prmodecont_ ? bits(prim_, 9, 1) : bits(prmode_, 9, 1)];
             const int32_t left = static_cast<int32_t>(bits(k.scissor, 0, 11) * 16), right = static_cast<int32_t>((bits(k.scissor, 16, 11) + 1) * 16);
@@ -334,26 +414,7 @@ void Gs::vertex_kick(uint64_t xyz, bool has_fog, bool draw) {
             }
             hud_frame_ = world_x1_ > world_x0_ && float(world_x1_ - world_x0_) >= 0.9f * float(right - left);
         }
-        if (renderer && options.backend == RendererBackend::vulkan) {
-            DrawCall dc;
-            dc.prim = prim_;
-            dc.attr = prmodecont_ ? prim_ : prmode_;
-            const Context& k = ctx_[bits(dc.attr, 9, 1)];
-            dc.scissor = placed_scissor ? place_scissor_ : k.scissor; dc.tex0 = k.tex0; dc.tex1 = k.tex1; dc.clamp = k.clamp; dc.alpha = k.alpha;
-            dc.test = k.test; dc.fba = k.fba; dc.frame = k.frame; dc.zbuf = k.zbuf;
-            dc.texa = texa_; dc.fogcol = fogcol_; dc.dimx = dimx_; dc.dthe = dthe_; dc.colclamp = colclamp_;
-            dc.pabe = pabe_; dc.scanmsk = scanmsk_;
-            dc.clut = clut_;
-            dc.clut_gen = clut_gen_;
-            dc.count = need;
-            for (unsigned i = 0; i < need; ++i) dc.v[i] = v[i];
-            ++stats.prims;
-            renderer->draw(dc, options);
-        } else {
-            draw_scissor_ = placed_scissor ? &place_scissor_ : nullptr;
-            draw_queued(v);
-            draw_scissor_ = nullptr;
-        }
+        if (!hold) draw_now(v, need, placed_scissor);
     }
     switch (prim_type) {
     case 2: queue_[0] = queue_[1]; queued_ = 1; break;                           // line strip
@@ -689,6 +750,7 @@ size_t Gs::read_transfer(std::span<U128> out) {
 void Gs::hsync() { raise(kHsint); }
 
 void Gs::vsync() {
+    flush_pending();
     field_ = !field_;
     bool presented = false;
     if (renderer && options.backend == RendererBackend::vulkan) {
