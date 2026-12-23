@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <thread>
+#include <utility>
 
 #include "pause.hpp"
 #include "sound_output.hpp"
@@ -218,6 +219,49 @@ static void test_input() {
     spu.render(out.data(), 120);
     CHECK(std::abs(out[0] - 999) <= 2 && std::abs(out[1] + 999) <= 2);
     CHECK(out[2 * 110] == 0);
+}
+
+// The core's mix: sceSdInit's MMIX (0xff0 / 0xffc), its nibbles (voices 11-8, data input 7-4, external input 3-0; dry
+// left, dry right, effect left, effect right from the top), and the voice sums saturated to 16 bits per core before
+// the external input is added. Core 1: two voices of +28672 (60000 together); core 0: one of +28672 at an inverted
+// volume (0x4001), its output core 1's external input.
+static void test_core_mix() {
+    std::vector<int16_t> out(2 * 4800);
+    auto setup = [](Spu2& spu) {
+        uint8_t blk[16] = {0x00, kLoopStart | kLoopEnd | kLoopRepeat};  // filter 0, shift 0: 7 << 12 = 0x7000
+        for (int i = 2; i < 16; ++i) blk[i] = 0x77;
+        spu.write_ram(0x1000, blk);
+        for (unsigned core = 0; core < 2; ++core) {
+            spu.set_param(static_cast<uint16_t>(0x0980 | core), 0x3fff), spu.set_param(static_cast<uint16_t>(0x0a80 | core), 0x3fff);
+            for (unsigned v = 0; v < (core ? 2u : 1u); ++v) {
+                const auto id = static_cast<uint16_t>(v << 1 | core);
+                const uint16_t vol = core ? 0x3fff : 0x4001;
+                spu.set_param(id, vol), spu.set_param(static_cast<uint16_t>(0x100 | id), vol);
+                spu.set_param(static_cast<uint16_t>(0x200 | id), 0x1000);
+                spu.set_addr(static_cast<uint16_t>(0x2000 | id), 0x1000);
+            }
+            spu.set_switch(static_cast<uint16_t>(0x1500 | core), core ? 3u : 1u);
+        }
+    };
+    {
+        Spu2 spu;
+        CHECK(spu.get_param(0x0800) == 0x0ff0 && spu.get_param(0x0801) == 0x0ffc);
+        CHECK(spu.get_switch(0x1900) == 0xffffff && spu.get_switch(0x1b01) == 0xffffff);  // VMIXEL / VMIXER on
+        setup(spu);
+        spu.render(out.data(), 4800);
+        // 32767 (the voices' sum, saturated) - 28670 (core 0): about 4097. Unsaturated it was 60000 - 28670, at the top.
+        const int l = out[2 * 4799], r = out[2 * 4799 + 1];
+        if (!(l > 4000 && l < 4200)) std::printf("core mix %d %d\n", l, r);
+        CHECK(l > 4000 && l < 4200 && r == l);
+        // Bit 11 off: core 1's voices off the left (they were bit 3, the external input's).
+        spu.set_param(0x0801, 0x07fc);
+        spu.render(out.data(), 64);
+        CHECK(out[2 * 63] < -28000 && out[2 * 63 + 1] > 4000 && out[2 * 63 + 1] < 4200);
+        // Bit 3 off: core 0's output off the left.
+        spu.set_param(0x0801, 0x0ff4);
+        spu.render(out.data(), 64);
+        CHECK(out[2 * 63] > 32000 && out[2 * 63 + 1] > 4000 && out[2 * 63 + 1] < 4200);
+    }
 }
 
 // Noise: each core's own generator, stepped once a sample by its own core's noise clock. Clock 0x30 (shift 12, step 4)
@@ -842,10 +886,11 @@ static void test_snd2_port_fader() {
     };
     CHECK(snd.instance_state(8) == 1);
     CHECK(loudest() > 0);
-    // Port 4's own fader does silence it.
+    // Port 4's own fader turns it down: to velocity 1, as MODHSYN's curve takes a velocity of 0 (0x91a4), so
+    // 127^3 x 1 >> 14 = 125, x 0x148 >> 8 = 160.
     send({15u << 28 | 1u << 23 | 4u << 16 | 0u});
     sys.render(out.data(), 400);
-    CHECK(loudest() == 0);
+    CHECK(loudest() == 160);
 }
 
 // A LIBSND2 rig: one bank of an HD (its sample's release slow, so a released note still sounds) and an SQ of
@@ -993,6 +1038,21 @@ static void test_snd2_notes() {
         r.render(4800);
         CHECK(r.param(Spu2::kPitch, 0) == pitch_for(48000, 1535 * 100.0 / 128));
     }
+    {  // an HD note SE of a squared-curve set: its volume is a velocity (MODHSYN 0xab34), x 128 / 127 at most 128,
+       // through the curve before the port volume: at full 128^2/127 = 129; op 8 to 64, velocity 64 (64^2/127 = 32, a
+       // quarter of the level; it was half, a factor after the limit)
+        auto hd = make_hd();
+        hd[0xd0] = 2, hd[0xf6] = 64;  // the set squared, the program's volume 64
+        Snd2Rig r(hd, events({0x00, 0xb0, 7, 127}));
+        r.render(400);  // (the rig's play of SE 0, a sequence with no notes, taken first)
+        r.play_note_se(10);
+        r.render(400);
+        const unsigned vols = 64u * 127 * 127;
+        CHECK(r.on(0) && r.param(Spu2::kVolL, 0) == ((vols * 129 >> 14) * 0x148 >> 8));
+        r.send({8u << 28 | 10u << 16 | 64u});
+        r.render(400);
+        CHECK(r.param(Spu2::kVolL, 0) == ((vols * 32 >> 14) * 0x148 >> 8) && r.param(Spu2::kVolR, 0) == r.param(Spu2::kVolL, 0));
+    }
     {  // two voices: channel 1's note (the oldest, held), channel 0's (released); channel 2's note takes the
        // released one (it took the oldest) and waits for it to be quiet before its key-on
         Snd2Rig r(make_hd(), events({0x00, 0x91, 62, 127, 0x60, 0x90, 60, 127, 0x60, 0x80, 60, 0x60, 0x92, 64, 127}));
@@ -1036,6 +1096,32 @@ static void test_pcm() {
     }
     const uint32_t status = 0x1e51e00 + (h & 15) * 0x40;
     CHECK(iop.ee32(status + 0x10) == h && iop.ee16(status + 0x14) == 4 && iop.ee32(status + 0x1c) == 3u << 11);
+    // LIBPCM's volume law (0x4e40) for a stream of separate channels: the level twice (half volume: a quarter), a
+    // signed pan (below 0 the phase inverted), fn 0xc0's first volume on both sides of channel 0, fn 0xd0 1 stereo.
+    {
+        auto rpc = [&](uint32_t fn, std::initializer_list<uint32_t> args) {
+            std::fill(send.begin(), send.end(), uint8_t{0});
+            size_t i = 0;
+            for (uint32_t a : args) put_le(send, 4 * i++, a);
+            sys.call(kLibPcmRpcId, fn, send, recv);
+        };
+        auto vols = [&] {
+            std::lock_guard g(sys.lock());
+            return std::pair<unsigned, unsigned>(sys.spu().get_param(Spu2::kVolL << 8 | 1), sys.spu().get_param(Spu2::kVolR << 8 | 1));
+        };
+        rpc(0xa0, {h, 0x8000, 0});
+        CHECK(vols() == std::make_pair(0xfffu, 0xfffu));  // (it was 0x1fff: the level once)
+        rpc(0xb0, {h, static_cast<uint32_t>(-64), 0});
+        CHECK(vols() == std::make_pair(0x7001u, 0x7001u));  // -0xfff on both sides: the phase inverted
+        rpc(0xb0, {h, 127, 0});
+        CHECK(vols() == std::make_pair(0u, 0xfffu));
+        rpc(0xc0, {h, 0x8000, 0x10000, 0});
+        CHECK(vols() == std::make_pair(0u, 0x7ffu));  // channel 0 takes the first volume, on both sides
+        rpc(0xd0, {0});
+        CHECK(vols() == std::make_pair(0x7ffu, 0x7ffu));  // mono: the centre (0 was read as stereo)
+        rpc(0xd0, {1}), rpc(0xc0, {h, 0x10000, 0, 0}), rpc(0xb0, {h, 64, 0}), rpc(0xa0, {h, 0x10000, 0});
+        CHECK(vols() == std::make_pair(0x3fffu, 0x3fffu));
+    }
     // Pause with no fade: held at pitch 0 and silent (its volume to 0, not left at full on a held sample); then on.
     std::fill(send.begin(), send.end(), uint8_t{0});
     put_le(send, 0, h);
@@ -1330,6 +1416,7 @@ int main(int argc, char** argv) {
     std::printf("%s\n", "reverb area"), std::fflush(stdout), test_reverb_area();
     std::printf("%s\n", "input"), std::fflush(stdout), test_input();
     std::printf("%s\n", "noise"), std::fflush(stdout), test_noise();
+    std::printf("%s\n", "core mix"), std::fflush(stdout), test_core_mix();
     std::printf("%s\n", "ssd"), std::fflush(stdout), test_ssd();
     std::printf("%s\n", "reverb"), std::fflush(stdout), test_reverb();
     std::printf("%s\n", "hd/sq"), std::fflush(stdout), test_hd_sq();

@@ -10,9 +10,10 @@
 // EE (+0x10 handle, +0x14 state, +0x16 rate, +0x18 position, +0x1c total bytes). The disc is read ahead by the
 // sound system's worker.
 //
-// Voices start as the module starts them: PITCH = rate*4096/48000, ADSR1 0x170f, ADSR2 0x1fc6. Unverified: the
-// handle's form ((sequence << 4) | slot, as LIBSTM's), the volume law (0x10000 = full = 0x3fff, a linear pan with
-// 64 the centre), fades counted in 60 Hz ticks, and init's descriptor table (allocated, left zero).
+// Voices start as the module starts them: PITCH = rate*4096/48000, ADSR1 0x170f, ADSR2 0x1fc6. The volume law is
+// the module's (0x4e40, docs/sound.md): 0x10000 = full = 0x3fff, the level applied twice for separate channels, a
+// signed pan. Unverified: the handle's form ((sequence << 4) | slot, as LIBSTM's), fades counted in 60 Hz ticks, and
+// init's descriptor table (allocated, left zero).
 #pragma once
 
 #include <array>
@@ -58,13 +59,14 @@ private:
     void start_voices(Stream& s);
     static void rewind(Stream& s);
     void apply_volume(Stream& s);
+    static int32_t pan_gain(int32_t pan, bool right);
     void write_status(Stream& s);
 
     SoundSystem& sys_;
     bool init_ = false;
     uint32_t status_ee_ = 0, spu_base_ = 0, table_ = 0;
     unsigned core_ = 0, first_voice_ = 0, voices_ = 0, max_streams_ = 0;
-    bool mono_ = false;
+    bool stereo_ = true;  // fn 0xd0's output mode (the module starts in stereo)
     std::vector<std::shared_ptr<Stream>> streams_;
     uint32_t sequence_ = 1;
 };

@@ -49,7 +49,7 @@ struct PcmServer::Stream {
     bool header = false, reading = false, source_done = false, closed = false;
     uint32_t rate = 0, blocks = 0, last_bytes = 0, loop_start = 0, loop_end = 0;
     unsigned channels = 0;
-    bool loop = false;
+    bool loop = false, paired = false;  // paired: header +0x2c, the channels one stereo picture (tbg2's 773: none)
     uint32_t next_block = 0;
     uint32_t generation = 0;  // rewind()s: a block read across one is dropped
     std::deque<std::vector<uint8_t>> queue;  // whole blocks (channels x 0x800)
@@ -64,7 +64,8 @@ struct PcmServer::Stream {
     bool pause_after_fade = false;
     uint16_t pitch = 0;
 
-    Stream() { pan.value = pan.target = 64; }
+    // The module's stream (0x2340): pan 64, channel 0's volume full and channel 1's 0 (fn 0xc0 sets the two).
+    Stream() { pan.value = pan.target = 64, right.value = right.target = 0; }
 };
 
 PcmServer::~PcmServer() {
@@ -175,6 +176,7 @@ void PcmServer::read_ahead(SoundDisc& disc, std::shared_ptr<Stream> s) {
         s->rate = le32(&h[0x0c]), s->channels = le32(&h[0x10]), s->loop = le32(&h[0x14]) != 0;
         s->blocks = le32(&h[0x18]), s->last_bytes = le32(&h[0x1c]);
         s->loop_start = le32(&h[0x20]), s->loop_end = le32(&h[0x28]);
+        s->paired = le32(&h[0x2c]) != 0;
         if (s->channels < 1 || s->channels > 2) qilin::rt::fatal("LIBPCM: a stream of %u channels", s->channels);
         // At 0 Hz its voices would never move, and the stream would never end (the game waiting on it for good).
         if (s->rate == 0) qilin::rt::fatal("LIBPCM: the stream at LBA %u (+%u) says it plays at 0 Hz", s->lba, s->offset);
@@ -256,20 +258,45 @@ void PcmServer::start_voices(Stream& s) {
     spu.set_switch(static_cast<uint16_t>(Spu2::kKon << 8 | core_), kon);
 }
 
+// The module's pan gain (0x48cc): 0x3fff on the near side and at the centre, linear to 0 over 63 steps on the far
+// side (left: (127 - p) x 0x3fff / 63 above 64; right: p x 0x3fff / 64 below it), the sign of the pan kept: a pan
+// below 0 gives a negative gain, written as the voice's inverted phase.
+int32_t PcmServer::pan_gain(int32_t pan, bool right) {
+    const int32_t sign = pan < 0 ? -1 : 1, p = pan < 0 ? -pan : pan;
+    int32_t g;
+    if (right) g = p < 0x40 ? (p * 0x3fff) >> 6 : 0x3fff;
+    else g = p <= 0x40 ? 0x3fff : (0x7f - p) * 0x3fff / 63;
+    return g * sign;
+}
+
 void PcmServer::apply_volume(Stream& s) {
     if (!s.voices_on) return;
     Spu2& spu = sys_.spu();
-    const double level = std::clamp(s.volume.value * s.fade.value, 0.0, 1.0) * 0x3fff;
-    const double p = mono_ ? 64 : std::clamp(s.pan.value, 0.0, 127.0);
-    const double pl = std::min(1.0, (127 - p) / 63.0), pr = std::min(1.0, p / 64.0);
+    // LIBPCM's volume step (0x4e40..0x56f0), in its 16.16 units: the level is the stream's volume x its fade.
+    auto q16 = [](double v) { return static_cast<int64_t>(std::lround(std::clamp(v, -32767.0, 32767.0) * 65536)); };
+    auto mul = [](int64_t a, int64_t b) { return a * b / 65536; };  // (the module's >> 16 rounds toward 0)
+    const int64_t level = q16(s.volume.value * s.fade.value), vol0 = q16(s.left.value), vol1 = q16(s.right.value);
     for (unsigned c = 0; c < s.channels; ++c) {
-        double l = level * s.left.value, r = level * s.right.value;
-        if (s.channels == 2 && !mono_) (c == 0 ? r : l) = 0;  // a stereo stream: one side a voice
-        else if (s.channels == 2) l *= 0.5, r *= 0.5;
-        l *= pl, r *= pr;
+        int64_t l, r;
+        if (s.paired) {
+            // A stereo picture: in stereo the odd channel on the left alone and the even on the right, at the centre's
+            // gain; in mono each on both sides at half. Channels 0-1 take channel 0's volume.
+            if (stereo_) l = c & 1 ? mul(pan_gain(64, false), level) : 0, r = c & 1 ? 0 : mul(pan_gain(64, true), level);
+            else l = pan_gain(64, false) * level / 131072, r = pan_gain(64, true) * level / 131072;
+            l = mul(l, c & 2 ? vol1 : vol0), r = mul(r, c & 2 ? vol1 : vol0);
+        } else {
+            // Separate channels (every one of tbg2's streams): the stream's pan (the centre in mono), and the level
+            // applied twice, so a stream at half volume is at a quarter; channel 0 takes the first volume of fn 0xc0
+            // on both sides, channel 1 the second. (The port's level was linear, its pan clamped to 0..127 and the
+            // two volumes a left and a right.)
+            const int32_t pan = stereo_ ? std::max(static_cast<int32_t>(std::trunc(s.pan.value)), -0x7f) : 64;
+            const int64_t v = c & 1 ? vol1 : vol0;
+            l = mul(mul(mul(pan_gain(pan, false), level), level), v);
+            r = mul(mul(mul(pan_gain(pan, true), level), level), v);
+        }
         const auto id = static_cast<uint16_t>(core_ | (first_voice_ + s.slot * 2 + c) << 1);
-        spu.set_param(static_cast<uint16_t>(Spu2::kVolL << 8 | id), static_cast<uint16_t>(std::lround(std::clamp(l, 0.0, 16383.0))));
-        spu.set_param(static_cast<uint16_t>(Spu2::kVolR << 8 | id), static_cast<uint16_t>(std::lround(std::clamp(r, 0.0, 16383.0))));
+        spu.set_param(static_cast<uint16_t>(Spu2::kVolL << 8 | id), static_cast<uint16_t>(l & 0x7fff));
+        spu.set_param(static_cast<uint16_t>(Spu2::kVolR << 8 | id), static_cast<uint16_t>(r & 0x7fff));
     }
 }
 
@@ -445,7 +472,7 @@ void PcmServer::call(uint32_t fn, std::span<const uint8_t> send, std::span<uint8
     case 0xb0: {
         Stream* s = find(arg(0));
         if (!s) return ret(-0x1f2);
-        s->pan.set(arg(1), static_cast<int>(arg(2)));
+        s->pan.set(static_cast<int32_t>(arg(1)), static_cast<int>(arg(2)));  // signed: below 0 inverts the phase
         apply_volume(*s);
         return ret(0);
     }
@@ -457,7 +484,12 @@ void PcmServer::call(uint32_t fn, std::span<const uint8_t> send, std::span<uint8
         apply_volume(*s);
         return ret(0);
     }
-    case 0xd0: mono_ = arg(0) != 0; return ret(0);
+    // The output mode (0x6a54): 1 stereo (the module's start), 0 mono (it was read the other way round); it flags
+    // every stream's volume to be written again (0x7750).
+    case 0xd0:
+        stereo_ = arg(0) != 0;
+        for (auto& st : streams_) apply_volume(*st);
+        return ret(0);
     default: qilin::rt::fatal("LIBPCM: RPC function 0x%x is not implemented (docs/sound.md)", fn);
     }
 }

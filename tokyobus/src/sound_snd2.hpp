@@ -65,6 +65,8 @@ private:
         int owner = -1;  // instance id
         unsigned channel = 0, note = 0;
         uint16_t pitch = 0, level = 0;
+        uint32_t volumes = 0;  // program x split x sample volume, and the set's curve: an SE's level at a new velocity
+        uint8_t curve = 0;
         uint8_t pan = 64, group = 0, priority = 0;
         uint16_t bend_low = 0, bend_high = 0;
         bool pending = false, released = false;

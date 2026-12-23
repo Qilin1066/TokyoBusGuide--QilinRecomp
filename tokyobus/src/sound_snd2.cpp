@@ -45,6 +45,7 @@ struct Snd2Server::Instance {
     bool stop_at_zero = false;
     int pan = 64;
     unsigned base_volume = 127;
+    unsigned velocity = 127;  // an HD note SE's note-on velocity (the SAF entry's volume x the command's)
     int cents = 0;
     // A sequence.
     std::unique_ptr<SqPlayer> player;
@@ -534,6 +535,7 @@ void Snd2Server::play_se(unsigned port_no, unsigned se, unsigned volume, unsigne
         r.chvol[0] = 127;
         const unsigned velocity = r.base_volume;  // the module hands SDHD the entry's volume x the command's as velocity
         r.base_volume = 127;
+        r.velocity = velocity;
         start_note(r, entry[1], entry[2], velocity, 0);
         return;
     }
@@ -679,6 +681,7 @@ void Snd2Server::start_note(Instance& in, unsigned program, unsigned note, unsig
         if (!v) continue;  // every voice is a more important note's: the module drops this one
         v->owner = in.id, v->channel = ch, v->note = note, v->released = false, v->se = se;
         v->pitch = hv.pitch, v->level = hv.level, v->pan = hv.pan, v->group = hv.group, v->priority = hv.priority;
+        v->volumes = hv.volumes, v->curve = hv.curve;
         v->bend_low = hv.bend_low, v->bend_high = hv.bend_high;
         v->ssa = bank->bd_address + hv.bd_offset, v->adsr1 = hv.adsr1, v->adsr2 = hv.adsr2, v->attr = hv.attr;
         v->on_order = ++order_;
@@ -728,7 +731,18 @@ void Snd2Server::apply(Instance& in) {
         return;
     }
     Spu2& spu = sys_.spu();
-    const double inst = std::clamp(in.volume, 0.0, 127.0) / 127 * in.base_volume / 127 * fader;
+    double inst = std::clamp(in.volume, 0.0, 127.0) / 127 * in.base_volume / 127 * fader;
+    // An HD note SE's volume is a velocity (LIBSND2 0x3dec/0x4098 send it through MODSEIN's export 11, MODHSYN's
+    // 0xab34 takes it): the note-on's velocity x the instance's volume and fader, x 128 / 127 (at most 128), through
+    // the sample set's curve, the level recomputed before the port volume and the 0x3fff limit. (It was a factor on
+    // the voice volume after the limit: a squared-curve SE at half volume was at half, not a quarter, and a hot one
+    // turned down stayed under the limit's level.) Velocity 0 is 1, as the curve takes it.
+    unsigned se_velocity = 0;
+    if (in.type == 4) {
+        const auto vol = static_cast<unsigned>(std::clamp(in.volume, 0.0, 127.0) * std::clamp(fader_[in.port & 15], 0.0, 127.0) / 127);
+        se_velocity = std::min(in.velocity * vol / 127 * 128 / 127, 128u);
+        inst = 1;
+    }
     // The module's channel volume and expression are 0..128 (v x 128 / 127; a fresh channel is at 128, the full
     // level: it was 100 here, and 27 of tbg2's sequences start a channel without setting it).
     auto cc = [](unsigned v) { return std::min(v, 127u) * 128 / 127; };
@@ -736,7 +750,8 @@ void Snd2Server::apply(Instance& in) {
         if (v.owner != in.id || v.pending) continue;
         // Then x the port's volume >> 8 (0x47f0): LIBSND2 sets every MODHSYN port to 0x148 (0x2878; MODHSYN's own
         // default is 0x100), so its notes are 1.28 x the level they had here, still held to 0x3fff after the pan.
-        const uint32_t level = (cc(in.chvol[v.channel]) * cc(in.expr[v.channel]) * v.level >> 14) * kPortVolume >> 8;  // (0x49ac)
+        const uint32_t note_level = in.type == 4 ? v.volumes * velocity_curve(se_velocity, v.curve) >> 14 : v.level;
+        const uint32_t level = (cc(in.chvol[v.channel]) * cc(in.expr[v.channel]) * note_level >> 14) * kPortVolume >> 8;  // (0x49ac)
         // The pan with the channel's as it is now (0x4c84; a pan change moved only notes started after it).
         const int chpan = std::max(int(in.chpan[v.channel]) - 64, -63) + in.pan - 64;
         const PanGains g = pan_gains(v.pan, chpan);

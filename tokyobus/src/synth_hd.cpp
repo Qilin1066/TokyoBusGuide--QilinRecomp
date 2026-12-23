@@ -190,6 +190,7 @@ std::vector<HdBank::Voice> HdBank::note_on(unsigned program, unsigned note, unsi
             out_v.attr = s.spu_attr;
             out_v.group = s.group, out_v.priority = s.priority;
             out_v.bend_low = sp.bend_low, out_v.bend_high = sp.bend_high;
+            out_v.volumes = static_cast<uint32_t>(p.volume * sp.volume * s.volume), out_v.curve = set.curve;
             out.push_back(out_v);
         }
     }

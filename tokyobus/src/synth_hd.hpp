@@ -90,6 +90,8 @@ public:
         uint8_t attr = 0x0f;  // the sample's SPU attribute: dry L/R (bits 0/1), effect send L/R (2/3), core (4/5)
         uint8_t group = 0, priority = 0;
         uint16_t bend_low = 0, bend_high = 0;  // the split's
+        uint32_t volumes = 0;  // program x split x sample volume: level = volumes x velocity_curve(velocity, curve) >> 14
+        uint8_t curve = 0;     // the sample set's curve (a sound effect's velocity can change while it sounds)
     };
     // The voices a note-on starts: every split covering the note, every sample of its set covering the velocity.
     // `pan` the channel's, 64 the centre (it may go past 0..127: the module clamps it to -0xbf..0x3f about the

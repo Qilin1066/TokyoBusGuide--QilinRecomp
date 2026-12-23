@@ -71,7 +71,8 @@ SsdServer::~SsdServer() = default;
 
 void SsdServer::start() {
     // The module's start: sceSdInit, every voice at full volume with pitch 0x1000 on a silent looping block at 0x5010,
-    // all keyed off, effect off on both cores, MVOL 0x3fff, core 1 MMIX 0xfffc (no voice reverb send).
+    // all keyed off, effect off on both cores, MVOL 0x3fff, core 1 MMIX 0xfffc (core 0's output not
+    // sent to core 1's effect).
     std::lock_guard g(sys_.lock());
     Spu2& spu = sys_.spu();
     spu.reset();

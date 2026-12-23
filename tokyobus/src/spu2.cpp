@@ -195,15 +195,18 @@ void Spu2::reset() {
     std::fill(ram_.begin(), ram_.end(), uint8_t{0});
     for (Core& c : cores_) {
         c = Core{};
-        c.mmix = 0x0fff;
         c.eea = kRamBytes - 1;
         c.input.assign(2 * 4096, 0);
-        // The state left by sceSdInit as the games rely on it (they don't set these; docs/sound.md): voices routed
-        // dry to both sides, core 0's output taken by core 1 at full volume, an envelope that holds at full level.
-        c.vmixl = c.vmixr = 0xffffff;
-        c.avol_l = c.avol_r = 0x7fff;
+        // The state left by sceSdInit as the games rely on it (libsd 3.3's init, read from tbg2's LIBSD.IRX at
+        // 0x1694..0x1870; docs/sound.md): every voice sent dry and to the effect on both sides; MMIX 0xff0 on core 0
+        // and 0xffc on core 1 (core 0's output reaches core 1 dry, not through core 1's reverb: it was MMIX 0x0fff,
+        // with core 0's mix fed into core 1's reverb again); AVOL 0x7fff on core 1 only; MVOL, EVOL and BVOL 0; an
+        // envelope that holds at full level.
+        c.vmixl = c.vmixr = c.vmixel = c.vmixer = 0xffffff;
         for (Voice& v : c.voices) v.adsr1 = 0x000f, v.adsr2 = 0x1fc0;
     }
+    cores_[0].mmix = 0x0ff0, cores_[1].mmix = 0x0ffc;
+    cores_[1].avol_l = cores_[1].avol_r = 0x7fff;
 }
 
 void Spu2::trace(const char* format, ...) const {
@@ -605,6 +608,10 @@ void Spu2::core_tick(unsigned index, int32_t ext_l, int32_t ext_r, int32_t& out_
         if (c.vmixel & (1u << i)) wet_l += l;
         if (c.vmixer & (1u << i)) wet_r += r;
     }
+    // The core's voice mix is 16 bits (the hardware keeps it so, and writes it to sound memory's output area): the
+    // dry and effect sums saturate here, before the inputs are added. They were carried at full width into the
+    // core's mix, so loud voices could be cancelled back into range by the other inputs instead of clipping.
+    dry_l = clamp16(dry_l), dry_r = clamp16(dry_r), wet_l = clamp16(wet_l), wet_r = clamp16(wet_r);
 
     // Sound data input (AutoDMA): one frame per sample, silence when the ring has run dry.
     int32_t sin_l = 0, sin_r = 0;
@@ -617,13 +624,15 @@ void Spu2::core_tick(unsigned index, int32_t ext_l, int32_t ext_r, int32_t& out_
     }
     const int32_t xin_l = (ext_l * c.avol_l) >> 15, xin_r = (ext_r * c.avol_r) >> 15;
 
-    // MMIX (bit set: the path is on). Odd bits left, even bits right:
-    // 11/10 data input dry, 9/8 data input wet, 7/6 external dry, 5/4 external wet, 3/2 voices dry, 1/0 voices wet.
-    const uint16_t m = c.mmix;
-    int32_t mix_l = ((m >> 3) & 1 ? dry_l : 0) + ((m >> 7) & 1 ? xin_l : 0) + ((m >> 11) & 1 ? sin_l : 0);
-    int32_t mix_r = ((m >> 2) & 1 ? dry_r : 0) + ((m >> 6) & 1 ? xin_r : 0) + ((m >> 10) & 1 ? sin_r : 0);
-    const int32_t rin_l = ((m >> 1) & 1 ? wet_l : 0) + ((m >> 5) & 1 ? xin_l : 0) + ((m >> 9) & 1 ? sin_l : 0);
-    const int32_t rin_r = ((m >> 0) & 1 ? wet_r : 0) + ((m >> 4) & 1 ? xin_r : 0) + ((m >> 8) & 1 ? sin_r : 0);
+    // MMIX (bit set: the path is on), in nibbles: 11-8 the voices, 7-4 the data input, 3-0 the external input (core
+    // 0 has none: its low nibble is ignored); in each, dry left, dry right, effect left, effect right from the top.
+    // (The voices and the external input were the other way round: a write of 0xfffc, "no external input to the
+    // effect", took the voices off the effect instead.)
+    const uint16_t m = index == 0 ? c.mmix & 0x0ff0 : c.mmix;
+    int32_t mix_l = ((m >> 11) & 1 ? dry_l : 0) + ((m >> 3) & 1 ? xin_l : 0) + ((m >> 7) & 1 ? sin_l : 0);
+    int32_t mix_r = ((m >> 10) & 1 ? dry_r : 0) + ((m >> 2) & 1 ? xin_r : 0) + ((m >> 6) & 1 ? sin_r : 0);
+    const int32_t rin_l = ((m >> 9) & 1 ? wet_l : 0) + ((m >> 1) & 1 ? xin_l : 0) + ((m >> 5) & 1 ? sin_l : 0);
+    const int32_t rin_r = ((m >> 8) & 1 ? wet_r : 0) + ((m >> 0) & 1 ? xin_r : 0) + ((m >> 4) & 1 ? sin_r : 0);
 
     if (c.effect_on) {
         reverb_tick(c, clamp16(rin_l), clamp16(rin_r));
