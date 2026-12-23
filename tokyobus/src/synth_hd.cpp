@@ -83,6 +83,7 @@ HdBank HdBank::parse(std::span<const uint8_t> hd) {
             s.base_note = r.u8(o + 11), s.detune = r.s8(o + 12), s.pan = centred(r.u8(o + 13));
             s.volume = r.u8(o + 16);
             s.adsr1 = r.u16(o + 18), s.adsr2 = r.u16(o + 20);
+            s.spu_attr = r.u8(o + 41);
         }
         b.samples.push_back(s);
     }
@@ -152,6 +153,7 @@ std::vector<HdBank::Voice> HdBank::note_on(unsigned program, unsigned note, unsi
             out_v.vol_r = static_cast<uint16_t>(std::lround(0x3fff * level * rr));
             out_v.adsr1 = s.adsr1, out_v.adsr2 = s.adsr2;
             out_v.note = note;
+            out_v.attr = s.spu_attr;
             out.push_back(out_v);
         }
     }

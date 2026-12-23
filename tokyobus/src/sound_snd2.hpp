@@ -15,9 +15,10 @@
 // sequence on the bank's programs, 5 a PCM stream (LIBPCM).
 //
 // The command words' bit fields are exact (from the module's code). The semantics marked "unverified" in
-// docs/sound.md (SE entry bytes beyond type/program/note/volume/group, pitch command mode 0's unit, the effect
-// command's 1-based mode, the output mode values, the init struct's effect words) could not be checked against a
-// real bank: tbg2's SOUND.FPD is beyond the end of the truncated image at hand.
+// docs/sound.md (SE entry bytes beyond type/program/note/volume/group, pitch command mode 0's unit, the output mode
+// values, the init struct's effect words) are not read from the module. The effect command (op 13) and the voices'
+// sends are: the mode is libsd's own (MODHSYN's table is the identity), changed through a fade of the depth, and each
+// voice's dry and effect sends and its core come from its HD sample's SPU attribute (docs/sound.md).
 #pragma once
 
 #include <array>
@@ -79,6 +80,24 @@ private:
     uint32_t spu_alloc(uint32_t bytes);
     void spu_free(uint32_t address);
     void set_effect(unsigned core, unsigned mode, int16_t dl, int16_t dr, unsigned delay, unsigned feedback);
+    void effect_command(unsigned core, unsigned mode, unsigned dl, unsigned dr, unsigned delay, unsigned feedback);
+    void effect_tick(unsigned core);
+
+    // The module's effect state per core (module 0x38f8 sets it, 0x192c steps it each tick): a new mode, delay or
+    // feedback fades the depth out over 100 ticks (the master fader), waits 4 ticks at 0, then sets the effect (the
+    // work area cleared) and fades back in over 100; depths alone move over 10 ticks. 16.16 linear faders.
+    struct Fader {
+        int32_t value = 0, target = 0, step = 0;
+        void set(int32_t to, int32_t ticks);
+        bool advance();
+        int32_t get() const { return value / 0x10000; }
+    };
+    struct Effect {
+        int target = 0;  // the mode to set once faded out, -1 none (0 at start: the module's zeroed state)
+        int mode = 0, wait = 0;
+        Fader delay, feedback, depth_l, depth_r, master;
+    };
+    std::array<Effect, 2> effect_{};
 
     SoundSystem& sys_;
     PcmServer* pcm_;

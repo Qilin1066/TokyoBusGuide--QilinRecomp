@@ -18,7 +18,8 @@
 //     sample     (42 bytes) { u16 VAG, u8 vel low, u8 vel cross-fade, u8 vel high, s8 vel->pitch, u8 centre,
 //                  u8 curve, s8 vel->amp, u8 centre, u8 curve, u8 base note (+11), s8 detune, u8 pan (+13, 64
 //                  centre), u8 group, u8 priority, u8 volume (+16), u8 reserved, u16 ADSR1 (+18), u16 ADSR2 (+20),
-//                  key-follow pairs ... }
+//                  key-follow pairs ..., u8 SPU attribute (+41: bit 0/1 dry left/right, 2/3 effect send left/right,
+//                  4/5 core 0/1, neither: the core with more free voices) }
 //     program    (0x24 + splits) { u32 split block offset (from the program; 0x24), u8 splits, u8 split block size
 //                  (20), u8 volume, u8 pan (64 centre), s8 transpose, s8 detune, ... }
 //     split      (20 bytes) { u16 sample set, u8 note low, u8 cross-fade, u8 note high, u8 number, u16 bend
@@ -46,6 +47,7 @@ public:
         uint8_t vel_low = 0, vel_high = 127, base_note = 60, volume = 127;
         int8_t detune = 0, pan = 0;  // pan: -64..63 around the centre (sample pan 64 = centre)
         uint16_t adsr1 = 0x000f, adsr2 = 0x1fc0;
+        uint8_t spu_attr = 0x0f;  // +41, as MODHSYN applies it at key-on (Voice::attr)
     };
     struct SampleSet {
         uint8_t vel_low = 0, vel_high = 127;
@@ -72,6 +74,7 @@ public:
         uint32_t bd_offset = 0;
         uint16_t pitch = 0, vol_l = 0, vol_r = 0, adsr1 = 0, adsr2 = 0;
         unsigned note = 0;
+        uint8_t attr = 0x0f;  // the sample's SPU attribute: dry L/R (bits 0/1), effect send L/R (2/3), core (4/5)
     };
     // The voices a note-on starts: every split covering the note, every sample of its set covering the velocity.
     // `pan` 0..127 (64 the centre), `volume` 0..127 the caller's, `cents` an added pitch offset.

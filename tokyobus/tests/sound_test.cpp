@@ -532,7 +532,7 @@ static void chunk_head(std::vector<uint8_t>& v, size_t o, const char* type, uint
     put_le(v, o + 8, size);
 }
 
-static std::vector<uint8_t> make_hd() {
+static std::vector<uint8_t> make_hd(uint8_t attr = 0x0f) {
     std::vector<uint8_t> hd(0x118, 0);
     chunk_head(hd, 0, "Vers", 0x10);
     chunk_head(hd, 0x10, "Head", 0x40);
@@ -543,6 +543,7 @@ static std::vector<uint8_t> make_hd() {
     chunk_head(hd, 0x70, "Smpl", 0x48), put_le(hd, 0x7c, 0), put_le(hd, 0x80, 0x18);
     put16(hd, 0x88, 0), hd[0x88 + 2] = 0, hd[0x88 + 4] = 127, hd[0x88 + 11] = 60, hd[0x88 + 13] = 64, hd[0x88 + 16] = 127;
     put16(hd, 0x88 + 18, 0x000f), put16(hd, 0x88 + 20, 0x1fc0);
+    hd[0x88 + 41] = attr;  // the sample's SPU attribute: dry L/R, effect L/R, core 0/1
     chunk_head(hd, 0xb8, "Sset", 0x20), put_le(hd, 0xc4, 0), put_le(hd, 0xc8, 0x18);
     hd[0xd0 + 2] = 127, hd[0xd0 + 3] = 1, put16(hd, 0xd4, 0);
     chunk_head(hd, 0xd8, "Prog", 0x40), put_le(hd, 0xe4, 0), put_le(hd, 0xe8, 0x18);
@@ -688,13 +689,80 @@ static void test_snd2() {
     CHECK(snd.instance_state(6) == 1);
     sys.render(out.data(), 48000);
     CHECK(snd.instance_state(6) == 0);
-    // The effect command: libsd mode 2 on core 1.
-    send({13u << 28 | 3u << 24 | 1u << 9, 0x1000u << 16 | 0x1000u});
-    sys.render(out.data(), 200);
-    {
+    // The effect command, as tbg2 sends it: mode 5 (libsd's hall: the mode was taken as 1-based, studio C), core 1,
+    // feedback 30, depth 0x1000. The depth fades out (it is 0 already), 4 ticks at 0, the mode, a fade in over 100.
+    auto core1 = [&](auto get) {
         std::lock_guard g(sys.lock());
-        CHECK(sys.spu().reverb(1).mLSAME == (0x10u + 10 + 2) * 4);
-    }
+        return get(sys.spu());
+    };
+    auto evol = [](const Spu2& spu) { return spu.get_param(Spu2::kEvolL << 8 | 0x80 | 1); };
+    auto enabled = [](const Spu2& spu) { return spu.get_core_attr(Spu2::kEffectEnable << 1 | 1) != 0; };
+    CHECK(!core1(enabled));  // LIBSND2's own start: mode 0, off
+    send({13u << 28 | 5u << 24 | 30u << 10 | 1u << 9, 0x1000u << 16 | 0x1000u});
+    sys.render(out.data(), 200 * 50);
+    CHECK(!core1(enabled) && core1(evol) == 0);
+    sys.render(out.data(), 200 * 60);
+    CHECK(core1(enabled) && core1([](const Spu2& spu) { return spu.reverb(1).mLSAME; }) == (0x10u + 10 + 5) * 4);
+    const unsigned mid = core1(evol);
+    CHECK(mid > 0 && mid < 0x1000);
+    sys.render(out.data(), 200 * 100);
+    CHECK(core1(evol) == 0x1000);
+    // The depth alone moves over 10 ticks, the mode kept.
+    send({13u << 28 | 5u << 24 | 30u << 10 | 1u << 9, 0x800u << 16 | 0x800u});
+    sys.render(out.data(), 200 * 12);
+    CHECK(core1(evol) == 0x800 && core1(enabled));
+    // Mode 0 turns the effect off (it was kept running, its depth only set).
+    send({13u << 28 | 0u << 24 | 1u << 9, 0});
+    sys.render(out.data(), 200 * 110);
+    CHECK(!core1(enabled));
+}
+
+// Each note's sends and core are its HD sample's SPU attribute, as MODHSYN sets them at key-on (every note went to
+// the first free voice and the init's sends: core 0, and the reverb for samples the game made dry).
+static void test_snd2_sends(uint8_t attr, unsigned core, bool dry, bool wet) {
+    FakeDisc disc;
+    disc.add("\\MODULES\\LIBSD.IRX", fake_libsd());
+    std::vector<uint8_t> saf(0x10 + 12, 0);
+    saf[0x10] = 4, saf[0x11] = 0, saf[0x12] = 72, saf[0x14] = 127, saf[0x15] = 1;
+    std::vector<uint8_t> bank;
+    add_chunk(bank, "SAF ", saf);
+    add_chunk(bank, "HD  ", make_hd(attr));
+    add_chunk(bank, "BD  ", make_adpcm(3, true));
+    add_chunk(bank, "END ", {});
+    disc.add("\\SOUND.FPD", bank);
+    SoundSystem sys(disc);
+    FakeIop iop;
+    sys.set_iop(&iop);
+    Snd2Server snd(sys, nullptr);
+    snd.start();
+    std::vector<uint8_t> init(0x100, 0), recv(0x40, 0);
+    // No voice reserved on core 0, core 1's first four (tbg2's masks): core 1 has fewer free voices.
+    put_le(init, 0, 0), put_le(init, 4, 0xf), put_le(init, 8, 0x21e52480), put_le(init, 0x10, 0x20000), put_le(init, 0x14, 0x100000);
+    put_le(init, 0x20, 0x1ffff), put_le(init, 0x24, 0x1fffff);
+    sys.call(kLibSnd2RpcId, 0x9010, init, recv);
+    const uint32_t buf = get_le(recv, 0);
+    uint32_t serial = 0;
+    auto send = [&](std::vector<uint32_t> words) {
+        std::vector<uint8_t> b(0x400, 0);
+        put_le(b, 0, ++serial);
+        for (size_t i = 0; i < words.size(); ++i) put_le(b, 4 + 4 * i, words[i]);
+        put_le(b, 0x3ec, static_cast<uint32_t>(words.size()));
+        std::memcpy(&iop.iop[buf], b.data(), b.size());
+    };
+    std::vector<int16_t> out(2 * 400);
+    send({2u << 28 | 0u << 23 | 1u << 22 | 1u, 0x10000, 0});
+    sys.render(out.data(), 200);
+    snd.wait_idle();
+    sys.render(out.data(), 200);
+    send({5u << 28 | 3u << 24, 6u << 28 | 3u << 24 | 0u << 15 | 127u << 8 | 64u, 5u << 21});
+    sys.render(out.data(), 400);
+    std::lock_guard g(sys.lock());
+    const Spu2& spu = sys.spu();
+    const unsigned v = core ? 4 : 0;  // the first voice of the core outside the masks
+    CHECK(spu.voice_on(core, v) && !spu.voice_on(core ^ 1, core ? 0 : 4));
+    const auto sw = [&](Spu2::Switch which) { return (spu.get_switch(static_cast<uint16_t>(which << 8 | core)) >> v & 1) != 0; };
+    CHECK(sw(Spu2::kVmixL) == dry && sw(Spu2::kVmixR) == dry);
+    CHECK(sw(Spu2::kVmixEL) == wet && sw(Spu2::kVmixER) == wet);
 }
 
 // A port's fader is the fader of what was played on it: two ports showing the same bank, the second's sounds
@@ -1086,6 +1154,9 @@ int main(int argc, char** argv) {
     std::printf("%s\n", "hd/sq"), std::fflush(stdout), test_hd_sq();
     std::printf("%s\n", "libsnd2"), std::fflush(stdout), test_snd2();
     std::printf("%s\n", "libsnd2 port fader"), std::fflush(stdout), test_snd2_port_fader();
+    std::printf("%s\n", "libsnd2 sends"), std::fflush(stdout);
+    test_snd2_sends(0x03, 0, true, false), test_snd2_sends(0x0f, 0, true, true);
+    test_snd2_sends(0x0c, 0, false, true), test_snd2_sends(0x23, 1, true, false);
     std::printf("%s\n", "libpcm"), std::fflush(stdout), test_pcm();
     std::printf("%s\n", "libpcm stereo"), std::fflush(stdout), test_pcm_stereo();
     std::printf("%s\n", "libstm"), std::fflush(stdout), test_stm();

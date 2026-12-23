@@ -126,6 +126,68 @@ void Snd2Server::set_effect(unsigned core, unsigned mode, int16_t dl, int16_t dr
     sys_.set_effect(core, mode, dl, dr, delay, feedback);
 }
 
+void Snd2Server::Fader::set(int32_t to, int32_t ticks) {
+    target = static_cast<int32_t>(static_cast<uint32_t>(to) << 16);
+    if (ticks == 0) {
+        value = target;
+        return;
+    }
+    const int32_t diff = static_cast<int32_t>(static_cast<uint32_t>(target) - static_cast<uint32_t>(value));
+    step = diff / ticks;
+    if (step == 0) step = diff;
+}
+
+bool Snd2Server::Fader::advance() {
+    if (value == target) return false;
+    value = static_cast<int32_t>(static_cast<uint32_t>(value) + static_cast<uint32_t>(step));
+    if ((step > 0 && value > target) || (step < 0 && value < target) || step == 0) value = target;
+    return true;
+}
+
+void Snd2Server::effect_command(unsigned core, unsigned mode, unsigned dl, unsigned dr, unsigned delay, unsigned feedback) {
+    Effect& e = effect_[core & 1];
+    if (static_cast<int>(mode) != e.mode || e.delay.get() != static_cast<int32_t>(delay) || e.feedback.get() != static_cast<int32_t>(feedback)) {
+        e.target = static_cast<int>(mode);
+        e.master.set(0, 100);
+        e.delay.set(static_cast<int32_t>(delay), 0);
+        e.feedback.set(static_cast<int32_t>(feedback), 0);
+        e.wait = 4;
+    }
+    e.depth_l.set(static_cast<int32_t>(dl), 10);
+    e.depth_r.set(static_cast<int32_t>(dr), 10);
+}
+
+void Snd2Server::effect_tick(unsigned core) {
+    Effect& e = effect_[core & 1];
+    bool moved = e.master.advance(), changed = false;
+    if (e.wait > 0) {
+        if (e.master.get() == 0) --e.wait;
+    } else if (e.target >= 0) {
+        e.mode = e.target, e.target = -1, changed = moved = true;
+        e.delay.value = e.delay.target, e.feedback.value = e.feedback.target;
+        e.depth_l.value = e.depth_l.target, e.depth_r.value = e.depth_r.target;
+        e.master.set(0x100, 100);
+    } else {
+        moved |= e.delay.advance();
+        moved |= e.feedback.advance();
+        moved |= e.depth_l.advance();
+        moved |= e.depth_r.advance();
+    }
+    if (!moved) return;
+    const auto dl = static_cast<int16_t>(e.depth_l.get() * e.master.get() / 256);
+    const auto dr = static_cast<int16_t>(e.depth_r.get() * e.master.get() / 256);
+    Spu2& spu = sys_.spu();
+    if (changed) {
+        // MODHSYN's effect call: its mode table is the identity for 0-10 (11-15: off), the work area cleared, the
+        // effect enabled for any mode but off, EVOL the depth.
+        const unsigned m = e.mode <= 10 ? static_cast<unsigned>(e.mode) : 0u;
+        set_effect(core, m | 0x100, dl, dr, static_cast<unsigned>(e.delay.get()), static_cast<unsigned>(e.feedback.get()));
+        spu.set_core_attr(static_cast<uint16_t>(Spu2::kEffectEnable << 1 | core), m != 0);
+    }
+    spu.set_param(static_cast<uint16_t>(Spu2::kEvolL << 8 | 0x80 | core), static_cast<uint16_t>(dl));
+    spu.set_param(static_cast<uint16_t>(Spu2::kEvolR << 8 | 0x80 | core), static_cast<uint16_t>(dr));
+}
+
 void Snd2Server::call(uint32_t fn, std::span<const uint8_t> send, std::span<uint8_t> receive) {
     if ((fn & 0xfff0) != 0x9010) qilin::rt::fatal("LIBSND2: RPC function 0x%x (\"EzMIDI driver error: unknown command\")", fn);
     std::lock_guard g(sys_.lock());
@@ -134,10 +196,10 @@ void Snd2Server::call(uint32_t fn, std::span<const uint8_t> send, std::span<uint
     Spu2& spu = sys_.spu();
     // sceSdInit, the voice manager over every voice but the two masks' (the voices reserved for others: tbg2's
     // masks are 0 and 0xf, the four voices of core 1 that LIBPCM's streams start at), the effect area, master
-    // volumes. The masks were taken as the module's own voices: tbg2's music and sound effects shared four voices,
-    // half their key ons cutting a note still sounding (a hard stop of the menu music when a sound played over it,
-    // and of the sound when the music's next chord came), on voices LIBPCM's streams use too, and with no reverb
-    // send (the module's VMIXEL/VMIXER go to the voices outside the masks, its own).
+    // volumes. Read from the modules: LIBSND2 (0x14d0) counts the masks' bits and gives MODHSYN 48 minus that many
+    // voices, then passes the masks to MODHSYN's export 8, which moves those voices from its free list to a
+    // reserved one; its allocator (0x6cac) takes only from the free list. VMIXEL/VMIXER = ~mask is LIBSND2's write;
+    // MODHSYN then sets its own voices' sends at each key-on from the sample (start_note).
     spu.reset();
     for (unsigned core = 0; core < 2; ++core) {
         const uint32_t mask = arg(4 * core) & 0xffffff;
@@ -150,8 +212,9 @@ void Snd2Server::call(uint32_t fn, std::span<const uint8_t> send, std::span<uint
         if ((eea & 0x1ffff) != 0x1ffff) eea = core ? 0x1fffff : 0x1ffff;
         spu.set_addr(static_cast<uint16_t>(Spu2::kEea << 8 | core), eea);
         set_effect(core, 0x105, 0xfff, 0xfff, 0, 0);  // the module's own start: hall, area cleared
-        set_effect(core, 0, 0, 0, 0, 0);
-        spu.set_core_attr(static_cast<uint16_t>(Spu2::kEffectEnable << 1 | core), 1);
+        // Then its effect state: mode 0 (off) is set at the first tick and the depth faded in from 0.
+        effect_[core] = Effect{};
+        effect_command(core, 0, 0, 0, 0, 0);
         spu.set_param(static_cast<uint16_t>(Spu2::kMvolL << 8 | 0x80 | core), 0x3fff);
         spu.set_param(static_cast<uint16_t>(Spu2::kMvolR << 8 | 0x80 | core), 0x3fff);
     }
@@ -204,6 +267,7 @@ void Snd2Server::tick() {
         const uint32_t* end = &w[1] + count;
         while (p < end) command(p, end);
     }
+    for (unsigned core = 0; core < 2; ++core) effect_tick(core);
     // Port faders.
     for (unsigned p = 0; p < 16; ++p) {
         if (fader_ticks_[p] <= 0) continue;
@@ -314,13 +378,11 @@ void Snd2Server::command(const uint32_t*& p, const uint32_t* end) {
         return apply(*in);
     }
     case 13: {
+        // Module 0x8d4: libsd's own mode (tbg2 sends 5, hall), core, delay, feedback; depths from the next word.
+        // The mode was taken as 1-based, so the game's hall was studio C, and its mode 0 kept the effect running.
         const uint32_t w1 = next();
-        const unsigned mode = (w >> 24) & 15, core = (w >> 9) & 1;
-        const auto dl = static_cast<int16_t>(w1 >> 16), dr = static_cast<int16_t>(w1 & 0xffff);
-        // The mode is 1-based (0: depth only, the effect left as it is); unverified (docs/sound.md).
-        if (mode) set_effect(core, mode - 1, dl, dr, (w >> 17) & 0x3f, (w >> 10) & 0x3f);
-        else sys_.spu().set_param(static_cast<uint16_t>(Spu2::kEvolL << 8 | 0x80 | core), static_cast<uint16_t>(dl)),
-             sys_.spu().set_param(static_cast<uint16_t>(Spu2::kEvolR << 8 | 0x80 | core), static_cast<uint16_t>(dr));
+        if (sys_.spu().tracing()) sys_.spu().trace("snd2 effect c%u mode %u depth 0x%04x/0x%04x delay %u feedback %u", (w >> 9) & 1, (w >> 24) & 15, w1 >> 16, w1 & 0xffff, (w >> 17) & 0x3f, (w >> 10) & 0x3f);
+        effect_command((w >> 9) & 1, (w >> 24) & 15, w1 >> 16, w1 & 0xffff, (w >> 17) & 0x3f, (w >> 10) & 0x3f);
         return;
     }
     case 15: {
@@ -492,13 +554,25 @@ void Snd2Server::start_note(Instance& in, unsigned program, unsigned note, unsig
     const auto voices = bank->hd->note_on(program, note, velocity, pan, 127, 0);
     Spu2& spu = sys_.spu();
     for (const HdBank::Voice& hv : voices) {
-        // A free voice, else the oldest.
+        // MODHSYN (0x6cac): the sample's core (attribute bit 4 core 0, bit 5 core 1), else the core with more free
+        // voices (core 0 on a tie); a free voice there, else the oldest on the sample's cores. (Everything went to
+        // the first free voice: the samples meant for core 1 played on core 0 and its effect.)
+        auto is_free = [&](const OwnedVoice& o) { return o.owner < 0 && !spu.voice_on(o.core, o.voice); };
+        const unsigned asked = hv.attr & 0x30u;
+        const bool either = asked == 0 || asked == 0x30u;  // (both bits: as neither)
+        unsigned cores = asked;
+        if (either) {
+            std::array<unsigned, 2> idle{};
+            for (const OwnedVoice& o : voices_) idle[o.core & 1] += is_free(o) ? 1u : 0u;
+            cores = idle[0] < idle[1] ? 0x20u : 0x10u;
+        }
+        auto allowed = [&](const OwnedVoice& o, unsigned mask) { return (mask >> (4 + (o.core & 1)) & 1) != 0; };
         OwnedVoice* v = nullptr;
         for (OwnedVoice& o : voices_)
-            if (o.owner < 0 && !spu.voice_on(o.core, o.voice)) { v = &o; break; }
+            if (allowed(o, cores) && is_free(o)) { v = &o; break; }
         if (!v)
             for (OwnedVoice& o : voices_)
-                if (!v || o.started < v->started) v = &o;
+                if (allowed(o, either ? 0x30u : asked) && (!v || o.started < v->started)) v = &o;
         if (!v) return;  // no voices at all
         v->owner = in.id, v->channel = ch, v->note = note, v->started = now_;
         v->pitch = hv.pitch, v->vol_l = hv.vol_l, v->vol_r = hv.vol_r;
@@ -506,6 +580,17 @@ void Snd2Server::start_note(Instance& in, unsigned program, unsigned note, unsig
         spu.set_param(static_cast<uint16_t>(Spu2::kAdsr1 << 8 | id), hv.adsr1);
         spu.set_param(static_cast<uint16_t>(Spu2::kAdsr2 << 8 | id), hv.adsr2);
         spu.set_addr(static_cast<uint16_t>(Spu2::kSsa << 8 | id), bank->bd_address + hv.bd_offset);
+        // MODHSYN's key-on (0x4268): the voice's dry and effect sends from the sample's attribute (bits 0-3: dry
+        // left, dry right, effect left, effect right). They were all the init's VMIXEL/VMIXER: every note of the
+        // module's went to the reverb, the samples the game made dry too (tbg2's banks: 253 dry, 362 both, 19 wet).
+        const uint32_t bit = 1u << v->voice;
+        auto send = [&](Spu2::Switch sw, unsigned on) {
+            const auto reg = static_cast<uint16_t>(sw << 8 | v->core);
+            spu.set_switch(reg, on ? spu.get_switch(reg) | bit : spu.get_switch(reg) & ~bit);
+        };
+        send(Spu2::kVmixL, hv.attr & 1u), send(Spu2::kVmixR, hv.attr & 2u);
+        send(Spu2::kVmixEL, hv.attr & 4u), send(Spu2::kVmixER, hv.attr & 8u);
+        if (spu.tracing()) spu.trace("snd2 note c%u v%u bank %u program %u note %u attr 0x%02x", v->core, v->voice, in.bank, program, note, hv.attr);
         spu.set_switch(static_cast<uint16_t>(Spu2::kKon << 8 | v->core), 1u << v->voice);
     }
     apply(in);
