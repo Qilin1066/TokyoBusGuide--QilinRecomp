@@ -26,9 +26,18 @@ All notable changes to this project are recorded here. The format follows [Keep 
   and checks the card holds it.
 - `qilin vu` reports, for each program, what is still in flight across its block boundaries and stops on a read that
   the translation would answer with a newer value than the console (neither game has one).
+- Development: `TOKYOBUS_WAV` (and `run_smoke.ps1 -CaptureAudio`) records the game's sound in headless runs too, so
+  a sound check needs no window. `run_smoke.ps1 -Mode Tbg2Drive` is timed by Tokyo Bus Guide 2's own frames, about a
+  minute at `TOKYOBUS_SPEED=2`.
 
 ### Fixed
 
+- Widescreen: Tokyo Bus Guide's pause dimmed only part of a wide picture (the middle 4:3 with the HUD in the middle;
+  a wedge over the upper left and a band in the middle with it at the edges), leaving the rest of the street bright;
+  it dims the whole picture now, as at 4:3. Strips and fans of 2D are
+  placed as a whole, not by their first triangle.
+- Widescreen with the HUD at the edges: Tokyo Bus Guide 2's bus select put its mascots, the bus icon, the start sign
+  and the ends of the name label at the sides of the picture, away from the menu; they stay with it in the middle.
 - Widescreen with the HUD at the edges: only the driving HUD moves to the sides now. The title screens, menus, course
   card, passengers' talk and the pause menu were torn into strips with black between them (at 21:9, Tokyo Bus Guide
   2's pause menu showed its labels cut in two); they stay whole in the middle, and the custom HUD placement's insets
