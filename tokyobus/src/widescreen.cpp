@@ -105,8 +105,10 @@ void Widescreen::after_vu_run(qilin::rt::vu::Vu& vu, unsigned unit, uint32_t pc)
 
 bool Widescreen::sprite_keeps_shape(int32_t x0, int32_t x1, uint32_t /*fbp*/) const {
     // Window X in 12.4 after XYOFFSET: the screen is [0, 640). A sprite over all of it is a background or a fade.
+    // tbg1 gives the last pixel's position as the right edge (639, not 640: its frame's first sprite, which clears Z
+    // and draws the backdrop), so within a pixel of either edge counts as the edge.
     const int32_t lo = std::min(x0, x1), hi = std::max(x0, x1);
-    return !(lo <= 0 && hi >= 640 * 16);
+    return !(lo <= 16 && hi >= 639 * 16);
 }
 
 }  // namespace tokyobus

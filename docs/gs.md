@@ -138,15 +138,23 @@ narrowed x, so the wider view is clipped at the new edges, not the old ones.
   2D (`Widescreen::vu1_flat`, read at each XGKICK and carried with the packet to the GS: `Gs::gif_path`'s
   `path1_2d`), so the GS places it like the sprites. The 3D cab
   (a perspective matrix with the identity view) is widened with the streets.
-- `sprite_keeps_shape`: a 2D primitive spanning the whole 640-pixel width (x0 <= 0 and x1 >= 640 in 12.4) is a fade,
-  a full-screen copy or the HUD's dark strip and stays full width; the rest keep their shape.
+- `sprite_keeps_shape`: a 2D primitive spanning the whole 640-pixel width (within a pixel of both edges: x0 <= 1 and
+  x1 >= 639 in pixels, as the game gives its last pixel's position as the right edge) is a fade or a full-screen
+  copy and stays full width; the rest keep their shape. Each driving frame starts with such a sprite (PATH2, 0..639,
+  Z test always): the backdrop and the depth clear. Narrowed (when only x1 >= 640 counted), the street's depth test
+  failed outside the middle and the sides kept an earlier picture (2026-12-23).
 - Nothing on the EE is patched: the game's own culling of objects near the old edges is untouched. In the shots at
   16:9 the widened streets showed no objects missing at the sides, but that was not checked systematically.
-  Compared at fixed pictures headless (GPU renderer, the same inputs, 2026-12-23): at 16:9 MODE SELECT's blue panel
-  stays 4:3 with black at the sides, crossed by thin white lines and a corner of a blue polygon drawn there; at the
-  first stop (picture 4700) the forward view at 16:9 is not the 4:3 one widened: the dark canopy across the 4:3
-  picture's middle is missing and a grey block shows where it was. Not traced yet (a part of the 3D drawn as 2D, or
-  the game's own culling against the old edges, are the first suspects).
+  Compared at fixed pictures headless (GPU renderer, the same inputs, 2026-12-23): the lines and polygon corner in
+  MODE SELECT's side bars and the 16:9 view that differed from the 4:3 one were VU1's clipper never clipping
+  (docs/vu.md, "FCSET under a CLIP judgement in flight"; the "canopy" was the bus stop's roof, seen through
+  unclipped polygons); the sides keeping an earlier picture were the backdrop sprite narrowed (above). Since both
+  fixes the menus stay 4:3 in black bars, and the first stop and the drive off it at 16:9 are the 4:3 pictures widened.
+  **Open**: the boarding view's panels. Their 3D uses the full-screen scale (320, or -320 mirrored) with the centre
+  moved to the panel (x 1840 for the left panel, 2128 for the inside view; the main view 2048) and the GS scissor
+  cutting it to the panel. Widened about that centre while the frames (2D) are narrowed about the screen's, the
+  left panel shows black in its right part and the inside view spills past its frame. A fix would draw a panel's 3D
+  unwidened and placed as 2D, with its scissor placed too.
 - The factor follows `aspect_ratio` live (`render_changed`): 16:9 is 4/3, 21:9 16/9.
 - tbg2: not supported; the setting leaves it at 4:3. What was found and tried (SLPM-65982 1.02):
   - Its five VU1 programs share a layout. Entry 0 (MSCAL 0) multiplies the camera's matrices by the model's into

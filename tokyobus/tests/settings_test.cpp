@@ -110,6 +110,14 @@ int main() {
               "the sequel's screen depth follows both clip planes");
         check(std::memcmp(screen.data(), second.vf + 1, screen.size()) == 0, "the sequel keeps the saved screen matrix in sync");
 
+        // A sprite over the whole screen stays full width, whether its right edge is 640 or the last pixel, 639
+        // (tbg1's backdrop and Z clear); one that stops short is 2D placed like the HUD.
+        check(!original.sprite_keeps_shape(0, 640 * 16, 0) && !original.sprite_keeps_shape(0, 639 * 16, 0) &&
+                  !original.sprite_keeps_shape(639 * 16 + 8, 8, 0),
+              "a full-screen sprite stays full width, edges given either way");
+        check(original.sprite_keeps_shape(0, 600 * 16, 0) && original.sprite_keeps_shape(40 * 16, 640 * 16, 0),
+              "a sprite short of either edge keeps its shape");
+
         Settings parsed, back;
         std::string error;
         check(parse_settings("[display]\ndraw_distance = 16\n", parsed, error) &&
