@@ -36,6 +36,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Sound: Tokyo Bus Guide 2's sound effects turned down by the game (the bus's engine and running sounds) follow the
+  synthesizer's velocity curve before its level limit, as on the console, so loud passages clip far less (frames at
+  the limit in the same drive: 1311 before, 333 now). Its streamed voices and announcements follow LIBPCM's own
+  volume law (a fade or a lowered volume is steeper; a negative pan inverts the phase), and its mono/stereo switch is
+  no longer the wrong way round.
+- Sound: the SPU2 mixes as the hardware does: each core's voice sum is held to 16 bits before the other inputs are
+  added, the mixer register's bits route voices, streamed input and the other core's output as they should (they
+  were swapped), and core 0's output no longer goes through core 1's reverb a second time.
 - Sound: Tokyo Bus Guide 2's music and sound effects play at the level the game sets for its synthesizer (1.28 times
   what they had), a music note no longer takes the voice of a sound effect still playing, and the sound effects keep
   to their share of the voices (36), leaving the music at least eight.
