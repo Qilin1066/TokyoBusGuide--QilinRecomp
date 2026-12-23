@@ -132,14 +132,19 @@ void Snd2Server::call(uint32_t fn, std::span<const uint8_t> send, std::span<uint
     if (init_) qilin::rt::fatal("LIBSND2: initialised twice");
     auto arg = [&](size_t off) { return rd32(send, off); };
     Spu2& spu = sys_.spu();
-    // sceSdInit, the voice manager over the voices of the two masks, the effect area, master volumes.
+    // sceSdInit, the voice manager over every voice but the two masks' (the voices reserved for others: tbg2's
+    // masks are 0 and 0xf, the four voices of core 1 that LIBPCM's streams start at), the effect area, master
+    // volumes. The masks were taken as the module's own voices: tbg2's music and sound effects shared four voices,
+    // half their key ons cutting a note still sounding (a hard stop of the menu music when a sound played over it,
+    // and of the sound when the music's next chord came), on voices LIBPCM's streams use too, and with no reverb
+    // send (the module's VMIXEL/VMIXER go to the voices outside the masks, its own).
     spu.reset();
     for (unsigned core = 0; core < 2; ++core) {
         const uint32_t mask = arg(4 * core) & 0xffffff;
         spu.set_switch(static_cast<uint16_t>(Spu2::kVmixEL << 8 | core), ~mask & 0xffffff);
         spu.set_switch(static_cast<uint16_t>(Spu2::kVmixER << 8 | core), ~mask & 0xffffff);
         for (unsigned v = 0; v < 24; ++v)
-            if (mask >> v & 1) voices_.push_back({core, v});
+            if (!(mask >> v & 1)) voices_.push_back({core, v});
         // The effect area ends at the init struct's address for the core (the game: 0x1ffff and 0x1fffff), else there.
         uint32_t eea = arg(0x20 + 4 * core);
         if ((eea & 0x1ffff) != 0x1ffff) eea = core ? 0x1fffff : 0x1ffff;
@@ -251,6 +256,7 @@ void Snd2Server::tick() {
 
 void Snd2Server::command(const uint32_t*& p, const uint32_t* end) {
     const uint32_t w = *p++;
+    if (sys_.spu().tracing()) sys_.spu().trace("snd2 op %u 0x%08x%s", w >> 28, w, p < end ? "" : " (last word)");
     auto next = [&] {
         if (p >= end) qilin::rt::fatal("LIBSND2: command 0x%08x runs past the buffer's words", w);
         return *p++;

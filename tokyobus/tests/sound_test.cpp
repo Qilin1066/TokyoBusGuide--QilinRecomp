@@ -293,6 +293,15 @@ static void test_ssd() {
     std::memcpy(empty_vag.data(), "VAGp", 4);
     put_be(empty_vag, 0x10, 22050);
     disc.add("\\SOUND\\EMPTY.VAG", empty_vag);
+    // A VAG of two silent blocks, the second ending the sound (end + repeat, as the games' voices end), then the
+    // padding block VAG files carry after it (00 07 77 77 ..., a constant 0x7000 if it were played).
+    std::vector<uint8_t> padded_vag(0x30 + 3 * 16, 0);
+    std::memcpy(padded_vag.data(), "VAGp", 4);
+    put_be(padded_vag, 0x0c, 3 * 16), put_be(padded_vag, 0x10, 48000);
+    padded_vag[0x30 + 16 + 1] = kLoopEnd | kLoopRepeat;
+    padded_vag[0x30 + 32 + 1] = kLoopEnd | kLoopRepeat | kLoopStart;
+    for (int i = 2; i < 16; ++i) padded_vag[0x30 + 32 + i] = 0x77;
+    disc.add("\\SOUND\\PADDED.VAG", padded_vag);
 
     SoundSystem sys(disc);
     SsdServer ssd(sys);
@@ -421,6 +430,27 @@ static void test_ssd() {
     CHECK(vh != 0);
     ssd.wait_idle();
     CHECK(ssd.vstream_state(vh) == -1);
+    // A voice stream ends with its sound's end flag: the padding after it is never heard (it was: a 0.6 ms pulse at
+    // 0x7000 at the end of each of tbg1's guide voices and jingles).
+    std::fill(send.begin(), send.end(), uint8_t{0});
+    put16(send, 2, 6), put_le(send, 8, 0xffffffff);
+    std::strcpy(reinterpret_cast<char*>(&send[0x10]), "\\SOUND\\PADDED.VAG");
+    const uint32_t ph = rpc(0x20000);
+    CHECK(ph != 0);
+    ssd.wait_idle();
+    std::fill(send.begin(), send.end(), uint8_t{0});
+    put_le(send, 0, ph);
+    rpc(0x70000);  // no loop
+    rpc(0x30000);
+    CHECK(ssd.vstream_state(ph) == 5);
+    int padded_peak = 0;
+    for (int i = 0; i < 8; ++i) {
+        sys.render(out.data(), 200);
+        for (size_t k = 0; k < 400; ++k) padded_peak = std::max(padded_peak, std::abs(int(out[k])));
+    }
+    if (padded_peak > 16) std::printf("voice stream's padding heard: peak %d\n", padded_peak);
+    CHECK(padded_peak <= 16);
+    CHECK(ssd.vstream_state(ph) == 0);  // and the stream ended
 }
 
 // ---- The IOP side, faked: IOP and EE memory as plain arrays, a bump heap ----
@@ -612,7 +642,9 @@ static void test_snd2() {
     Snd2Server snd(sys, nullptr);
     snd.start();
     std::vector<uint8_t> init(0x100, 0), recv(0x40, 0);
-    put_le(init, 0, 0xff), put_le(init, 8, 0x21e52480), put_le(init, 0x10, 0x20000), put_le(init, 0x14, 0x100000);
+    // The masks are the voices reserved for others: every voice but core 0's voice 0 (taken as the module's own
+    // voices, the note went to core 0's voice 1).
+    put_le(init, 0, 0xfffffe), put_le(init, 4, 0xffffff), put_le(init, 8, 0x21e52480), put_le(init, 0x10, 0x20000), put_le(init, 0x14, 0x100000);
     put_le(init, 0x20, 0x1ffff), put_le(init, 0x24, 0x1fffff);
     sys.call(kLibSnd2RpcId, 0x9010, init, recv);
     const uint32_t buf = get_le(recv, 0);
@@ -684,7 +716,7 @@ static void test_snd2_port_fader() {
     Snd2Server snd(sys, nullptr);
     snd.start();
     std::vector<uint8_t> init(0x100, 0), recv(0x40, 0);
-    put_le(init, 0, 0xff), put_le(init, 8, 0x21e52480), put_le(init, 0x10, 0x20000), put_le(init, 0x14, 0x100000);
+    put_le(init, 0, 0), put_le(init, 4, 0xffffff), put_le(init, 8, 0x21e52480), put_le(init, 0x10, 0x20000), put_le(init, 0x14, 0x100000);
     put_le(init, 0x20, 0x1ffff), put_le(init, 0x24, 0x1fffff);
     sys.call(kLibSnd2RpcId, 0x9010, init, recv);
     const uint32_t buf = get_le(recv, 0);

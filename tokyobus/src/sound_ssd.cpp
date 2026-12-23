@@ -461,6 +461,15 @@ uint32_t SsdServer::vstream_open(unsigned core, unsigned voice, bool autoplay, c
             return;
         }
         v->data.assign(file.begin() + 0x30, file.begin() + 0x30 + (bytes & ~15u));
+        // The sound ends at its first block with the end flag: a voice never plays past it (it jumps back or
+        // stops there). What follows is the VAG's padding, `00 07 77 77 ...`, which decodes to a constant 0x7000:
+        // copied into the ring with the flags rewritten it was played, a 0.6 ms pulse at the end of tbg1's guide
+        // voices and jingles (just before a load).
+        for (size_t blk = 0; blk + kAdpcmBlockBytes <= v->data.size(); blk += kAdpcmBlockBytes)
+            if (v->data[blk + 1] & kLoopEnd) {
+                v->data.resize(blk + kAdpcmBlockBytes);
+                break;
+            }
         if (v->state == 2) {
             v->state = 4;
             vstream_play(*v);
