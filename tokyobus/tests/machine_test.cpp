@@ -387,6 +387,40 @@ void test_timer_flags() {
     timer::reset();
 }
 
+// A byte or halfword store to a register whose 1s clear or toggle: the bytes it didn't reach are not written back as
+// they read (a byte store to I_MASK toggled every other cause off; one to T0_MODE cleared its EQUF).
+void test_narrow_register_writes() {
+    intc::reset();
+    timer::reset();
+    Cpu c{};
+    machine().init_cpu(c, nullptr);
+    const auto write = [&](uint32_t a, uint32_t v, unsigned size) { c.bus->write(c, a, &v, size); };
+    const auto read = [&](uint32_t a) {
+        uint32_t v = 0;
+        c.bus->read(c, a, &v, 4);
+        return v;
+    };
+    write(0x1000F010, (1u << intc::kVblankStart) | (1u << intc::kTimer0), 4);  // I_MASK: two causes on
+    write(0x1000F011, 1u << (intc::kTimer2 - 8), 1);                           // a byte store: timer 2 toggled on
+    CHECK(intc::i_mask() == ((1u << intc::kVblankStart) | (1u << intc::kTimer0) | (1u << intc::kTimer2)));
+    intc::raise(intc::kGs);
+    intc::raise(intc::kVif1);
+    write(0x1000F000, 1u << intc::kGs, 2);  // I_STAT: a halfword clearing GS alone
+    CHECK(intc::i_stat() == (1u << intc::kVif1));
+    intc::dma_done(dmac::kGif);
+    write(0x1000E012, 1u << (dmac::kVif1), 2);  // D_STAT's upper half: VIF1's mask toggled on, GIF's CIS kept
+    CHECK((intc::d_stat() & 0xFFFFu) == (1u << dmac::kGif) && (intc::d_stat() >> 16) == (1u << dmac::kVif1));
+    write(0x10000020, 15, 4);
+    write(0x10000010, 0x80u | 0x40u, 4);  // T0_MODE: CUE, ZRET
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK((read(0x10000010) & (1u << 10)) != 0);  // EQUF
+    // A byte store to CLKS (now HBLANK: the next compare a millisecond away): EQUF, in the next byte, kept.
+    write(0x10000010, 0x80u | 0x40u | 3u, 1);
+    CHECK((read(0x10000010) & ((1u << 10) | 3u)) == ((1u << 10) | 3u));
+    timer::reset();
+    intc::reset();
+}
+
 // --- the vertical blank's rate ([performance] frame_rate) ---------------------------------------------------------------
 
 void test_vblank_rate() {
@@ -1070,6 +1104,7 @@ int main() {
     test_dmac_registers();
     test_gif_masked_fifo();
     test_timer_flags();
+    test_narrow_register_writes();
     test_vblank_rate();
     test_scheduler();
     kernel::stop_clock();

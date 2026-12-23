@@ -61,6 +61,7 @@ constexpr int kDepth = 48;
 struct HostThread {
     std::string name;
     HANDLE handle;
+    bool ended = false;  // the thread has ended: its samples kept for the report, its handle closed
     uint64_t samples = 0;
     // Its processor time and the wall clock at its first sample in the window and at its last (100 ns units): how much of
     // a core it took, whatever its samples say (a sample finds a thread in a wait as readily as at work).
@@ -105,6 +106,15 @@ void sample() {
         if (blank < g_first || blank > g_last) continue;
         const std::lock_guard lock(g_mutex);
         for (HostThread& t : g_threads) {
+            if (t.ended) continue;
+            // (A guest thread's host thread ends at its exit, and a start makes a new one: an ended one was suspended
+            // and walked every millisecond for the rest of the run, its handle never closed.)
+            if (WaitForSingleObject(t.handle, 0) == WAIT_OBJECT_0) {
+                CloseHandle(t.handle);
+                t.handle = nullptr;
+                t.ended = true;
+                continue;
+            }
             uint64_t pcs[kDepth];
             if (SuspendThread(t.handle) == static_cast<DWORD>(-1)) continue;
             const int n = walk(t.handle, pcs);
@@ -191,7 +201,7 @@ void profile_host_thread([[maybe_unused]] const char* name) {
 #ifdef TOKYOBUS_HOST_PROFILE
     HANDLE handle = nullptr;
     if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &handle,
-                         THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0))
+                         THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION | SYNCHRONIZE, FALSE, 0))
         return;
     {
         const std::lock_guard lock(g_mutex);

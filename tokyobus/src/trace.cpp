@@ -9,6 +9,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -20,6 +21,7 @@
 #include <time.h>
 #endif
 
+#include "frame_tools.hpp"
 #include "qilin/rt/report.hpp"
 
 namespace tokyobus::trace {
@@ -37,12 +39,18 @@ const char* (*g_namer)(uint32_t) = nullptr;
 void start() {
     const char* const asked = std::getenv("TOKYOBUS_TRACE");
     if (!asked || !*asked) return;
-    char* end = nullptr;
-    g_first = std::strtoull(asked, &end, 10);
-    g_last = end && *end == '-' ? std::strtoull(end + 1, nullptr, 10) : 0;
-    if (g_last <= g_first) qilin::rt::fatal("TOKYOBUS_TRACE is <first blank>-<last blank>, the last after the first (it is \"%s\")", asked);
-    const char* const events = std::getenv("TOKYOBUS_TRACE_EVENTS");
-    g_buffer.capacity = events ? std::strtoull(events, nullptr, 10) : uint64_t{8} << 20;
+    // Whole numbers only: "10-20x" or "abc-20" were taken as something else than asked (strtoull stops quietly).
+    const std::string_view text = asked;
+    const size_t dash = text.find('-');
+    if (dash == text.npos || !frame_tools::number(text.substr(0, dash), g_first) ||
+        !frame_tools::number(text.substr(dash + 1), g_last) || g_last <= g_first)
+        qilin::rt::fatal("TOKYOBUS_TRACE is <first blank>-<last blank>, the last after the first (it is \"%s\")", asked);
+    g_buffer.capacity = uint64_t{8} << 20;
+    if (const char* const events = std::getenv("TOKYOBUS_TRACE_EVENTS")) {
+        // (0 recorded nothing; a number past memory ended the program with an exception nobody caught.)
+        if (!frame_tools::number(events, g_buffer.capacity) || g_buffer.capacity == 0 || g_buffer.capacity > (uint64_t{1} << 28))
+            qilin::rt::fatal("TOKYOBUS_TRACE_EVENTS=%s: a number of events, 1 to %llu", events, static_cast<unsigned long long>(uint64_t{1} << 28));
+    }
     g_buffer.events = new Event[g_buffer.capacity];  // (its pages are touched only as events fill it)
     g_buffer.start = std::chrono::steady_clock::now();
     qilin::rt::log("trace: vertical blanks %llu to %llu, at most %llu events, to trace.bin", static_cast<unsigned long long>(g_first), static_cast<unsigned long long>(g_last),
@@ -52,11 +60,11 @@ void start() {
 void set_call_namer(const char* (*namer)(uint32_t key)) { g_namer = namer; }
 
 void at_vblank(uint64_t blank) {
-    if (!g_buffer.events) return;
-    if (blank == g_first) g_buffer.on.store(true, std::memory_order_relaxed);
+    if (!g_buffer.events || g_written.load(std::memory_order_relaxed)) return;
+    // From the first blank on (a run that starts past it, or blank 0, which is never counted, still records), to the last.
+    if (blank >= g_first && blank < g_last) g_buffer.on.store(true, std::memory_order_relaxed);
     note(Kind::Vblank, 0, static_cast<uint32_t>(blank));
-    if (blank == g_last) {
-        g_buffer.on.store(false, std::memory_order_relaxed);
+    if (blank >= g_last && g_buffer.on.exchange(false, std::memory_order_relaxed)) {
         // (On a thread of its own, a moment later: an event begun just before the stop is then in place.)
         std::thread([] {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));

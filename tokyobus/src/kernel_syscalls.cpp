@@ -29,6 +29,7 @@
 #include "kernel.hpp"
 #include "qilin/rt/report.hpp"
 #include "timer.hpp"
+#include "trace.hpp"
 
 namespace tokyobus::kernel {
 
@@ -212,7 +213,19 @@ void release(Scheduler& s, Thread* t, int32_t result) {
     throw ThreadExit{};
 }
 
+// TOKYOBUS_TRACE's Leave for a kernel call, however the call ends (a return, a thread's exit unwinding through it).
+struct CallTrace {
+    uint32_t key;
+    ~CallTrace() { trace::note(trace::Kind::Leave, key); }
+};
+
 }  // namespace
+
+const char* syscall_trace_name(uint32_t key) {
+    if (key & trace::kRpc) return nullptr;
+    const char* name = syscall_name(static_cast<int32_t>(key));
+    return std::strcmp(name, "(not implemented)") == 0 ? nullptr : name;
+}
 
 void set_boot_args(const std::vector<std::string>& argv) { g_argv = argv; }
 uint64_t syscall_count() { return g_syscalls.load(std::memory_order_relaxed); }
@@ -226,6 +239,9 @@ void syscall(Cpu& c, uint32_t pc) {
     Thread* self = irq ? nullptr : Scheduler::self();
     if (self && s.current() != self) self = nullptr;  // (a runtime host thread calling in: no switches)
     const uint32_t a0 = arg(c, 0), a1 = arg(c, 1), a2 = arg(c, 2), a3 = arg(c, 3);
+    const uint32_t trace_key = static_cast<uint32_t>(n < 0 ? -n : n);
+    trace::note(trace::Kind::Enter, trace_key, a0);
+    const CallTrace leave{trace_key};
     if (g_trace_syscall) {
         qilin::rt::log("syscall %s0x%x (%08x %08x %08x %08x) pc %08x ra %08x thread %d", n < 0 ? "-" : "",
                        static_cast<unsigned>(n < 0 ? -n : n), a0, a1, a2, a3, pc, c.gpr[31].w[0],
@@ -580,7 +596,9 @@ void syscall(Cpu& c, uint32_t pc) {
             self->wait = WaitKind::Sleep;
             self->wait_id = 0;
             self->wait_result = self->id;
+            trace::note(trace::Kind::Wait, 0);
             ret32(c, s.block(lk, self));
+            trace::note(trace::Kind::Wake, 0);
             return;
         }
         case 0x33: case -0x34: {  // (i)WakeupThread(id)
@@ -710,7 +728,9 @@ void syscall(Cpu& c, uint32_t pc) {
             self->wait = WaitKind::Sema;
             self->wait_id = static_cast<int32_t>(a0);
             sm->waiters.push_back(self);
+            trace::note(trace::Kind::Wait, a0);
             ret32(c, s.block(lk, self));
+            trace::note(trace::Kind::Wake, a0);
             return;
         }
         case 0x45: case -0x46: {  // (i)PollSema(id)

@@ -131,6 +131,14 @@ bool vif1_side(uint32_t p) {
            (p >= 0x12000000u && p < 0x12002000u);
 }
 
+// The bits of a 32-bit register at `p` that a 1 written to clears or toggles (I_STAT, I_MASK, D_STAT, a timer's
+// EQUF/OVFF): a narrower store must not write back the 1s they read as.
+uint32_t write_one_bits(uint32_t p) {
+    if (p == 0x1000F000u || p == 0x1000F010u || p == 0x1000E010u) return ~0u;
+    if (timer::handles(p) && (p & 0x7FFu) == 0x10u) return 0xC00u;
+    return 0;
+}
+
 uint32_t reg_read(Cpu& c, uint32_t p, unsigned size) {
     if (timer::handles(p)) return timer::read(p);
     if (dmac::handles(p)) return dmac::read(p);
@@ -256,10 +264,11 @@ void bus_write(Cpu& c, uint32_t a, const void* data, unsigned size) {
                 kputchar(static_cast<uint8_t>(v64));
                 return;
             }
-            // A byte or halfword: the register's other bytes as they read.
+            // A byte or halfword: the register's other bytes as they read, but for the bits a 1 written to acts on
+            // (cleared or toggled): those the store didn't reach are written 0, as the hardware's byte lanes leave them.
             const uint32_t shift = (p & 3u) * 8u;
             const uint32_t mask = (size == 1 ? 0xFFu : 0xFFFFu) << shift;
-            const uint32_t old = reg_read(c, p & ~3u, 4);
+            const uint32_t old = reg_read(c, p & ~3u, 4) & ~write_one_bits(p & ~3u);
             reg_write(c, p & ~3u, (old & ~mask) | ((static_cast<uint32_t>(v64) << shift) & mask), 4);
             return;
         }
@@ -290,7 +299,10 @@ void bus_write(Cpu& c, uint32_t a, const void* data, unsigned size) {
             // A narrower store: the register's other bytes as they read.
             const uint32_t shift = (p & 7u) * 8u;
             const uint64_t mask = (size == 4 ? 0xFFFFFFFFull : size == 2 ? 0xFFFFull : 0xFFull) << shift;
-            const uint64_t old = ports.gs_read ? ports.gs_read(p & ~7u) : 0;
+            uint64_t old = ports.gs_read ? ports.gs_read(p & ~7u) : 0;
+            // CSR: SIGNAL, FINISH, HSINT, VSINT, EDWINT are cleared and FLUSH, RESET act by a 1 written: the bytes
+            // the store didn't reach must not write them back as they read.
+            if ((p & ~7u) == 0x12001000u) old &= ~uint64_t{0x31F};
             ports.gs_write(p & ~7u, (old & ~mask) | ((v64 << shift) & mask));
         }
         return;

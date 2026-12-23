@@ -63,6 +63,7 @@
 #include "save_history.hpp"
 #include "settings.hpp"
 #include "timer.hpp"
+#include "trace.hpp"
 #include "vif.hpp"
 #include "vu_programs.hpp"
 #include "widescreen.hpp"
@@ -82,6 +83,7 @@
 
 #if defined(TOKYOBUS_WINDOW)
 #include "gs_vk.hpp"
+#include "texture_packs.hpp"
 #include "menu.hpp"
 #include "pad_wheel_sdl.hpp"
 #include "qilin/host/paths.hpp"
@@ -296,8 +298,9 @@ void trace_gif(int path, std::span<const U128> q) {
 class GsThread {
 public:
     explicit GsThread(Gs& gs) : gs_(gs) {
-        std::thread t([this] { main(); });
-        id_ = t.get_id();
+        // (A host thread as the game's are, thread_host.hpp: a stack of their size, and on Linux and macOS a signal
+        // stack, so that a fault in the renderer's code is reported rather than ending the game without a word.)
+        GuestThread t([this] { main(); });
         t.detach();  // as the game's threads: it runs until the process ends
     }
 
@@ -319,7 +322,7 @@ public:
 
     // Until every packet posted before is done (on the GS thread itself: nothing to wait for).
     void wait() {
-        if (std::this_thread::get_id() == id_) return;
+        if (std::this_thread::get_id() == id_.load(std::memory_order_acquire)) return;
         std::unique_lock lk(m_);
         const uint64_t want = posted_;
         if (done_ >= want) return;
@@ -335,6 +338,7 @@ private:
     };
 
     void main() {
+        id_.store(std::this_thread::get_id(), std::memory_order_release);
         profile_host_thread("GS");
         std::vector<Item> batch;
         for (;;) {
@@ -366,7 +370,7 @@ private:
     }
 
     Gs& gs_;
-    std::thread::id id_;
+    std::atomic<std::thread::id> id_{};
     std::mutex m_;
     std::condition_variable work_, done_cv_;
     std::vector<Item> items_;
@@ -476,6 +480,10 @@ int run(int argc, char** argv) {
         qilin::rt::log("the log %s can't be written (%s): messages go to the console only",
                        qilin::utf8_path(folder / "tokyobus.log").c_str(), std::strerror(log_error));
     run_above_background();  // (before the game's threads start: they take the process's priority)
+    // TOKYOBUS_TRACE=<first blank>-<last blank> (trace.hpp, a development aid): the kernel's calls, the threads' waits,
+    // the DMA transfers and the pictures to trace.bin. (Nothing called this: the switch recorded nothing.)
+    trace::start();
+    trace::set_call_namer(kernel::syscall_trace_name);
     // A restore asked for from the menu (save_history.hpp): before the memory card is read.
     std::string restore_problem;
     if (!apply_save_restore(folder, restore_problem)) {
@@ -555,6 +563,7 @@ int run(int argc, char** argv) {
     gs.on_interrupt = [] { intc::raise(intc::kGs); };
     gs.on_present = [](const Gs::Frame& f) {  // (the software path)
         const uint64_t n = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
+        trace::note(trace::Kind::Frame, 0, static_cast<uint32_t>(n));
         save_due_shots(n, [&](uint32_t& width, uint32_t& height) -> std::span<const uint8_t> {
             width = f.width;
             height = f.height;
@@ -734,11 +743,24 @@ int run(int argc, char** argv) {
         opt.monitor = settings.monitor;
         opt.picture = picture_of(settings);
         opt.wheels_as_pads = false;  // (the game reads a wheel itself: pad_wheel_sdl.hpp)
+        // [display] gpu (the menu's "Graphics device"): the device asked for, before the display makes its own. It
+        // was never passed on, so the choice did nothing and the best device was always taken.
+        qilin::host::Gpu::prefer(settings.gpu);
         qilin::host::Display display(opt);
         display.set_stick_deadzone(settings.stick_deadzone);
         std::mutex queue;
         display.set_queue_lock(&queue);
+        // Texture packs ([display] texture_packs, dump_textures: textures/load and textures/dump in the data folder),
+        // drawn from by GsVk. (Nothing made them: both settings and the menu's Reload did nothing.) Made before GsVk
+        // so that it outlives the renderer that reads it.
+        TexturePacks packs;
+        const auto configure_packs = [&packs, &folder](const RenderSettings& r) {
+            packs.configure(r.texture_packs ? folder / "textures" / "load" : std::filesystem::path{},
+                            r.dump_textures ? folder / "textures" / "dump" : std::filesystem::path{});
+        };
+        configure_packs(rs);
         GsVk vk(display.gpu(), gs.local_memory());
+        vk.set_texture_packs(&packs);
         vk.queue_lock = &queue;
         // The pictures are composed on the GS's thread (the clock's, at the vertical blank) and shown by this one, as the
         // window and the menu's drawing are this thread's: the newest picture, when there is a new one. The clock's
@@ -753,6 +775,7 @@ int run(int argc, char** argv) {
         std::mutex shown_use;
         vk.on_present = [&newest, &vk](const GsVk::Picture& pic) {
             const uint64_t n = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
+            trace::note(trace::Kind::Frame, 0, static_cast<uint32_t>(n));
             save_due_shots(n, [&](uint32_t& width, uint32_t& height) { return vk.read_picture(width, height); });
             {
                 const std::lock_guard lk(newest.m);
@@ -783,7 +806,8 @@ int run(int argc, char** argv) {
         },
                                      sound::make_host_sink(settings.sound_device), sound::output_settings(settings));
         Menu::Hooks hooks;
-        hooks.render_changed = [&gs, &wide](const RenderSettings& r) {
+        hooks.render_changed = [&gs, &wide, &configure_packs](const RenderSettings& r) {
+            configure_packs(r);  // (taken up by the renderer at its next vsync)
             const std::lock_guard lk(g_gs_mutex);
             gs.options.anisotropy = r.anisotropy;
             gs.options.resolution = r.scale;  // GsVk rescales its targets at the next vsync
@@ -792,6 +816,7 @@ int run(int argc, char** argv) {
             gs.options.widescreen = wide.factor();
             set_hud(gs.options, r);
         };
+        hooks.reload_texture_packs = [&packs] { packs.reload(); };
         hooks.game_frame_rate_changed = [](unsigned choice) { set_game_frame_rate(choice); };
         hooks.game_frame_rate_supported = game_frame_rate_supported(game.key);
         hooks.capture_info = [] {
@@ -1084,6 +1109,7 @@ int run(int argc, char** argv) {
                    static_cast<unsigned long long>(window_presents), static_cast<unsigned long long>(st.syscalls), static_cast<unsigned long long>(st.interrupts),
                    static_cast<unsigned long long>(st.lent), static_cast<unsigned long long>(st.iop_lent));
     host_profile_report();
+    trace::write();  // (a run that ended before TOKYOBUS_TRACE's last blank: what was recorded)
     if (const auto path = qilin::env_path("TOKYOBUS_RAM_AT_EXIT"); !path.empty()) {
         const std::string_view ram(reinterpret_cast<const char*>(m.ram()), qilin::rt::ee::kRamSize);
         if (!qilin::host::atomic_write(path, ram))

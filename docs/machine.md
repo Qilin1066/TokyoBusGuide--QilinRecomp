@@ -21,7 +21,9 @@ INTC I_STAT/I_MASK (`intc.cpp`), SIO's KPUTCHAR 0x1000F180 (the EE's own printf,
 0x1000F200-0x1000F26F (part G), VU memories 0x11000000-0x1100FFFF (part E; VU0's 4 KiB mirrored through its window),
 GS privileged registers 0x12000000-0x12001FFF (part F; narrower stores merged with the register's value). The BIOS area
 and anything else stop the game naming the address, the access size and value, the pc and the lifted function.
-`TOKYOBUS_TRACE_HW=1` logs every access. Byte/halfword register writes are merged into the 32-bit register.
+`TOKYOBUS_TRACE_HW=1` logs every access. Byte/halfword register writes are merged into the 32-bit register, but for
+the bits a 1 written to clears or toggles (I_STAT, I_MASK, D_STAT, a timer's EQUF/OVFF; the GS's CSR SIGNAL, FINISH,
+HSINT, VSINT, EDWINT, FLUSH, RESET): the bytes the store didn't reach write 0 there, as the hardware's byte lanes do.
 
 **COP0.** Count (reg 9) is the host clock at 294.912 MHz; Status's EIE/IE follow ei/di; cache and sync are no-ops;
 bc0f/bc0t's CPCOND0 (mfc0 "register 32") is true while every channel D_PCR.CPC names is idle; eret is the SDK's kernel-mode stubs' (Status.ERL or EXL raised, a privileged store, `mtc0 ra, ErrorEPC/EPC; eret`): it
@@ -43,7 +45,8 @@ code). Delivery points: every kernel call and every hardware register access of 
 thread runs (all wait: the console's idle), the clock thread takes the core and delivers. A thread that runs 4 ms
 without a delivery point (a loop polling memory) has its interrupts delivered by the clock thread alongside it: counted
 in the end line ("delivered alongside") and logged, never silent. Handlers' kernel calls never switch threads; the
-switch a handler makes due happens as the delivery ends. di/ei (and Status) hold delivery off.
+switch a handler makes due happens as the delivery ends; after a delivery alongside a running thread, at that thread's
+next delivery point. di/ei (and Status) hold delivery off.
 
 **Code the game changes** (`machine.cpp` `check_code`, at FlushCache/iFlushCache): the lifter's code areas are
 compared with the ELF's bytes. An entry the lifter lists as patched (`kEePatchedEntries`; tbg1's malloc, free,
@@ -186,6 +189,10 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
 - `TOKYOBUS_TRACE_HW=1`: every hardware register access.
 - `TOKYOBUS_TRACE_RPC=1`: every SIF transfer from the EE and every RPC call (server, function, first words, time).
 - `TOKYOBUS_TRACE_GIF=1`: every transfer to the GS (path, size, first quadword).
+- `TOKYOBUS_TRACE=<first blank>-<last blank>` (`trace.hpp`): from the first vertical blank to the last, each guest
+  thread's kernel calls (Enter/Leave with the call's number and a0), its waits on SleepThread and WaitSema, the threads'
+  starts, the vertical blanks, the DMA channels' starts and ends and the pictures composed, to `trace.bin` in the current
+  folder at the last blank (or at the run's end). `TOKYOBUS_TRACE_EVENTS=<n>` sizes its buffer (8 Mi events, 1 to 2^28).
 - `TOKYOBUS_SHOTS=<prefix>`: every `TOKYOBUS_SHOT_EVERY`th picture (default 120) to `<prefix>_<n>.bmp`; with a
   window, the GPU renderer's picture (`GsVk::read_picture`, the game's frame only, no menu).
 - `TOKYOBUS_PRESS` (headless: a pad in port 1; with a window: added to the player's input; `frame_tools.hpp`,

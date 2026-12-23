@@ -13,6 +13,7 @@
 #include "intc.hpp"
 #include "qilin/rt/report.hpp"
 #include "timer.hpp"
+#include "trace.hpp"
 
 namespace tokyobus::kernel {
 
@@ -46,6 +47,11 @@ Cpu g_irq_cpu{};
 std::atomic<bool> g_enabled{true};
 std::atomic<int64_t> g_pending_since{-1};
 std::atomic<bool> g_alarm_due{false};
+// Interrupts were delivered alongside a running thread (the clock thread's lending): a thread their handlers made ready
+// may be better than the running one, which then gives up the core at its next delivery point, as the console switches
+// at the interrupt's end. (It waited for a kernel call of its own that happened to reschedule: PollSema, a register
+// access, a GetThreadId spin never did.)
+std::atomic<bool> g_preempt{false};
 
 // The clock thread.
 std::mutex g_clock_mutex;
@@ -154,7 +160,7 @@ bool something_pending() { return intc::pending() || g_alarm_due.load(std::memor
 // The vertical blank's start: the kernel's own part (SetVSyncFlag), the GS's, then the INTC.
 void vblank_start() {
     Machine& m = machine();
-    g_vblanks.fetch_add(1, std::memory_order_relaxed);
+    trace::at_vblank(g_vblanks.fetch_add(1, std::memory_order_relaxed) + 1);
     if (m.ports().vblank) m.ports().vblank();
     uint32_t flag, csr;
     {
@@ -175,6 +181,7 @@ void vblank_start() {
 
 void clock_main() {
     profile_host_thread("clock");
+    trace::t_thread = trace::kVblankThread;
     int64_t period = g_vblank_period_ns.load(std::memory_order_relaxed);
     const int64_t blank = static_cast<int64_t>(22.5 / kHblankHz * 1e9);  // the vertical blank: 22.5 lines
     int64_t next_start = now_ns() + period, next_end = INT64_MAX;
@@ -241,6 +248,7 @@ void clock_main() {
                                            static_cast<double>(now - since) / 1e6, static_cast<unsigned long long>(n + 1));
                         service();
                         g_service.unlock();
+                        g_preempt.store(true, std::memory_order_release);
                     }
                 }
             }
@@ -265,6 +273,8 @@ void thread_body(Thread* t) {
         std::snprintf(name, sizeof name, "guest thread %d", t->id);
         profile_host_thread(name);
     }
+    trace::t_thread = static_cast<uint32_t>(t->id);
+    trace::note(trace::Kind::Thread, static_cast<uint32_t>(t->priority));
     Machine& m = machine();
     const GuestFn f = m.find(t->entry);
     if (!f) qilin::rt::fatal("thread %d starts at %08x, where nothing is lifted", t->id, t->entry);
@@ -281,13 +291,17 @@ void thread_body(Thread* t) {
 bool in_interrupt(const Cpu& cpu) { return &cpu == &g_irq_cpu; }
 
 void delivery_point(Cpu& cpu) {
-    if (!something_pending() || !g_enabled.load(std::memory_order_relaxed) || in_interrupt(cpu)) [[likely]] return;
+    const bool preempt = g_preempt.load(std::memory_order_relaxed);
+    if ((!preempt && !something_pending()) || !g_enabled.load(std::memory_order_relaxed) || in_interrupt(cpu)) [[likely]] return;
     Scheduler& s = scheduler();
     Thread* self = Scheduler::self();
     if (!self || s.current() != self) return;
-    if (!g_service.try_lock()) return;
-    service();
-    g_service.unlock();
+    if (something_pending()) {
+        if (!g_service.try_lock()) return;
+        service();
+        g_service.unlock();
+    }
+    g_preempt.store(false, std::memory_order_relaxed);
     std::unique_lock lk(s.m);
     s.reschedule(lk, self);
 }
@@ -420,6 +434,8 @@ void boot(const BootImage& image, const std::vector<std::string>& argv) {
     GuestThread host([t] {
         try {
             profile_host_thread("guest thread 1");
+            trace::t_thread = static_cast<uint32_t>(t->id);
+            trace::note(trace::Kind::Thread, static_cast<uint32_t>(t->priority));
             scheduler().adopt(t);
             const GuestFn f = machine().find(t->entry);
             if (!f) qilin::rt::fatal("the boot ELF's entry %08x has no lifted function", t->entry);
@@ -467,6 +483,7 @@ void reset_for_tests() {
     g_enabled = true;
     g_pending_since = -1;
     g_alarm_due = false;
+    g_preempt = false;
     {
         const std::lock_guard ek(g_exit_mutex);
         g_exited = false;

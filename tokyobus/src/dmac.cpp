@@ -12,7 +12,9 @@
 #include "host_profile.hpp"
 #include "intc.hpp"
 #include "machine.hpp"
+#include "thread_host.hpp"
 #include "qilin/rt/report.hpp"
+#include "trace.hpp"
 #include "vif.hpp"
 
 namespace tokyobus::dmac {
@@ -47,7 +49,7 @@ struct Worker {
     std::condition_variable cv;
     bool job = false;                 // a chain to run
     std::atomic<bool> busy{false};    // a chain posted and not yet finished
-    std::thread::id id;
+    std::atomic<std::thread::id> id{};  // the worker's (set by it before it takes a chain)
 };
 Worker* g_worker = nullptr;  // null: VIF1's chains run on the thread that starts them (TOKYOBUS_VIF1_SYNC=1)
 std::once_flag g_worker_once;
@@ -140,6 +142,7 @@ void complete(unsigned ch) {
     State& st = g_state[ch];
     r.chcr &= ~kStr;
     st.started = st.end = st.waiting = false;
+    trace::note(trace::Kind::DmaEnd, ch);
     if (ch == kGif && !g_gif.empty()) {
         std::vector<U128> q;
         q.swap(g_gif);
@@ -322,6 +325,7 @@ void run(unsigned ch) {
 }
 
 void worker_main(Worker* w) {
+    w->id.store(std::this_thread::get_id(), std::memory_order_release);
     profile_host_thread("VIF1");
     for (;;) {
         {
@@ -348,8 +352,10 @@ Worker* worker() {
             return;
         }
         auto* w = new Worker;  // (lives as long as the process; its thread is detached)
-        std::thread t(worker_main, w);
-        w->id = t.get_id();
+        // A guest thread's host thread (thread_host.hpp): it runs VU1's translated programs and their XGKICKs, so it
+        // gets their stack (8 MiB, where std::thread had the system's default: 512 KB on macOS) and, on Linux and
+        // macOS, a signal stack of its own, without which a used-up stack there ended the game without a report.
+        GuestThread t([w] { worker_main(w); });
         t.detach();
         g_worker = w;
     });
@@ -380,7 +386,7 @@ void start_vif1() {
 
 void sync() {
     Worker* w = g_worker;
-    if (!w || !w->busy.load(std::memory_order_acquire) || std::this_thread::get_id() == w->id) return;
+    if (!w || !w->busy.load(std::memory_order_acquire) || std::this_thread::get_id() == w->id.load(std::memory_order_acquire)) return;
     std::unique_lock lk(w->m);
     w->cv.wait(lk, [w] { return !w->busy.load(std::memory_order_acquire); });
 }
@@ -471,6 +477,7 @@ void write(uint32_t a, uint32_t v) {
                 r.chcr = v;
                 if (start) {
                     g_starts[ch].fetch_add(1, std::memory_order_relaxed);
+                    trace::note(trace::Kind::DmaStart, ch, r.madr);
                     State& st = g_state[ch];
                     st.started = true;
                     const uint32_t id = (v >> 28) & 7u;

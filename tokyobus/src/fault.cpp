@@ -174,7 +174,19 @@ LONG WINAPI on_exception(EXCEPTION_POINTERS* info) {
         frames[count++] = static_cast<uintptr_t>(pc);
         DWORD64 image = 0;
         const PRUNTIME_FUNCTION function = RtlLookupFunctionEntry(pc, &image, nullptr);
-        if (!function) break;
+        if (!function) {
+            // A leaf function has no unwinding data (a small lifted function, where a guest load faults, often is
+            // one): its return address is where the caller left it. Only the innermost frame can be a leaf; past it
+            // the walk is lost. (The report stopped at the faulting frame, naming none of the callers.)
+            if (count > 1) break;
+#if defined(_M_ARM64)
+            context.Pc = context.Lr;
+#else
+            context.Rip = *reinterpret_cast<const DWORD64*>(context.Rsp);
+            context.Rsp += 8;
+#endif
+            continue;
+        }
         void* handler_data = nullptr;
         DWORD64 establisher = 0;
         RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, pc, function, &context, &handler_data, &establisher, nullptr);

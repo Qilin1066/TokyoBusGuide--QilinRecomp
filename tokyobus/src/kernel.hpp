@@ -61,6 +61,8 @@ void reset_for_tests();
 // --- between kernel.cpp and kernel_syscalls.cpp ---------------------------------------------------------------------
 
 void set_boot_args(const std::vector<std::string>& argv);
+// A kernel call's name by its number for TOKYOBUS_TRACE's file (trace::set_call_namer), or nullptr.
+const char* syscall_trace_name(uint32_t key);
 uint64_t syscall_count();
 int32_t add_handler(bool dmac, unsigned cause, uint32_t fn, int32_t next, uint32_t arg, uint32_t gp);
 int32_t remove_handler(bool dmac, unsigned cause, int32_t id);
