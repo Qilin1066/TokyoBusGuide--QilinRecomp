@@ -41,8 +41,8 @@ struct RendererOptions {
     // has the last word.
     float widescreen = 1.0f;
     bool flat_paths = false;
-    // With flat_paths, whether what comes through PATH1 now is 2D too (a game that draws its HUD with VU1).
-    std::function<bool()> path1_flat;
+    // (Whether a PATH1 packet is 2D too, a game that draws its HUD with VU1, comes with the packet: gif_path's
+    // path1_2d, taken when VU1 kicked it.)
     // Per-game hook: whether a 2D primitive should keep its shape under widescreen (default: all of them).
     // Arguments: the primitive's leftmost and rightmost window X (12.4), and the frame buffer pointer it draws into.
     std::function<bool(int32_t x0, int32_t x1, uint32_t fbp)> sprite_classifier;
@@ -108,7 +108,10 @@ public:
     uint64_t read_privileged(uint32_t addr);
 
     // GIF data on path 1, 2 or 3. Returns the qwords used: all, except PATH1, which stops after its EOP packet.
-    size_t gif_path(int path, std::span<const U128> qwords);
+    // `path1_2d` (PATH1, with options.flat_paths): the packet is the game's 2D, as the VU program that kicked it
+    // knew at the XGKICK (widescreen.hpp's vu1_flat). It was asked when the GS drew the packet, on the GS's thread,
+    // by which time VU1 (on its own thread) could have loaded the next matrix: the HUD widened or the street narrowed.
+    size_t gif_path(int path, std::span<const U128> qwords, bool path1_2d = false);
     // A general register write (0x00-0x63), as A+D would.
     void write_register(uint32_t reg, uint64_t value);
 
@@ -208,6 +211,7 @@ private:
     std::unique_ptr<gs::LocalMemory> mem_;
     GifPath paths_[3];
     int path_ = 3;
+    bool path1_2d_ = false;  // gif_path's, for the PATH1 packet being fed
     bool place_set_ = false, place_keep_ = false;  // place_2d's for the strip/fan being drawn
     HudPlace place_;  // the GIF path being fed (widescreen's flat_paths)
 

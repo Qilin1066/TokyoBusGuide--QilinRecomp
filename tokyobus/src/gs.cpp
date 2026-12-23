@@ -106,9 +106,10 @@ uint64_t Gs::read_privileged(uint32_t addr) {
 
 // ---- GIF ------------------------------------------------------------------------------------------------------
 
-size_t Gs::gif_path(int path, std::span<const U128> q) {
+size_t Gs::gif_path(int path, std::span<const U128> q, bool path1_2d) {
     if (path < 1 || path > 3) qilin::rt::fatal("GS: GIF path %d", path);
     path_ = path;
+    path1_2d_ = path == 1 && path1_2d;
     return paths_[path - 1].feed(*this, q, path == 1);
 }
 
@@ -283,7 +284,7 @@ void Gs::vertex_kick(uint64_t xyz, bool has_fog, bool draw) {
         for (unsigned i = 0; i < need; ++i) v[i] = queue_[i];
         // Widescreen: 2D (sprites; with flat_paths, PATH2/3 and PATH1 while the game draws 2D there) placed for it.
         const auto flat = [&] {
-            return prim_type == 6 || (options.flat_paths && (path_ != 1 || (options.path1_flat && options.path1_flat())));
+            return prim_type == 6 || (options.flat_paths && (path_ != 1 || path1_2d_));
         };
         if (options.widescreen != 1.0f && options.hud != 2 && flat())
             place_2d(v, need, ctx_[prmodecont_ ? bits(prim_, 9, 1) : bits(prmode_, 9, 1)],

@@ -135,7 +135,8 @@ narrowed x, so the wider view is clipped at the new edges, not the old ones.
 - The HUD and menus go through the same program with a parallel projection: logging the matrices at 0x0720 showed
   w row (0, 0, 0, 1) and x row (1/320, 0, 0, -1), screen pixels to clip space, besides the 3D's perspective ones
   (w depending on x/y/z). A matrix whose w doesn't depend on x, y or z is left alone and marks what VU1 draws next as
-  2D (`Widescreen::vu1_flat`, `RendererOptions::path1_flat`), so the GS places it like the sprites. The 3D cab
+  2D (`Widescreen::vu1_flat`, read at each XGKICK and carried with the packet to the GS: `Gs::gif_path`'s
+  `path1_2d`), so the GS places it like the sprites. The 3D cab
   (a perspective matrix with the identity view) is widened with the streets.
 - `sprite_keeps_shape`: a 2D primitive spanning the whole 640-pixel width (x0 <= 0 and x1 >= 640 in 12.4) is a fade,
   a full-screen copy or the HUD's dark strip and stays full width; the rest keep their shape.
@@ -384,10 +385,10 @@ points, Z, blending, textures, the 16-bit frame and render-to-texture match.
   scripted runs were looked at; other 2D drawn through VU1 with a perspective matrix would be widened, not kept.
 - The GPU's pictures were compared with the software renderer's at a few points by eye (the same pictures, 1x), not
   pixel by pixel over a run.
-- `path1_flat` (tbg1's HUD through VU1) is asked when the GS draws the packet, on the GS's thread (main.cpp
-  `GsThread`), not when VU1 kicked it: a packet still queued when the next MSCAL 0x0720 loads the other matrix is
-  placed by that matrix's state. The state should travel with each PATH1 packet (`Widescreen::vu1_flat` read at the
-  kick); the flag itself is an atomic now (it was a plain bool written by the VU's thread and read by the GS's).
+- `vu1_flat` (tbg1's HUD through VU1) was asked when the GS drew the packet, on the GS's thread (main.cpp
+  `GsThread`), not when VU1 kicked it: a packet still queued when the next MSCAL 0x0720 loaded the other matrix was
+  placed by that matrix's state. It is now read at the XGKICK and travels with the packet (`GsThread`'s items,
+  `Gs::gif_path`'s `path1_2d`).
 
 ## Measured
 

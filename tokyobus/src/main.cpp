@@ -304,7 +304,7 @@ public:
         t.detach();  // as the game's threads: it runs until the process ends
     }
 
-    void post(int path, std::span<const U128> q) {
+    void post(int path, std::span<const U128> q, bool path1_2d) {
         std::unique_lock lk(m_);
         std::vector<U128> v;
         if (!free_.empty()) {
@@ -312,7 +312,7 @@ public:
             free_.pop_back();
         }
         v.assign(q.begin(), q.end());
-        items_.push_back({path, std::move(v)});
+        items_.push_back({path, path1_2d, std::move(v)});
         ++posted_;
         if (idle_) {
             lk.unlock();
@@ -334,6 +334,7 @@ public:
 private:
     struct Item {
         int path;
+        bool path1_2d;  // Gs::gif_path's: taken at the XGKICK, not when the GS gets to the packet
         std::vector<U128> q;
     };
 
@@ -357,7 +358,7 @@ private:
                 {
                     const std::lock_guard g(g_gs_mutex);
                     if (g_trace_gif) trace_gif(batch[k].path, batch[k].q);
-                    gs_.gif_path(batch[k].path, batch[k].q);
+                    gs_.gif_path(batch[k].path, batch[k].q, batch[k].path1_2d);
                 }
                 std::unique_lock lk(m_);
                 ++done_;
@@ -386,12 +387,12 @@ void gs_wait() {
     if (g_gs_thread) g_gs_thread->wait();
 }
 
-// A GIF transfer: queued for the GS thread, or done here.
-void gs_post(Gs& gs, int path, std::span<const U128> q) {
-    if (g_gs_thread) return g_gs_thread->post(path, q);
+// A GIF transfer: queued for the GS thread, or done here. `path1_2d`: Gs::gif_path's.
+void gs_post(Gs& gs, int path, std::span<const U128> q, bool path1_2d = false) {
+    if (g_gs_thread) return g_gs_thread->post(path, q, path1_2d);
     const std::lock_guard lk(g_gs_mutex);
     if (g_trace_gif) trace_gif(path, q);
-    gs.gif_path(path, q);
+    gs.gif_path(path, q, path1_2d);
 }
 
 // The HUD's place on a widened picture (RendererOptions::hud, gs.hpp) from the settings'.
@@ -555,7 +556,6 @@ int run(int argc, char** argv) {
     gs.options.widescreen = wide.factor();
     set_hud(gs.options, rs);
     gs.options.flat_paths = wide.supported();  // (tbg1: all of its 3D through VU1)
-    gs.options.path1_flat = [&wide] { return wide.vu1_flat(); };
     gs.options.sprite_classifier = [&wide](int32_t x0, int32_t x1, uint32_t fbp) { return wide.sprite_keeps_shape(x0, x1, fbp); };
     gs.options.resolution = rs.scale;
     gs.options.anisotropy = rs.anisotropy;
@@ -626,7 +626,8 @@ int run(int argc, char** argv) {
         if (bad < 0) qilin::rt::fatal("TOKYOBUS_VU_REPLAY: can't read %s", replay);
         return bad ? 1 : 0;
     }
-    vus.gif = [&gs](std::span<const U128> q) { gs_post(gs, 1, q); };
+    // (Whether the packet is 2D, the HUD's, as VU1 knows it now: widescreen.hpp's vu1_flat.)
+    vus.gif = [&gs, &wide](std::span<const U128> q) { gs_post(gs, 1, q, wide.supported() && wide.vu1_flat()); };
     for (unsigned u = 0; u < 2; ++u) {
         p.vu_data[u] = vus.data(u);
         p.vu_code[u] = vus.code(u);
@@ -1074,6 +1075,37 @@ int run(int argc, char** argv) {
     {
         // Headless: a pad in port 1, its buttons as TOKYOBUS_PRESS says (and a wheel if it names one).
         const bool lgdev = game.game == iop::Game::kTbg2 && settings.wheel.tbg2_mode == "lgdev";
+#if defined(TOKYOBUS_WINDOW)
+        // TOKYOBUS_HEADLESS=gpu: the Vulkan renderer with no window (a device of its own, no surface), the shots
+        // read back from it: the players' renderer checked by a scripted run without a window on the desktop, about
+        // as fast as the window (the software renderer makes a few pictures a second). Without it a check of the
+        // GPU renderer needed the window: where Vulkan has no headless surface (most Windows drivers), on screen.
+        std::optional<qilin::host::Gpu> headless_gpu;
+        std::optional<TexturePacks> headless_packs;
+        std::optional<GsVk> headless_vk;
+        std::mutex headless_queue;
+        if (const char* h = std::getenv("TOKYOBUS_HEADLESS"); h && std::strcmp(h, "gpu") == 0) {
+            qilin::host::Gpu::prefer(settings.gpu);
+            headless_gpu.emplace(qilin::host::Gpu::create({}, false));
+            headless_packs.emplace();
+            headless_packs->configure(rs.texture_packs ? folder / "textures" / "load" : std::filesystem::path{},
+                                      rs.dump_textures ? folder / "textures" / "dump" : std::filesystem::path{});
+            headless_vk.emplace(*headless_gpu, gs.local_memory());
+            GsVk* const renderer = &*headless_vk;
+            renderer->set_texture_packs(&*headless_packs);
+            renderer->queue_lock = &headless_queue;
+            renderer->on_present = [renderer](const GsVk::Picture&) {
+                const uint64_t n = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
+                trace::note(trace::Kind::Frame, 0, static_cast<uint32_t>(n));
+                save_due_shots(n, [renderer](uint32_t& width, uint32_t& height) { return renderer->read_picture(width, height); });
+            };
+            const std::lock_guard lock(g_gs_mutex);
+            gs.renderer = renderer;
+            qilin::rt::log("headless: the GPU renderer on %s", headless_gpu->name.c_str());
+        } else if (h && *h && std::strcmp(h, "1") != 0) {
+            qilin::rt::fatal("TOKYOBUS_HEADLESS=%s: 1 (the software renderer) or gpu (the Vulkan one, no window)", h);
+        }
+#endif
         // The sound modules' timers run in the mixer (SoundSystem::render): without it tbg2 waits for good on its
         // sound driver before its first picture. A card that plays nothing at 48 kHz takes the window's in its place.
         std::optional<sound::SoundOutput> sound_out;
@@ -1098,6 +1130,18 @@ int run(int argc, char** argv) {
             if (seconds > 0 && wall > seconds) kernel::request_exit(0);
             if (end_reached(wall)) kernel::request_exit(0);
         }
+#if defined(TOKYOBUS_WINDOW)
+        // (As the window's end: the game's threads go on, on the software renderer, before the Vulkan one goes.)
+        if (headless_vk) {
+            {
+                const std::lock_guard lk(g_gs_mutex);
+                gs.renderer = nullptr;
+            }
+            headless_vk.reset();
+            headless_packs.reset();
+            headless_gpu->destroy();
+        }
+#endif
     }
     watcher.join();
     exit_code = kernel::wait_exit();

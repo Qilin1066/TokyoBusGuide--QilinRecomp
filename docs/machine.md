@@ -185,6 +185,10 @@ cmake -B build -DQILIN_GEN_DIR_TBG1=build/gen/tbg1 -DQILIN_GEN_DIR_TBG2=build/ge
 tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS_TRACE_HW=1)
 ```
 
+- `TOKYOBUS_HEADLESS=1`: no window, the software renderer. `TOKYOBUS_HEADLESS=gpu`: no window, the Vulkan renderer on
+  a device of its own (no surface: it works where Vulkan has no headless surface, most Windows drivers), the shots
+  read back from it (`GsVk::read_picture`), at about the window's speed. Any other value stops the run naming both.
+
 - `TOKYOBUS_TRACE_SYSCALL=1`: every kernel call logged with its arguments, pc, ra and thread.
 - `TOKYOBUS_TRACE_HW=1`: every hardware register access.
 - `TOKYOBUS_TRACE_RPC=1`: every SIF transfer from the EE and every RPC call (server, function, first words, time).
@@ -212,7 +216,7 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
 - `TOKYOBUS_PICTURES=<n>`: the run ends (exit 0) once the picture clock reaches n and the shots asked for are taken
   (five seconds at most), logging `TOKYOBUS_PICTURES: reached <n>`.
 - `tools/check/run_smoke.ps1 -Runtime <exe> -Disc <iso> -OutputDirectory <new folder> -Mode Title|Practice|Wheel|Save
-  [-Headless] [-DataFolder <folder>] [-CaptureAudio]`: a scripted run in a data folder of its own with these switches
+  [-Headless [-Gpu]] [-DataFolder <folder>] [-CaptureAudio]`: a scripted run in a data folder of its own with these switches
   (and no other TOKYOBUS_ one from the shell), failing if the game fails, hangs or misses a picture; the frames in
   `<out>/frames`, the logs beside them.
 - `TOKYOBUS_CLOCK=frames`: TOKYOBUS_PRESS, TOKYOBUS_MENU and the shots timed by the game's flips (DISPFB changes, 60 to
@@ -251,7 +255,10 @@ allocator entries (above, "Code the game changes") and gets its memory pool; the
 opening (the bus driving in) and the title screen ("PRESS START BUTTON") draw correctly; then, with Start and Circle tapped (TOKYOBUS_PRESS), the memory card
 slot select (slot 1), FILE SELECT (new file), MODE SELECT, the practice menu with the instructor, the course card,
 and a practice course in the bus: the cab and passenger view with its HUD (clock, speed), passengers boarding, the
-pause menu (CONTINUE / RETIRE). Choosing RETIRE stopped at an SSD voice-stream status of handle 0 (now answered,
+pause menu (CONTINUE / RETIRE). On the GPU renderer headless (`TOKYOBUS_HEADLESS=gpu`, 2026-12-23) Practice reaches the bus at
+picture 3300 in under 90 s, and the Save mode's script writes the card (`BISLPM-65032BUS001`); the bus stays at its
+first stop at speed 0 with Circle held (pictures 3900-5400), its forward view a canopy and streaked blue surfaces
+that were not compared with the software renderer. Choosing RETIRE stopped at an SSD voice-stream status of handle 0 (now answered,
 docs/sound.md). What it took, beyond the allocator patches:
 
 - D_CTRL starts with DMAE set, as the kernel leaves it (tbg1 never writes D_CTRL; its VIF1 chains waited).
@@ -360,3 +367,10 @@ stop in runs of up to 8400 pictures. Measured (TOKYOBUS_FPS, window, GPU rendere
 - Not checked: the memory card's save and load (a new game writes nothing up to the street), wheels (LGDEV) with
   the game. The software renderer (headless) draws the logos, the title and the attract demo; it makes far fewer
   frames a second than the window, so the attract starts much later in pictures.
+- Headless on the GPU renderer (`TOKYOBUS_HEADLESS=gpu`, 2026-12-23): Tbg2Drive reaches the street at picture 6000
+  in about 110 s. With a scripted wheel (LGDEV, `accel`/`steer` from the start) the menus still go by the pad's
+  Circle and the stop is reached the same. At the first stop, past the departure time, neither the wheel's
+  accelerator nor the pad's Circle moves the bus: the tachometer rises with Circle held (the game reads it), the
+  speed stays 0. L2 lights the left indicator; R1 hides the mirror panel. What else
+  the departure takes (a gear, the parking brake) was not found by trying R2, L1, Square, Triangle, Select, Cross, Up and
+  Down; the scripted driving stops there. A new game writes nothing to the card up to that point.
