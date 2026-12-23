@@ -261,8 +261,8 @@ std::string wheel_settings_text(const WheelSettings& s) {
     t += "# Tokyo Bus Guide 2: lgdev (its own wheel support) or pad (the wheel as the controller, as in the first game).\n";
     line("tbg2_mode", s.tbg2_mode);
     t += "# The wheel as the controller: the pedals' buttons and the stick's gain.\n";
-    line("pad_accelerator", kNames[s.pad.accelerator < 16 ? s.pad.accelerator : kCtlCircle]);
-    line("pad_brake", kNames[s.pad.brake < 16 ? s.pad.brake : kCtlCross]);
+    line("pad_accelerator", kNames[s.pad.accelerator < 16 ? s.pad.accelerator : kCtlR2]);
+    line("pad_brake", kNames[s.pad.brake < 16 ? s.pad.brake : kCtlL2]);
     line("pad_steering_gain", num(s.pad.steering_gain));
     return t;
 }

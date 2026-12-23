@@ -68,15 +68,22 @@ void test_maths() {
     w.buttons = kPs2Triangle;
     const PadState p = apply_wheel_to_pad(pad, w, {});
     CHECK(p.left_x == 0);
-    CHECK((p.buttons & kPs2Circle) && (p.buttons & kPs2Cross) && (p.buttons & kPs2Triangle));
-    CHECK(p.pressure[kPressCircle] == 255 && p.pressure[kPressCross] >= 127 && p.pressure[kPressCross] <= 128);
+    // (tbg1's pedals by default: R2 the accelerator, L2 the brake; tbg2's R1 and L1.)
+    CHECK((p.buttons & kPs2R2) && (p.buttons & kPs2L2) && (p.buttons & kPs2Triangle) && !(p.buttons & kPs2Circle));
+    CHECK(p.pressure[kPressR2] == 255 && p.pressure[kPressL2] >= 127 && p.pressure[kPressL2] <= 128);
+    CHECK(default_pad_mapping(false) == WheelPadMapping{});
+    {
+        const PadState t = apply_wheel_to_pad(pad, w, default_pad_mapping(true));
+        CHECK((t.buttons & kPs2R1) && (t.buttons & kPs2L1) && !(t.buttons & (kPs2R2 | kPs2L2)));
+        CHECK(t.pressure[kPressR1] == 255 && t.pressure[kPressL1] >= 127 && t.pressure[kPressL1] <= 128);
+    }
     CHECK(p.pressure[kPressTriangle] == 255);
     WheelPadMapping m;
-    m.accelerator = kCtlR2;
+    m.accelerator = kCtlCross;
     m.steering_gain = 2.0f;
     w.steering = 0.25f;
     const PadState q = apply_wheel_to_pad({}, w, m);
-    CHECK((q.buttons & kPs2R2) && q.pressure[kPressR2] == 255 && !(q.buttons & kPs2Circle));
+    CHECK((q.buttons & kPs2Cross) && q.pressure[kPressCross] == 255 && !(q.buttons & kPs2R2));
     CHECK(q.left_x == 128 + 64);
     w.steering = w.accelerator = w.brake = nan;
     w.buttons = 0;

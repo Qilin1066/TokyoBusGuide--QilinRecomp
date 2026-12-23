@@ -496,6 +496,7 @@ int run(int argc, char** argv) {
         qilin::rt::log("saves: restore warning: %s", restore_problem.c_str());
     }
     std::vector<std::string> problems;
+    set_settings_game(game.game == iop::Game::kTbg2 ? SettingsGame::tbg2 : SettingsGame::tbg1);  // (its defaults)
     Settings settings = load_settings(folder, &problems);
     for (const std::string& pr : problems) qilin::rt::log("settings: %s", pr.c_str());
     const std::string disc = argv[1];

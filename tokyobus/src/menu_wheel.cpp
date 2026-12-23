@@ -249,7 +249,7 @@ bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
         if (ImGui::RadioButton("As the controller (left stick and buttons)", &mode, 1)) { s.tbg2_mode = "pad"; changed = true; }
     } else {
         ImGui::TextWrapped("Tokyo Bus Guide has no wheel support of its own: the wheel steers with the controller's "
-                           "left stick and the pedals press two pressure-sensitive buttons.");
+                           "left stick and the pedals press two pressure-sensitive buttons (R2 and L2, its accelerator and brake).");
     }
     if (!tbg2 || s.tbg2_mode == "pad") {
         // The 16 buttons tokyobus.ini accepts for pad_accelerator/pad_brake (one set there to a D-pad direction or

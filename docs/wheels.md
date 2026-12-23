@@ -14,14 +14,28 @@ across replugging and USB ports), so the wheel, the pedals and a shifter can be 
 | | Tokyo Bus Guide (tbg1) | Tokyo Bus Guide 2 (tbg2) |
 |---|---|---|
 | The game's own wheel support | none | Logitech Driving Force through LGDEV (liblgdev): steering, two pedals, hat, 14 buttons, force feedback |
-| How the wheel plays | as the DualShock 2: steering on the left stick's X, the pedals press two pressure-sensitive buttons (circle and cross by default: tbg1's accelerator and brake) | `tbg2_mode = lgdev` (default): presented as a Driving Force (type 0x12), the game reads it itself; `pad`: as tbg1 |
+| How the wheel plays | as the DualShock 2: steering on the left stick's X, the pedals press two pressure-sensitive buttons (R2 and L2 by default: tbg1's accelerator and brake; R1 and L1 for tbg2 in `pad` mode) | `tbg2_mode = lgdev` (default): presented as a Driving Force (type 0x12), the game reads it itself; `pad`: as tbg1 |
 | Force feedback | the player's centring spring and damper | the game's own effects (its centring spring, bumps) forwarded, plus the player's damper; the player's spring when the game has none playing |
 
 ### The games' controls (and why no H-pattern gearbox)
 
-Both games drive automatic buses (as the series plays; not traced in code): steering, accelerator, brake, and buttons for the doors, the
-announcements, the indicators and the horn (the DualShock's face and shoulder buttons). Neither has a gear
-control, so a shifter is useful only as a box of buttons: bind its gates to any of the controller's buttons on the
+Both games drive automatic buses: steering, accelerator, brake, and buttons for the announcements, the indicators,
+the mirrors and the horn. Traced in the games' code (2026-12-23):
+
+- **tbg1** reads its pedals as pressures, in one of three controller layouts (`0x1323d0`; the layout byte `0x2580bc`,
+  0 on a new file): 0 (default) the accelerator the larger of R1's and R2's pressures, the brake L1's and L2's (times
+  1.5), the face buttons, Up, Down and Start its other controls (the table at `0x1c4560`); 1 the accelerator cross,
+  the brake square; 2 the right stick's Y. Circle is never a pedal.
+- **tbg2** maps 31 actions (accelerator, brake, steering, horn, announcement, the hand signal, forward gear, reverse
+  gear, four mirrors, indicators, hazards, headlights, four looks, two views, menu and six menu actions) through a key
+  configuration per controller (`0x1e571d0`, 128 bytes each: "Analog", "GT Force", "GT Force Pro", for 1P and 2P),
+  read by action number (`0x1ce000`..`0x1ce360`). "Analog"'s defaults: accelerator R1 and brake L1 (their pressures,
+  `0x1ce0b0`), steering the left stick, forward gear Up and reverse gear Down (taken only at a standstill, `0x16a468`:
+  the bus starts in forward), the indicators square and circle, the menu Start; circle and cross are also the menus'
+  OK and cancel. The bus leaves its first stop once the boarding is over and the doors have shut on their own
+  (about picture 8300 of `run_smoke.ps1`'s Tbg2Drive inputs); the accelerator held before that does nothing.
+
+So a shifter is useful only as a box of buttons (or tbg2's forward and reverse gear): bind its gates to any of the controller's buttons on the
 Wheel page (e.g. the doors to a gate you can find without looking). tbg2's Driving Force has two buttons beyond the
 DualShock's (LGDEV bits 0x10000000/0x20000000, read by the game's conversion at 0x183e88; on the real wheel,
 inferred, the paddles): `button_extra1`/`extra2`, shown only for tbg2.
@@ -109,7 +123,7 @@ are fatal (the game doesn't make them).
 | `force_feedback`, `force_strength`, `centring`, `damper` | on, 70, 30, 10 | percent |
 | `game_forces`, `force_invert` | on, off | |
 | `tbg2_mode` | lgdev | `lgdev` or `pad` |
-| `pad_accelerator`, `pad_brake`, `pad_steering_gain` | circle, cross, 1 | the wheel as the DualShock 2 |
+| `pad_accelerator`, `pad_brake`, `pad_steering_gain` | r2, l2, 1 (tbg2: r1, l1, 1) | the wheel as the DualShock 2; an older file's `circle, cross` (the earlier default, neither game's pedals) reads as the game's default |
 
 ## Hooks other parts add
 
@@ -175,7 +189,8 @@ end to end (see docs/iop.md) and the wheel through padman.
 Open:
 - Not tried with real wheels or the running games: the force direction (`force_invert` is the escape hatch), the
   feel of the default strengths, the LGDEV paddle bits, which pedal is which in tbg2 (accelerator = position +0xE,
-  read as circle by the game, brake = +0x10 as cross).
+  brake = +0x10; "GT Force"'s key configuration reads them as its codes 0x18 and 0x19, forward and reverse gear on the
+  hat's up and down).
 - SDL haptic spring/damper support varies by driver (Logitech's and Fanatec's Windows drivers do conditions; some
   wheels on Linux/macOS do only constant force: then the software spring/damper is used, at frame rate).
 - tbg1 road feel from the bus's speed (not found yet).

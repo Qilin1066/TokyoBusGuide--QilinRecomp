@@ -38,6 +38,11 @@ Reserved keys (not bindable): Escape, F1 (menu), F3 (frame times), F9, F11 (full
   active-low; `PadState::buttons` is active-high (part G inverts it when it builds the reply).
 - `Ps2Pressure`: the twelve pressure bytes in the reply's order: Right, Left, Up, Down, Triangle, Circle, Cross,
   Square, L1, R1, L2, R2 (0-255). A key or button gives 255; a trigger its pull.
+- The default bindings follow the game (`set_settings_game`, before the file is read): the pedals on the triggers, so
+  their pull is the pressure. tbg1's accelerator and brake are R2 and L2 (or R1 and L1: it takes the larger pressure),
+  so LT and RT are L2 and R2; tbg2's are R1 and L1, so LT and RT are L1 and R1 and the bumpers L2 and R2
+  (docs/wheels.md, "The games' controls"). A tbg2 file still holding the earlier shoulders (L1 LB, R1 RB, L2 LT, R2 RT, keys Q W
+  1 2) takes the new ones; any other choice is kept.
 - `PadState{buttons, right_x, right_y, left_x, left_y, pressure[12]}`: sticks 0-255, 128 centre, after the dead zone.
 - `rumble_strengths(s, small, large, low, high)`: the small motor (on/off) and the large one (0-255) to the host's
   low/high-frequency strengths, with `rumble` and `rumble_strength` applied; `Display::rumble(low, high)` sends them.

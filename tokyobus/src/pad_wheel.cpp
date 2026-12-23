@@ -28,6 +28,15 @@ uint8_t to_byte(float x) { return static_cast<uint8_t>(std::lround(std::clamp(x,
 
 }  // namespace
 
+WheelPadMapping default_pad_mapping(bool tbg2) {
+    WheelPadMapping m;
+    if (tbg2) {
+        m.accelerator = kCtlR1;
+        m.brake = kCtlL1;
+    }
+    return m;
+}
+
 PadState apply_wheel_to_pad(const PadState& pad, const WheelState& wheel, const WheelPadMapping& mapping) {
     if (!wheel.connected) return pad;
     PadState out = pad;

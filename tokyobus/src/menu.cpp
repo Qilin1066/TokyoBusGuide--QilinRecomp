@@ -1037,7 +1037,9 @@ void Menu::play_page() {
         note_.clear();
     }
     ImGui::TextDisabled("The face buttons are where they sit on the DualShock (cross is an Xbox pad's A). The pressure-sensitive buttons");
-    ImGui::TextDisabled("are pressed all the way by a button or a key; on LT and RT (L2 and R2 by default) part way, by the trigger's pull.");
+    ImGui::TextDisabled(hooks_.tbg2 ? "are pressed all the way by a button or a key; on LT and RT (the brake L1 and the accelerator R1 by default)"
+                                      : "are pressed all the way by a button or a key; on LT and RT (the brake L2 and the accelerator R2 by default)");
+    ImGui::TextDisabled("part way, by the trigger's pull.");
     ImGui::TextDisabled("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F9: a capture. F11 or Alt+Enter: full screen.");
 
     ImGui::SeparatorText("Sound");

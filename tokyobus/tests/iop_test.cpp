@@ -1418,8 +1418,8 @@ void test_wheel_pad() {
     const uint32_t h = kPadBuf + (f0 < f1 ? 0x80u : 0u);
     CHECK(ee.ram[h + 1] == 0x79);
     CHECK(ee.ram[h + 6] == 255);                                                  // left stick x: full right
-    CHECK(!((ee.ram[h + 2] | ee.ram[h + 3] << 8) & tokyobus::kPs2Circle));        // circle held (active low)
-    CHECK(ee.ram[h + 8 + tokyobus::kPressCircle] > 120 && ee.ram[h + 8 + tokyobus::kPressCircle] < 135);
+    CHECK(!((ee.ram[h + 2] | ee.ram[h + 3] << 8) & tokyobus::kPs2R2));            // R2 held (active low): tbg1's accelerator
+    CHECK(ee.ram[h + 8 + tokyobus::kPressR2] > 120 && ee.ram[h + 8 + tokyobus::kPressR2] < 135);
 }
 
 }  // namespace

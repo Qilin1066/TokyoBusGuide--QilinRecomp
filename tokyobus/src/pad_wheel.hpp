@@ -46,13 +46,19 @@ struct WheelForce {
 // How a wheel stands in for the DualShock 2 (tbg1; tbg2 with lgdev off).
 struct WheelPadMapping {
     // The pedals press these controls with their travel as the pressure (held from a sixteenth of the travel). The
-    // defaults are what tbg2's own wheel code does with its pedals (its first pedal acts as circle, the second as
-    // cross: 0x184b78); tbg1's controls are the same series'.
-    Control accelerator = kCtlCircle;
-    Control brake = kCtlCross;
+    // defaults are tbg1's own pedals in its default controller layout: it reads the larger of R1's and R2's pressures
+    // as the accelerator and of L1's and L2's as the brake (0x1323d0, layout 0; layout 1 has them on cross and square,
+    // layout 2 on the right stick). Circle and cross are never its pedals. tbg2's are default_pad_mapping(true)'s.
+    Control accelerator = kCtlR2;
+    Control brake = kCtlL2;
     float steering_gain = 1.0f;  // the stick's deflection for the wheel's turn (1: full lock is full stick)
     bool operator==(const WheelPadMapping&) const = default;
 };
+
+// The pedals as each game's default DualShock layout has them: tbg1 R2 and L2 (above); tbg2 (its "Analog" key
+// configuration, the table at 0x1e571d0 its actions 6 and 7 read through 0x1ce0b0) R1 and L1, whose pressures it
+// reads as the accelerator and the brake (R2 and L2 are other controls there).
+WheelPadMapping default_pad_mapping(bool tbg2);
 
 // The DualShock 2 the wheel makes: `pad` (the keyboard's and the controller's) with the wheel's steering on the left
 // stick, its pedals on the mapping's controls and its buttons added.

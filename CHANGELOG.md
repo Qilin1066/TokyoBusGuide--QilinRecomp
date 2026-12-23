@@ -19,6 +19,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Controls (Tokyo Bus Guide 2): the accelerator and brake are the triggers (R1 and L1 to the game, its "Analog" key
+  configuration's pedals) by default, with their pull, so the bus can move off gently; the bumpers give R2 and L2.
+- Wheel as a DualShock 2: the pedals press R2 and L2 (tbg1's accelerator and brake) or, for tbg2, R1 and L1, instead
+  of Circle and Cross, which neither game reads as pedals (the bus never moved). A settings file still holding the old
+  Circle and Cross default moves to the game's pedals.
 - Widescreen (Tokyo Bus Guide): the HUD and menus drawn through VU1 are placed as 2D by what the game drew them with,
   not by whatever VU1 had moved on to when the GS got to them (HUD pieces could be widened, or the street narrowed).
 - Tokyo Bus Guide 2: a sound stream played again after it ended plays from its start (it was silent); a voice given a

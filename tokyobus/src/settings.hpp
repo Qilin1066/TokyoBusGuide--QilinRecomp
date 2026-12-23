@@ -113,6 +113,13 @@ struct Settings {
     bool save_allowed = true;
 };
 
+// Which game's defaults default_settings() gives: main sets it from the disc before the settings are read (each game
+// has its own folder and tokyobus.ini). The two games' DualShock layouts put the pedals on different buttons: tbg1
+// reads R2 (or R1) as the accelerator and L2 (or L1) as the brake, tbg2 R1 and L1 (pad_wheel.hpp).
+enum class SettingsGame : uint8_t { tbg1, tbg2 };
+void set_settings_game(SettingsGame game);
+SettingsGame settings_game();
+
 Settings default_settings();
 // The picture as the display takes it.
 qilin::host::Picture picture_of(const Settings& s);

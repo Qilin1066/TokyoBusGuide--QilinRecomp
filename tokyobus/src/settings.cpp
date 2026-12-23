@@ -3,6 +3,7 @@
 #include "qilin/host/settings_storage.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <sstream>
@@ -172,11 +173,19 @@ std::string binding_label(const Binding& b) {
     return "?";
 }
 
+namespace {
+std::atomic<SettingsGame> g_settings_game{SettingsGame::tbg1};
+}  // namespace
+
+void set_settings_game(SettingsGame game) { g_settings_game.store(game, std::memory_order_relaxed); }
+SettingsGame settings_game() { return g_settings_game.load(std::memory_order_relaxed); }
+
 // The DualShock 2's face buttons where they sit: cross at the bottom, circle on the right, square on the left, triangle
-// at the top, which on an Xbox-style pad are A, B, X and Y; L2 and R2 on the triggers, so that their pull is the
-// buttons' pressure. The keyboard's layout, the sister projects': arrows the D-pad, Z cross, X circle, A square,
-// S triangle, Q L1, W R1, 1 L2, 2 R2, Return START, Backspace SELECT; C and V the sticks pressed, I J K L the left
-// stick, the keypad's 8 4 2 6 the right.
+// at the top, which on an Xbox-style pad are A, B, X and Y; the game's pedals on the triggers, so that their pull is
+// the pedal's pressure: L2 and R2 for tbg1 (its brake and accelerator), L1 and R1 for tbg2 (its brake and
+// accelerator; L2 and R2 on the shoulder buttons there). The keyboard's layout, the sister projects': arrows the
+// D-pad, Z cross, X circle, A square, S triangle, Q L1, W R1, 1 L2, 2 R2, Return START, Backspace SELECT; C and V the
+// sticks pressed, I J K L the left stick, the keypad's 8 4 2 6 the right.
 Settings default_settings() {
     Settings s;
     s.controls[kCtlCross] = {pad(host::kPadA), key("Z")};
@@ -203,6 +212,13 @@ Settings default_settings() {
     s.controls[kCtlRightDown] = {key("Keypad 2")};
     s.controls[kCtlRightLeft] = {key("Keypad 4")};
     s.controls[kCtlRightRight] = {key("Keypad 6")};
+    if (settings_game() == SettingsGame::tbg2) {
+        s.controls[kCtlL1] = {pad(host::kPadLT), key("Q")};
+        s.controls[kCtlR1] = {pad(host::kPadRT), key("W")};
+        s.controls[kCtlL2] = {pad(host::kPadLB), key("1")};
+        s.controls[kCtlR2] = {pad(host::kPadRB), key("2")};
+    }
+    s.wheel.pad = default_pad_mapping(settings_game() == SettingsGame::tbg2);
     return s;
 }
 
@@ -515,6 +531,22 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
             // (A section that isn't one: what follows it belongs to none, until the next.)
             if (!line.empty() && line.front() == '[') section = "?";
         }
+    }
+    // Circle and cross for the wheel's pedals were the defaults written to every tokyobus.ini before; neither game has
+    // its pedals there in any layout (pad_wheel.hpp), so that pair, as saved, takes this game's pedals instead.
+    if (s.wheel.pad.accelerator == kCtlCircle && s.wheel.pad.brake == kCtlCross) {
+        const WheelPadMapping pedals = default_pad_mapping(settings_game() == SettingsGame::tbg2);
+        s.wheel.pad.accelerator = pedals.accelerator;
+        s.wheel.pad.brake = pedals.brake;
+    }
+    // tbg2's shoulders as saved before its pedals moved to the triggers (L1 LB, R1 RB, L2 LT, R2 RT, the keys Q W 1 2,
+    // all four untouched): the accelerator was a bumper, all or nothing, so they take today's defaults.
+    if (settings_game() == SettingsGame::tbg2 && s.controls[kCtlL1] == std::vector<Binding>{pad(host::kPadLB), key("Q")} &&
+        s.controls[kCtlR1] == std::vector<Binding>{pad(host::kPadRB), key("W")} &&
+        s.controls[kCtlL2] == std::vector<Binding>{pad(host::kPadLT), key("1")} &&
+        s.controls[kCtlR2] == std::vector<Binding>{pad(host::kPadRT), key("2")}) {
+        const Settings defaults = default_settings();
+        for (int c : {kCtlL1, kCtlR1, kCtlL2, kCtlR2}) s.controls[c] = defaults.controls[c];
     }
     out = std::move(s);
     return errors.empty();

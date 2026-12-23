@@ -396,6 +396,42 @@ int main() {
         moza.wheel.moza_sdk = "C:\\Games #1\\MOZA\\MOZA_SDK.dll";
         check(parse_settings(settings_text(moza), t, error) && t.wheel.moza_sdk == moza.wheel.moza_sdk, "a moza_sdk path with a # reads back");
         check(parse_settings("[wheel]\nangle_source = MOZA\n", t, error) && t.wheel.angle_source == "moza", "the wheel's words still in any case");
+        // Each game's pedals: tbg1 R2/L2 on the triggers, tbg2 R1/L1 (the triggers too); the old circle/cross pair as
+        // saved becomes the game's, any other choice is kept.
+        {
+            const Settings one = default_settings();
+            check(one.controls[kCtlR2].front() == Binding{Binding::kPad, host::kPadRT, {}} && one.wheel.pad.accelerator == kCtlR2 &&
+                      one.wheel.pad.brake == kCtlL2,
+                  "tbg1: RT is R2, the wheel's pedals R2 and L2");
+            set_settings_game(SettingsGame::tbg2);
+            const Settings two = default_settings();
+            check(two.controls[kCtlR1].front() == Binding{Binding::kPad, host::kPadRT, {}} &&
+                      two.controls[kCtlL1].front() == Binding{Binding::kPad, host::kPadLT, {}} &&
+                      two.controls[kCtlR2].front() == Binding{Binding::kPad, host::kPadRB, {}} && two.controls[kCtlR1][1].key == "W" &&
+                      two.wheel.pad.accelerator == kCtlR1 && two.wheel.pad.brake == kCtlL1,
+                  "tbg2: RT is R1 and LT L1, its pedals; the wheel's pedals R1 and L1");
+            check(parse_settings("[wheel]\npad_accelerator = circle\npad_brake = cross\npad_steering_gain = 2\n", t, error) &&
+                      t.wheel.pad.accelerator == kCtlR1 && t.wheel.pad.brake == kCtlL1 && t.wheel.pad.steering_gain == 2.0f,
+                  "tbg2: the old circle/cross pedals become R1/L1");
+            check(parse_settings("[wheel]\npad_accelerator = cross\npad_brake = square\n", t, error) &&
+                      t.wheel.pad.accelerator == kCtlCross && t.wheel.pad.brake == kCtlSquare,
+                  "another choice of pedals is kept");
+            Settings old_shoulders = two;  // tbg2's shoulders as saved before: L1 LB, R1 RB, L2 LT, R2 RT
+            old_shoulders.controls[kCtlL1] = {Binding{Binding::kPad, host::kPadLB, {}}, Binding{Binding::kKey, 0, "Q"}};
+            old_shoulders.controls[kCtlR1] = {Binding{Binding::kPad, host::kPadRB, {}}, Binding{Binding::kKey, 0, "W"}};
+            old_shoulders.controls[kCtlL2] = {Binding{Binding::kPad, host::kPadLT, {}}, Binding{Binding::kKey, 0, "1"}};
+            old_shoulders.controls[kCtlR2] = {Binding{Binding::kPad, host::kPadRT, {}}, Binding{Binding::kKey, 0, "2"}};
+            check(parse_settings(settings_text(old_shoulders), t, error) && t.controls[kCtlR1] == two.controls[kCtlR1] &&
+                      t.controls[kCtlL2] == two.controls[kCtlL2],
+                  "tbg2: the old shoulder defaults become the triggers' pedals");
+            old_shoulders.controls[kCtlR2] = {Binding{Binding::kPad, host::kPadRT, {}}};
+            check(parse_settings(settings_text(old_shoulders), t, error) && t.controls[kCtlR1] == old_shoulders.controls[kCtlR1],
+                  "tbg2: shoulders changed by the player are kept");
+            set_settings_game(SettingsGame::tbg1);
+            check(parse_settings("[wheel]\npad_accelerator = circle\npad_brake = cross\n", t, error) &&
+                      t.wheel.pad.accelerator == kCtlR2 && t.wheel.pad.brake == kCtlL2,
+                  "tbg1: the old circle/cross pedals become R2/L2");
+        }
         // frame_rate = display: the vertical blanks paced by a display near 60 Hz; otherwise the console's own (0).
         check(display_paced_hz(kFrameRateOriginal, 60.0) == 0.0, "original: the console's pace");
         check(display_paced_hz(kFrameRateDisplay, 60.0) == 60.0 && display_paced_hz(kFrameRateDisplay, 59.94) == 59.94,
