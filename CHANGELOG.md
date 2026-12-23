@@ -14,9 +14,19 @@ All notable changes to this project are recorded here. The format follows [Keep 
   at once as the device's cores and free memory allow; the device stays awake for a build with the screen off, and the
   app asks to show its progress notification.
 - RecompLauncher: render resolution for both games, and aspect ratio for Tokyo Bus Guide, can be set from the frontend.
+- Development: `TOKYOBUS_HEADLESS=gpu` (and `run_smoke.ps1 -Headless -Gpu`) runs a game on the GPU renderer with no
+  window, its pictures read back for the shots, at about the window's speed.
 
 ### Fixed
 
+- Widescreen (Tokyo Bus Guide): the HUD and menus drawn through VU1 are placed as 2D by what the game drew them with,
+  not by whatever VU1 had moved on to when the GS got to them (HUD pieces could be widened, or the street narrowed).
+- Tokyo Bus Guide 2: a sound stream played again after it ended plays from its start (it was silent); a voice given a
+  new volume fade drops its old one (both moved the volume by turns); a note sounds only the sample sets whose velocity
+  range covers it.
+- EE: memory reached through the uncached accelerated mirror (0x30000000) is RDRAM, for the game and for the IOP's
+  transfers (it went to the hardware registers or was refused). Macro-mode VU madd/msub set the underflow flag as
+  micro mode does.
 - The screen goes black when the game switches its display off (loading screens) instead of keeping the last picture.
 - GPU renderer: glow and light effects drawn from textures are full brightness (they were half as bright); lines are
   drawn pixel-exact and keep their thickness at 2x-4x; overlapping alpha-tested sprites draw in the right order.
