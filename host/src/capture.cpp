@@ -1,5 +1,6 @@
 // PNG and tar, the little of each a capture needs (capture.hpp).
 #include "qilin/host/capture.hpp"
+#include "qilin/host/publish_new.hpp"
 
 #include <algorithm>
 #include <array>
@@ -133,18 +134,8 @@ bool publish_tar(const std::filesystem::path& stage, const std::filesystem::path
 #if defined(_WIN32)
     return publish_capture_windows(stage, destination, false);
 #else
-#if defined(__linux__) && defined(SYS_renameat2)
-    constexpr unsigned dont_replace = 1;
-    if (syscall(SYS_renameat2, AT_FDCWD, stage.c_str(), AT_FDCWD, destination.c_str(), dont_replace) == 0)
-        return true;
-    if (errno != ENOSYS && errno != EINVAL && errno != EOPNOTSUPP) return false;
-#elif defined(__APPLE__) && defined(RENAME_EXCL)
-    if (renamex_np(stage.c_str(), destination.c_str(), RENAME_EXCL) == 0) return true;
-    if (errno != EINVAL && errno != EOPNOTSUPP && errno != ENOTSUP) return false;
-#endif
-    // Older systems can publish a new name with a hard link. The caller
-    // removes the staging name after publication.
-    return link(stage.c_str(), destination.c_str()) == 0;
+    // (On a FAT or exFAT drive, which has no hard links, every F9 capture was lost.)
+    return publish_without_replacing(stage.c_str(), destination.c_str());
 #endif
 }
 bool sync_capture(std::FILE* file) {

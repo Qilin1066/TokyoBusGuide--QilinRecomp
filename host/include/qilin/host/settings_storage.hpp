@@ -11,6 +11,8 @@
 #include <string_view>
 #include <utility>
 
+#include "qilin/host/publish_new.hpp"
+
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -133,16 +135,8 @@ inline bool publish_backup(const std::filesystem::path& stage, const std::filesy
         Sleep(10);
     }
 #else
-#if defined(__linux__) && defined(SYS_renameat2)
-    constexpr unsigned no_replace = 1;
-    if (syscall(SYS_renameat2, AT_FDCWD, stage.c_str(), AT_FDCWD, backup.c_str(), no_replace) == 0)
-        return true;
-    if (errno != ENOSYS && errno != EINVAL && errno != EOPNOTSUPP) return false;
-#elif defined(__APPLE__) && defined(RENAME_EXCL)
-    if (renamex_np(stage.c_str(), backup.c_str(), RENAME_EXCL) == 0) return true;
-    if (errno != EINVAL && errno != EOPNOTSUPP && errno != ENOTSUP) return false;
-#endif
-    return link(stage.c_str(), backup.c_str()) == 0;
+    // (A FAT or exFAT drive has no hard links: the bad file's copy was never kept there.)
+    return host::publish_without_replacing(stage.c_str(), backup.c_str());
 #endif
 }
 

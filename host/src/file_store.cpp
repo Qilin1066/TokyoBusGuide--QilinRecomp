@@ -1,4 +1,5 @@
 #include "qilin/host/file_store.hpp"
+#include "qilin/host/publish_new.hpp"
 #include <span>
 #include <array>
 #include <atomic>
@@ -127,18 +128,10 @@ bool publish_windows(const std::filesystem::path& source, const std::filesystem:
     }
 }
 #else
+// (A FAT or exFAT drive has no hard links: a new memory card, a save's copy or a dumped
+// texture could never be created there. publish_new.hpp falls back to a checked rename.)
 bool publish_new(const std::filesystem::path& source, const std::filesystem::path& destination) {
-#if defined(__linux__) && defined(SYS_renameat2)
-    constexpr unsigned rename_noreplace = 1;
-    if (syscall(SYS_renameat2, AT_FDCWD, source.c_str(), AT_FDCWD, destination.c_str(), rename_noreplace) == 0) return true;
-    if (errno != ENOSYS && errno != EINVAL && errno != EOPNOTSUPP) return false;
-#elif defined(__APPLE__) && defined(RENAME_EXCL)
-    if (renamex_np(source.c_str(), destination.c_str(), RENAME_EXCL) == 0) return true;
-    if (errno != EINVAL && errno != EOPNOTSUPP && errno != ENOTSUP) return false;
-#endif
-    if (link(source.c_str(), destination.c_str()) != 0) return false;
-    (void)unlink(source.c_str());
-    return true;
+    return publish_without_replacing(source.c_str(), destination.c_str());
 }
 #endif
 

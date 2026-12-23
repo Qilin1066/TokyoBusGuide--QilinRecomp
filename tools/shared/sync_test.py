@@ -262,6 +262,15 @@ class CopyTests(unittest.TestCase):
         sync.write_atomic(target, b"x\n")
         self.assertTrue(target.stat().st_mode & 0o044)
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX file modes")
+    def test_executable_bit_reaches_the_copy(self):
+        (self.source / "first/file.txt").chmod(0o755)
+        self.assertEqual(self.copy(), 0)
+        self.assertTrue((self.target / "first/file.txt").stat().st_mode & 0o100)
+        (self.source / "first/file.txt").chmod(0o644)
+        self.assertEqual(self.copy(overwrite_local=True), 0)
+        self.assertFalse((self.target / "first/file.txt").stat().st_mode & 0o100)
+
 
 if __name__ == "__main__":
     unittest.main()

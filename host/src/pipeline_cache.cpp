@@ -214,7 +214,10 @@ bool PipelineCache::save(bool only_due) {
 
 bool PipelineCache::write() {
     size_t size = 0;
-    if (vkGetPipelineCacheData(gpu_.device, cache_, &size, nullptr) != VK_SUCCESS || size == 0) return false;
+    if (vkGetPipelineCacheData(gpu_.device, cache_, &size, nullptr) != VK_SUCCESS) return false;
+    // A driver that keeps nothing (an empty cache): nothing to write, not a failure that the saver
+    // thread tried again after every delay for the rest of the run.
+    if (size == 0) return true;
     size = std::min(size, pipeline_cache::kMaxPayloadBytes);
     std::vector<uint8_t> data(size);
     // (VK_INCOMPLETE: the cache grew in between; what fits is a whole cache too, the driver says so.)

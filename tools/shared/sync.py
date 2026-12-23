@@ -221,9 +221,17 @@ def read_record(root: Path, name: str) -> dict[str, str] | None:
     return record
 
 
+def executable(path: Path) -> bool:
+    """Whether the owner may run the file (POSIX; git keeps this one bit of a file's mode)."""
+    return os.name != "nt" and bool(path.stat().st_mode & stat.S_IXUSR)
+
+
 def write_atomic(path: Path, data: bytes, mode_from: Path | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    mode_from = path if path.is_file() else mode_from
+    # The master's file's mode where it is given (a script made executable there is executable in
+    # the copy too; the copy's own mode won before, so the change never reached a sister), else the
+    # file's own.
+    mode_from = mode_from if mode_from is not None and mode_from.is_file() else path if path.is_file() else None
     temporary = tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", delete=False)
     pending = Path(temporary.name)
     try:
@@ -357,7 +365,7 @@ def copy(source: Path, target: Path, dry_run: bool, include_planned: bool, overw
         for rel in sorted(files):
             dest = target / rel
             existing = shared_regular(target, rel)
-            if existing and digest(dest) == files[rel]:
+            if existing and digest(dest) == files[rel] and executable(dest) == executable(source / rel):
                 continue
             data = normalised((source / rel).read_bytes())
             if hashlib.sha256(data).hexdigest() != files[rel]:

@@ -1954,6 +1954,9 @@ static const SDL_DisplayMode* even_mode(SDL_DisplayID id, const Picture& p, std:
         return false;
     };
     if (even(*desk)) return nullptr;
+    // A desktop whose refresh the system doesn't say (0: some Wayland compositors, remote
+    // sessions) isn't known to be uneven: it is kept, rather than switched to another mode.
+    if (!(display_refresh(desk->refresh_rate_numerator, desk->refresh_rate_denominator, desk->refresh_rate).hz() > 0)) return nullptr;
     int n = 0;
     SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(id, &n);
     const SDL_DisplayMode* best = nullptr;
