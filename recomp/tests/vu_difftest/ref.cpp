@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <set>
 
@@ -125,12 +126,27 @@ struct Machine {
         uint32_t p = 0;
     } q, p;
     uint32_t q_busy = 0, p_busy = 0;
-    struct FlagSnap {
-        uint32_t cycle;
+    // Upper flag results on their way: each lands 4 cycles after its issue, in issue order. FSSET, FCSET and the
+    // divider's I/D bits change the registers when they happen, so a write still in flight lands after them.
+    struct FlagLand {
+        uint32_t at;
         bool clip;
-        uint32_t mac, status, clipv;  // the registers just before this write
+        uint32_t mac, zsuo, bits;  // MAC and the status's Z/S/U/O, or the six clip judgement bits
     };
-    std::vector<FlagSnap> snaps;
+    std::vector<FlagLand> flying;
+    void land_flags(bool all) {
+        size_t k = 0;
+        for (; k < flying.size() && (all || flying[k].at <= t); ++k) {
+            const FlagLand& f = flying[k];
+            if (f.clip) {
+                vu.clip = ((vu.clip << 6) | f.bits) & 0xffffffu;
+            } else {
+                vu.mac = f.mac;
+                vu.status = (vu.status & ~0xfu) | f.zsuo | (f.zsuo << 6);
+            }
+        }
+        flying.erase(flying.begin(), flying.begin() + static_cast<std::ptrdiff_t>(k));
+    }
     // the previous instruction's VI write, for the branch rule
     bool old_vi = false;
     bool prev_valid = false;
@@ -154,12 +170,11 @@ struct Machine {
     }
     // The pipeline empties between blocks (docs/vu.md).
     void drain() {
-        land_q(), land_p();
+        land_q(), land_p(), land_flags(true);
         if (!first) vu.cycles += t + 1;
         first = true, t = 0;
         std::memset(ready, 0, sizeof ready);
         q_busy = p_busy = 0;
-        snaps.clear();
         prev_valid = false;
     }
 
@@ -185,8 +200,7 @@ struct Machine {
         unsigned s = 0;
         for (unsigned k = 0; k < 4; ++k)
             if (mac & (0xfu << (4 * k))) s |= 1u << k;
-        vu.mac = mac;
-        vu.status = (vu.status & ~0xfu) | s | (s << 6);
+        flying.push_back({t + 4, false, mac, s, 0});
     }
 
     static void mput(Vf& d, const Vf& r, unsigned dest) {
@@ -251,7 +265,7 @@ struct Machine {
             uint32_t bits = 0;
             for (unsigned c = 0; c < 3; ++c)
                 if (rmag(s.u[c]) > w) bits |= ((s.u[c] >> 31) ? 2u : 1u) << (2 * c);
-            vu.clip = ((vu.clip << 6) | bits) & 0xffffffu;
+            flying.push_back({t + 4, true, 0, 0, bits});
             return -1;
         }
         case UOp::Itof0: case UOp::Itof4: case UOp::Itof12: case UOp::Itof15: {
@@ -335,16 +349,7 @@ struct Machine {
         t = tt, first = false;
         if (q.live && t >= q.done) land_q();
         if (p.live && t >= p.done) land_p();
-        // Flag snapshots (before this instruction's write).
-        if (u.sets_mac()) snaps.push_back({t, false, vu.mac, vu.status, vu.clip});
-        if (u.sets_clip()) snaps.push_back({t, true, vu.mac, vu.status, vu.clip});
-        const auto flag_view = [&](int kind) {  // 0 mac, 1 status, 2 clip
-            for (const FlagSnap& s : snaps) {
-                if (s.clip != (kind == 2) || s.cycle + 4 <= t) continue;
-                return kind == 0 ? s.mac : kind == 1 ? s.status : s.clipv;
-            }
-            return kind == 0 ? vu.mac : kind == 1 ? vu.status : vu.clip;
-        };
+        land_flags(false);
         // The branch rule: a VI written by the instruction just before (in this block) reads as before it.
         const auto bvi = [&](unsigned r) -> uint16_t {
             if (r == 0) return 0;
@@ -360,8 +365,8 @@ struct Machine {
             if (u.op == UOp::Opmsub) ut = vu.vf[u.fd];
             udst = upper(u, ut);
         }
-        // Flag reads happen after the upper's own write is recorded (it is in flight: never visible).
-        const uint32_t macv = flag_view(0), statv = flag_view(1), clipv = flag_view(2);
+        // Flag reads see the registers: the upper's own write (and any other in flight) has not landed.
+        const uint32_t macv = vu.mac, statv = vu.status, clipv = vu.clip;
         const int wvi = vi_written(l);
         const uint16_t old_w = wvi > 0 ? vu.vi[wvi] : 0;
         const auto put = [&](unsigned r, const Vf& v) {
@@ -448,16 +453,7 @@ struct Machine {
             break;
         }
         case LOp::Fceq: setvi(1, (clipv & 0xffffff) == static_cast<uint32_t>(l.imm)); break;
-        case LOp::Fcset: {
-            // CLIP judgements still in flight (this instruction's own included) land after the set, each shifting
-            // it up by six bits: their low bits stay, the set value goes above them.
-            unsigned bits = 0;
-            for (const FlagSnap& s : snaps)
-                if (s.clip && s.cycle + 4 > t) bits += 6;
-            if (bits >= 24) vu.clip &= 0xffffffu;
-            else vu.clip = ((static_cast<uint32_t>(l.imm) << bits) | (vu.clip & ((1u << bits) - 1u))) & 0xffffffu;
-            break;
-        }
+        case LOp::Fcset: vu.clip = static_cast<uint32_t>(l.imm) & 0xffffffu; break;
         case LOp::Fcand: setvi(1, (clipv & static_cast<uint32_t>(l.imm)) != 0); break;
         case LOp::Fcor: setvi(1, ((clipv | static_cast<uint32_t>(l.imm)) & 0xffffff) == 0xffffff); break;
         case LOp::Fcget: setvi(l.ft, clipv & 0xfff); break;

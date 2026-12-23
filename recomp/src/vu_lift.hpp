@@ -52,6 +52,9 @@ struct VuLiftOptions {
 struct VuLiftStats {
     uint32_t instructions = 0, entries = 0, blocks = 0;
     uint32_t delayed_flag_reads = 0;   // flag reads that see an older value than the latest write
+    uint32_t flag_sets_in_flight = 0;  // FSSET/FCSET issued while an upper write of those flags is in flight
+    uint32_t late_flag_writes = 0;     // upper flag writes put in the registers when they land (something reads or
+                                       // sets those flags while they are in flight)
     uint32_t early_q_reads = 0;        // Q/P reads before a pending result lands (they see the old Q/P)
     uint32_t old_vi_branches = 0;      // branches that read a VI the previous instruction wrote
     uint32_t invalid = 0;              // undefined instructions (translated to a runtime stop)

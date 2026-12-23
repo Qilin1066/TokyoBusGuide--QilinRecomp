@@ -11,6 +11,7 @@ struct VuCase {
     uint32_t size, load;
     qilin::rt::vu::ProgramFn fn;
     bool flags_at_exit;  // translated with the MAC/status flags live at its end (else they are not compared)
+    int expect_vi1;      // a hand-written case: the vi1 it must leave (-1: a random program, no expectation)
 };
 
 extern const VuCase kVuCases[];

@@ -492,7 +492,8 @@ int vu_command(const cli::Args& a) {
                      f.program.load, f.program.size(), f.program.size() * 8, f.form, f.address, f.where, f.note);
         std::println("      entries {}, delayed flag reads {}, Q/P read before landing {}, branches on a just-written VI {}, undefined {}",
                      l.stats.entries, l.stats.delayed_flag_reads, l.stats.early_q_reads, l.stats.old_vi_branches, l.stats.invalid);
-        std::println("      FMAC ops {}, of which without flags (nothing reads them) {}", l.stats.flag_ops, l.stats.flagless_ops);
+        std::println("      FMAC ops {}, of which without flags (nothing reads them) {}; FSSET/FCSET under a flag write in flight {}, flag writes landing late {}",
+                     l.stats.flag_ops, l.stats.flagless_ops, l.stats.flag_sets_in_flight, l.stats.late_flag_writes);
         if (a.has("disasm"))
             for (uint32_t k = 0; k < f.program.size(); ++k) {
                 const uint32_t pc = f.program.load + k;

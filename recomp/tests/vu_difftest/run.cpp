@@ -97,8 +97,12 @@ int main(int argc, char** argv) {
             }
             char diff[160];
             ++runs;
-            if (!same(a, b, ma, mb, k.flags_at_exit, diff, sizeof diff) || kicks_a != g_kicks) {
+            const bool want_ok = k.expect_vi1 < 0 || (a.vi[1] == k.expect_vi1 && b.vi[1] == k.expect_vi1);
+            if (!same(a, b, ma, mb, k.flags_at_exit, diff, sizeof diff) || kicks_a != g_kicks || !want_ok) {
                 if (kicks_a != g_kicks) std::snprintf(diff, sizeof diff, "xgkick sequence");
+                if (!want_ok)
+                    std::snprintf(diff, sizeof diff, "vi1 %04x (translation) / %04x (reference), want %04x", a.vi[1], b.vi[1],
+                                  static_cast<unsigned>(k.expect_vi1));
                 std::printf("case %zu state %d: %s\n", c, s, diff);
                 if (++failures > 20) return 1;
             }

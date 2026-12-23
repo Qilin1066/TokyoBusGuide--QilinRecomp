@@ -82,8 +82,6 @@ bool is_div(LOp op) { return op == LOp::Div || op == LOp::Sqrt || op == LOp::Rsq
 
 enum class FlagKind { Mac, Status, Clip };
 
-const char* flag_field(FlagKind k) { return k == FlagKind::Mac ? "mac" : k == FlagKind::Status ? "status" : "clip"; }
-
 std::string hex4(uint32_t v) { return std::format("{:04x}", v); }
 
 std::string dmask(uint8_t d) { return std::format("0x{:x}", d); }
@@ -338,8 +336,9 @@ private:
         std::map<std::pair<size_t, unsigned>, std::string> vi_src;
         std::vector<std::string> decls;
         std::map<size_t, std::string> q_var, p_var;  // div/efu at j: its local
-        // FCSET at j with this many CLIP writes still in flight (its own upper's included): they land after it.
-        std::map<size_t, unsigned> fcset_under;
+        // Upper flag writes at j that land later (docs/vu.md, "MAC / status / clip flags"): computed into these
+        // locals at issue, put into the registers before the first instruction issued at or after landing.
+        std::map<size_t, std::string> late_flags;
     };
 
     void plan_block(uint32_t start, Plan& pl) {
@@ -396,6 +395,7 @@ private:
             bool live;
         } q{0, 0, false}, pp{0, 0, false};
         std::vector<Src> srcs;
+        std::vector<size_t> late;  // upper flag writes something reads or sets under, while in flight
         pl.cycle.resize(pl.path.size());
         for (size_t j = 0; j < pl.path.size(); ++j) {
             const Insn& in = at(pl.path[j]);
@@ -422,40 +422,34 @@ private:
             }
             if (q.live && in.upper.form == UForm::Q && in.upper.op != UOp::Invalid) ++stats_.early_q_reads;
             if (pp.live && lop == LOp::Mfp) ++stats_.early_q_reads;
-            // Flag reads: the value before the earliest write still in flight (this instruction's own included).
-            if (in.lower.reads_flags()) {
-                FlagKind k = FlagKind::Mac;
+            // Flag reads and the lower unit's flag writes (FSSET, FCSET) see or change the flags as they are at
+            // their issue cycle: an upper write still in flight (this instruction's own included) has not landed.
+            const bool status_write = lop == LOp::Fsset, clip_write = lop == LOp::Fcset;
+            if (in.lower.reads_flags() || status_write || clip_write) {
+                FlagKind k = status_write ? FlagKind::Status : clip_write ? FlagKind::Clip : FlagKind::Mac;
                 switch (lop) {
                 case LOp::Fsand: case LOp::Fseq: case LOp::Fsor: k = FlagKind::Status; break;
                 case LOp::Fcand: case LOp::Fceq: case LOp::Fcor: case LOp::Fcget: k = FlagKind::Clip; break;
                 default: break;
                 }
+                const bool clip_kind = k == FlagKind::Clip;
                 std::vector<FlagWrite> all = writes;
-                if (k == FlagKind::Clip ? in.upper.sets_clip() : in.upper.sets_mac()) all.push_back({j, t, k});
-                std::string src = sp(flag_reg(k));
+                if (clip_kind ? in.upper.sets_clip() : in.upper.sets_mac()) all.push_back({j, t, k});
+                bool first = true;
                 for (const FlagWrite& w : all) {
-                    const bool kind_ok = k == FlagKind::Clip ? w.kind == FlagKind::Clip : w.kind != FlagKind::Clip;
-                    if (!kind_ok || w.cycle + kFmacLatency <= t) continue;
-                    if (collecting_ && k != FlagKind::Clip)
+                    if ((w.kind == FlagKind::Clip) != clip_kind || w.cycle + kFmacLatency <= t) continue;
+                    // A read sees the flags from before the earliest write in flight: those are used there.
+                    if (first && collecting_ && !clip_kind && !status_write)
                         extra_use_[pl.path[w.j] - p_.load] |= k == FlagKind::Mac ? kLiveMac : kLiveStatus;
-                    const std::string var = std::format("f{}_{}", w.j, flag_field(k));
-                    if (std::find(pl.decls.begin(), pl.decls.end(), "uint32_t " + var + " = 0;") == pl.decls.end()) {
-                        pl.decls.push_back("uint32_t " + var + " = 0;");
-                        pl.before[w.j].push_back(std::format("{} = {};", var, sp(flag_reg(k))));
+                    if (first) {
+                        if (in.lower.reads_flags()) ++stats_.delayed_flag_reads;
+                        if (status_write || clip_write) ++stats_.flag_sets_in_flight;
                     }
-                    src = var;
-                    ++stats_.delayed_flag_reads;
-                    break;
+                    first = false;
+                    late.push_back(w.j);
                 }
-                (k == FlagKind::Mac ? pl.mac_src : k == FlagKind::Status ? pl.status_src : pl.clip_src)[j] = src;
-            }
-            // FCSET while CLIP judgements are in flight: they land after it, each shifting it up by six bits, so a
-            // CLIPW a few instructions before `fcset 0; fcget` is read back on its own (tbg1's clipper, 0x0608-0x0628).
-            if (lop == LOp::Fcset) {
-                unsigned under = in.upper.sets_clip() ? 1u : 0u;
-                for (const FlagWrite& w : writes)
-                    if (w.kind == FlagKind::Clip && w.cycle + kFmacLatency > t) ++under;
-                if (under) pl.fcset_under[j] = under;
+                if (in.lower.reads_flags())
+                    (k == FlagKind::Mac ? pl.mac_src : k == FlagKind::Status ? pl.status_src : pl.clip_src)[j] = sp(flag_reg(k));
             }
             // The branch quirk.
             if (o_.branch_reads_old_vi && j > 0 && (in.lower.is_conditional() || lop == LOp::Jr || lop == LOp::Jalr)) {
@@ -474,8 +468,8 @@ private:
                     }
                 }
             }
-            // Results.
-            if (in.upper.sets_mac()) writes.push_back({j, t, FlagKind::Mac});
+            // Results. (An op translated without its flags writes none.)
+            if (in.upper.sets_mac() && (collecting_ || need_flags_[pl.path[j] - p_.load])) writes.push_back({j, t, FlagKind::Mac});
             if (in.upper.sets_clip()) writes.push_back({j, t, FlagKind::Clip});
             const auto mark = [&](int reg, uint8_t fields) {
                 if (reg <= 0) return;
@@ -506,6 +500,36 @@ private:
             if (lop == LOp::Waitp && pp.live) {
                 pl.before[j].push_back(std::format("{} = {};", sp_def(kP), pl.p_var[pp.j]));
                 pp.live = false;
+            }
+        }
+        // The flag writes that land late: one read or set under is enough, and a later write of the same flags
+        // issued before such a write lands must land after it (writes land in issue order), so it lands late too.
+        // Each lands before the first instruction issued at or after its landing cycle, or at the block's end.
+        std::sort(late.begin(), late.end());
+        late.erase(std::unique(late.begin(), late.end()), late.end());
+        std::vector<FlagWrite> landing;
+        for (const FlagWrite& w : writes) {
+            bool is_late = std::binary_search(late.begin(), late.end(), w.j);
+            for (const FlagWrite& e : landing)
+                if ((e.kind == FlagKind::Clip) == (w.kind == FlagKind::Clip) && w.cycle < e.cycle + kFmacLatency) is_late = true;
+            if (!is_late) continue;
+            landing.push_back(w);
+            if (collecting_) continue;
+            size_t at_j = w.j + 1;
+            while (at_j < pl.path.size() && pl.cycle[at_j] < w.cycle + kFmacLatency) ++at_j;
+            const bool is_clip = w.kind == FlagKind::Clip;
+            const std::string var = std::format("{}{}", is_clip ? "fc" : "fm", w.j);
+            pl.late_flags[w.j] = var;
+            ++stats_.late_flag_writes;
+            if (is_clip) {
+                pl.decls.push_back("uint32_t " + var + " = 0;");
+                const std::string c = sp_def(kClip);
+                pl.before[at_j].push_back(std::format("{} = (({} << 6) | {}) & 0xffffffu;", c, c, var));
+            } else {
+                // (the op leaves Z/S/U/O and their sticky copies in fs: `status` keeps its other bits and gains those)
+                pl.decls.push_back("uint32_t " + var + " = 0, fs" + std::to_string(w.j) + " = 0;");
+                const std::string m = sp_def(kMac), st = sp_def(kStatus);
+                pl.before[at_j].push_back(std::format("{} = {}; {} = ({} & ~0xfu) | fs{};", m, var, st, st, w.j));
             }
         }
         // At the block's end everything pending lands (docs/vu.md: the pipeline is drained between blocks).
@@ -551,11 +575,13 @@ private:
     }
 
     // The upper op's result as an expression (its fields outside the dest mask undefined: written through put<D>).
-    // `flags`: the op's MAC/status results can be read (else op::<name><D, false> leaves them alone).
-    std::string upper_expr(const Upper& u, bool flags) {
+    // `flags`: the op's MAC/status results can be read (else op::<name><D, false> leaves them alone). `late`: the
+    // local its MAC goes to while in flight (the status's to fs<j>), else they go to the registers.
+    std::string upper_expr(const Upper& u, bool flags, const std::string* late = nullptr, size_t j = 0) {
         const std::string D = flags ? dmask(u.dest) : dmask(u.dest) + ", false";
         const std::string F = flags ? "" : "<false>";
         const auto fl = [&] {
+            if (flags && late) return *late + ", fs" + std::to_string(j);
             const std::string m = flags ? sp_def(kMac) : sp(kMac), st = flags ? sp_def(kStatus) : sp(kStatus);
             return m + ", " + st;
         };
@@ -670,16 +696,7 @@ private:
         case LOp::Eatan: return std::format("{} = op::efu::eatan({});", pl.p_var.at(j), fld(l.fs, l.fsf));
         case LOp::Eexp: return std::format("{} = op::efu::eexp({});", pl.p_var.at(j), fld(l.fs, l.fsf));
         case LOp::Fceq: return set_vi(1, std::format("({} & 0xffffffu) == 0x{:x}u", src(pl.clip_src), l.imm));
-        case LOp::Fcset: {
-            const std::string c = sp_def(kClip);
-            const auto under = pl.fcset_under.find(j);
-            if (under == pl.fcset_under.end()) return std::format("{} = 0x{:x}u;", c, l.imm);
-            // The judgements in flight (the low 6 bits each) stay; the set value goes above them.
-            const unsigned bits = std::min(24u, 6u * under->second);
-            const uint32_t keep = bits >= 24 ? 0xffffffu : (1u << bits) - 1u;
-            const uint32_t above = bits >= 24 ? 0u : (static_cast<uint32_t>(l.imm) << bits) & 0xffffffu;
-            return std::format("{} = 0x{:x}u | ({} & 0x{:x}u);", c, above, c, keep);
-        }
+        case LOp::Fcset: return std::format("{} = 0x{:x}u;", sp_def(kClip), l.imm);
         case LOp::Fcand: return set_vi(1, std::format("({} & 0x{:x}u) != 0", src(pl.clip_src), l.imm));
         case LOp::Fcor: return set_vi(1, std::format("(({} | 0x{:x}u) & 0xffffffu) == 0xffffffu", src(pl.clip_src), l.imm));
         case LOp::Fcget: return set_vi(l.ft, std::format("{} & 0xfffu", src(pl.clip_src)));
@@ -733,24 +750,28 @@ private:
         const std::string lower = lower_code(pl, j, a, in.lower);
         const std::string then = lower.empty() ? "" : " " + lower;
         const bool fl = need_flags_[a - p_.load];
+        const auto late_it = pl.late_flags.find(j);
+        const std::string* late = late_it == pl.late_flags.end() ? nullptr : &late_it->second;
         const int dst = u.vf_dest();
         if (u.op == UOp::Nop) {
             s = lower;
         } else if (u.op == UOp::Clip) {
+            // (in flight under a read or FCSET: the judgement alone, shifted in when it lands)
             const std::string c = sp_def(kClip);
-            s = std::format("{} = op::clip({}, {}, {});", c, c, vf(u.fs), fld(u.ft, 3)) + then;
+            if (late) s = std::format("{} = op::clip(0u, {}, {});", *late, vf(u.fs), fld(u.ft, 3)) + then;
+            else s = std::format("{} = op::clip({}, {}, {});", c, c, vf(u.fs), fld(u.ft, 3)) + then;
         } else if (u.writes_acc()) {
             // (opmula writes x, y and z whatever its dest field says)
             const uint8_t d = u.op == UOp::Opmula ? 0xe : u.dest;
             const std::string acc = sp_def(kAcc);
-            s = std::format("{} = op::put<{}>({}, {});", acc, dmask(d), acc, upper_expr(u, fl)) + then;
+            s = std::format("{} = op::put<{}>({}, {});", acc, dmask(d), acc, upper_expr(u, fl, late, j)) + then;
         } else if (dst <= 0) {
             // The result goes nowhere (vf0 or no fields); the flags still change.
-            s = fl ? "(void)" + upper_expr(u, fl) + ";" + then : lower;
+            s = fl ? "(void)" + upper_expr(u, fl, late, j) + ";" + then : lower;
         } else if (lower.empty() || in.lower.op == LOp::Loi) {
-            s = put_vf(static_cast<unsigned>(dst), u.dest, upper_expr(u, fl));
+            s = put_vf(static_cast<unsigned>(dst), u.dest, upper_expr(u, fl, late, j));
         } else {
-            const std::string e = upper_expr(u, fl);
+            const std::string e = upper_expr(u, fl, late, j);
             s = std::format("{{ const op::V u = {};{} {} }}", e, then, put_vf(static_cast<unsigned>(dst), u.dest, "u"));
         }
         if (in.lower.op == LOp::Loi) s += std::format(" {} = 0x{:08x}u;", sp_def(kI), static_cast<uint32_t>(in.lower.imm));

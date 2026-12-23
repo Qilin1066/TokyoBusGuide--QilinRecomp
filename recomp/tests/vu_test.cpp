@@ -142,11 +142,12 @@ void lifter() {
     expect(l.code.find("vu.vi[0]") == std::string::npos && l.code.find("vu.vf[") == std::string::npos,
            "only the registers the program names are locals");
     expect(l.stats.old_vi_branches == 1, "one quirk branch");
-    // A flag read right after a flag write sees the flags from before it.
+    // A flag read right after a flag write sees the flags from before it: the write lands later (here at the end).
     VuProgram q;
     q.words = {kNopL, up(0xf, 2, 1, 3, 0x28), 0x34000000u | 2u << 16 | 3u << 11, kNopU, kNopL, 0x400002ff, kNopL, kNopU};
     const VuLifted m = vu_lift(q);
-    expect(m.stats.delayed_flag_reads == 1 && m.code.find("f0_mac = mac_;") != std::string::npos, "delayed MAC read");
+    expect(m.stats.delayed_flag_reads == 1 && m.stats.late_flag_writes == 1 && m.code.find("mac_ = fm0;") != std::string::npos,
+           "delayed MAC read");
     expect(m.code.find("vu.mac = mac_;") != std::string::npos && m.code.find("vu.status = status_;") != std::string::npos,
            "the flags written back");
     // FCSET three cycles after a CLIPW: the judgement lands after the set and fcget reads it alone (tbg1's clipper).
@@ -158,11 +159,17 @@ void lifter() {
         c.words.insert(c.words.end(), {0x22000000u, kNopU, 0x38010000u, kNopU, kNopL, 0x400002ff, kNopL, kNopU});
         return vu_lift(c).code;
     };
-    expect(clip_then_set(3).find("clip_ = 0x0u | (clip_ & 0x3fu);") != std::string::npos,
-           "a set under a judgement in flight keeps it");
-    expect(clip_then_set(4).find("clip_ = 0x0u;") != std::string::npos &&
-               clip_then_set(4).find("clip_ & 0x3fu") == std::string::npos,
+    expect(clip_then_set(3).find("clip_ = 0x0u;") != std::string::npos &&
+               clip_then_set(3).find("clip_ = ((clip_ << 6) | fc0) & 0xffffffu;") != std::string::npos,
+           "a set under a judgement in flight: the judgement lands after it");
+    expect(clip_then_set(4).find("clip_ = 0x0u;") != std::string::npos && clip_then_set(4).find("fc0") == std::string::npos,
            "a set after the judgement landed replaces it");
+    // FSSET one cycle after an FMAC op: the op's flags land after the set (their sticky bits stay set).
+    VuProgram st;
+    st.words = {kNopL, up(0xf, 0, 0, 1, 0x2c), 0x2a000000u, kNopU, kNopL, 0x400002ff, kNopL, kNopU};
+    const VuLifted sl = vu_lift(st);
+    expect(sl.stats.flag_sets_in_flight == 1 && sl.code.find("status_ = (status_ & ~0xfu) | fs0;") != std::string::npos,
+           "an FSSET under an FMAC op in flight: the op's flags land after it");
 }
 
 // An earlier run's translations that this one has no program for go (--scan-disc's stayed and were built for good);

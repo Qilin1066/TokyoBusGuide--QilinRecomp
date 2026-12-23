@@ -6,6 +6,7 @@
 // (memory, integer, the divider and the EFU with waits, flag reads soon after flag writes, the random unit, xtop,
 // xgkick), forward branches of each kind with random delay slots, a counted loop closed by an ibne right after the
 // iaddi that steps its counter (the branch rule), a jr to an entry, and an end (E bit) with its delay slot.
+// After them, hand-written programs for the flag timing hazards (docs/vu.md), each with the vi1 it must leave.
 #include <cstdio>
 #include <format>
 #include <fstream>
@@ -136,6 +137,51 @@ std::vector<uint32_t> program(uint32_t n, uint32_t load) {
     return w;
 }
 
+// The flag timing hazards: an upper op's flags land 4 cycles after its issue, FSSET/FCSET and the divider's I/D bits
+// when they happen. Each program ends with vi1 as the hardware's model leaves it (and, in program order, would not).
+struct Directed {
+    const char* what;
+    std::vector<uint32_t> words;  // lower, upper pairs; the end (E bit) is added
+    uint16_t vi1;
+};
+
+std::vector<Directed> directed() {
+    constexpr uint32_t kNopL = 0x8000033cu, kNopU = 0x2ffu;
+    constexpr uint32_t kSubZero = 0xf << 21 | 1u << 6 | 0x2c;       // sub.xyzw vf1, vf0, vf0: Z in every field
+    constexpr uint32_t kAddZero = 0xf << 21 | 1u << 6 | 0x28;       // add.xyzw vf1, vf0, vf0: Z in x, y, z
+    constexpr uint32_t kClipw = 0xe << 21 | 2u << 16 | 1u << 11 | 0x1ff;  // clipw.xyz vf1, vf2w
+    constexpr uint32_t kFsset0 = 0x2a000000u, kFssetAll = 0x2a2007c0u;     // fsset 0, fsset 0xfc0
+    const auto fsand1 = [](uint32_t imm) { return 0x2c010000u | ((imm & 0x800) << 10) | (imm & 0x7ff); };
+    const auto nops = [&](std::vector<uint32_t>& w, int n) {
+        for (int k = 0; k < n; ++k) w.insert(w.end(), {kNopL, kNopU});
+    };
+    std::vector<Directed> d;
+    {   // FSSET under an FMAC in flight: the FMAC's sticky Z lands after the clear.
+        Directed x{"fsset under an FMAC op in flight", {kFsset0, kNopU, kNopL, kSubZero, kFsset0, kNopU}, 0x40};
+        nops(x.words, 4);
+        x.words.insert(x.words.end(), {fsand1(0x40), kNopU});
+        d.push_back(x);
+    }
+    {   // A status read after FSSET, under an older FMAC op still in flight: it sees the set.
+        Directed x{"status read after fsset, an FMAC op in flight", {kFsset0, kNopU, kNopL, kSubZero}, 0xfc0};
+        nops(x.words, 4);
+        x.words.insert(x.words.end(), {kNopL, kAddZero, kFssetAll, kNopU, fsand1(0xfc0), kNopU});
+        d.push_back(x);
+    }
+    {   // A clip read after FCSET, under a CLIPW still in flight: it sees the set value.
+        Directed x{"clip read after fcset, a clipw in flight", {kNopL, kClipw, 0x22123456u, kNopU, 0x38010000u, kNopU}, 0x456};
+        d.push_back(x);
+    }
+    {   // The divider's I bit (0/0) lands at its cycle 7, while an FMAC op issued just before is in flight.
+        Directed x{"status read of the divider's I/D under an FMAC op in flight", {kFsset0, kNopU, 0x800003bcu, kNopU}, 0x10};
+        nops(x.words, 5);
+        x.words.insert(x.words.end(), {kNopL, kAddZero, fsand1(0x30), kNopU});
+        d.push_back(x);
+    }
+    for (Directed& x : d) x.words.insert(x.words.end(), {kNopL, 0x400002ffu, kNopL, kNopU});
+    return d;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -160,10 +206,23 @@ int main(int argc, char** argv) {
         code += std::format("static const uint32_t kW{}[] = {{", c);
         for (size_t k = 0; k < p.words.size(); ++k) code += std::format("{}0x{:08x}u,", k % 8 ? "" : "\n    ", p.words[k]);
         code += "\n};\n" + l.code + "\n";
-        table += std::format("    {{kW{}, {}, 0x{:x}, {}, {}}},\n", c, p.size(), p.load, l.name, c % 2 == 0);
+        table += std::format("    {{kW{}, {}, 0x{:x}, {}, {}, -1}},\n", c, p.size(), p.load, l.name, c % 2 == 0);
+    }
+    int c = count;
+    for (const Directed& x : directed()) {
+        VuProgram p;
+        p.unit = 1;
+        p.load = 0;
+        p.words = x.words;
+        const VuLifted l = vu_lift(p, VuLiftOptions{});
+        code += std::format("// {}\nstatic const uint32_t kW{}[] = {{", x.what, c);
+        for (size_t k = 0; k < p.words.size(); ++k) code += std::format("{}0x{:08x}u,", k % 8 ? "" : "\n    ", p.words[k]);
+        code += "\n};\n" + l.code + "\n";
+        table += std::format("    {{kW{}, {}, 0x{:x}, {}, true, 0x{:x}}},\n", c, p.size(), p.load, l.name, x.vi1);
+        ++c;
     }
     code += "const VuCase kVuCases[] = {\n" + table + "};\n";
-    code += std::format("const std::size_t kVuCaseCount = {};\n", count);
+    code += std::format("const std::size_t kVuCaseCount = {};\n", c);
     std::ofstream f(argv[1], std::ios::binary);
     f << code;
     return f ? 0 : 1;
