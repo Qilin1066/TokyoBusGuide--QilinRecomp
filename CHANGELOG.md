@@ -20,6 +20,17 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Tokyo Bus Guide: polygons crossing the screen's edges and the near plane are clipped again. VU1's clipper reads each
+  new corner's clip code back with `fcset 0; fcget` three cycles after the clip test, so the test's result lands after
+  the clear; the translation applied the clear last and read 0, and nothing was ever clipped. The street, the bus stop
+  and the cab drew as streaked slabs across the screen (the "camera looking up" at a dark canopy), the boarding view
+  had a band across it, and the menus left lines and polygons in the widescreen side bars.
+- Widescreen (Tokyo Bus Guide): the frame's first sprite (the backdrop and the depth clear), whose right edge the game
+  gives as 639, was narrowed to the middle like the HUD, so the street drew only there and the sides kept an earlier
+  picture (the cab's doors beside the bus stop).
+- Wheel (Tokyo Bus Guide 2, as its Driving Force): the steering and pedals did nothing until the game's own options
+  were switched to "GT Force", as its default "Analog" controls read only the DualShock. They now reach the DualShock
+  too, and the wheel's two extra buttons (the paddles) shift to forward and reverse gear whichever controls are chosen.
 - Controls (Tokyo Bus Guide 2): the accelerator and brake are the triggers (R1 and L1 to the game, its "Analog" key
   configuration's pedals) by default, with their pull, so the bus can move off gently; the bumpers give R2 and L2.
 - Wheel as a DualShock 2: the pedals press R2 and L2 (tbg1's accelerator and brake) or, for tbg2, R1 and L1, instead
