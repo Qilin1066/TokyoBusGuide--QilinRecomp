@@ -175,7 +175,7 @@ jobs:
           OBJDUMP_EE: mips-linux-gnu-objdump
         run: python3 tools/check/verify_ee_decoder.py --qilin build/qilin --sweep
       - name: Scripts compile
-        run: python3 -m py_compile tools/check/*.py tools/*.py
+        run: python3 -m py_compile tools/check/*.py tools/*.py tools/player-kit/*.py tools/player-kit/ios/*.py
       # The window's shaders are committed as SPIR-V; check that it matches the sources and that they compile.
       - name: Shaders up to date
         run: |

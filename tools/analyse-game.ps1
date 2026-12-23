@@ -79,7 +79,11 @@ if ($Pull) {
 }
 
 # Your disc: the one used last, else ask.
-if (-not $Disc -and -not $ChooseDisc -and (Test-Path -LiteralPath $discFile)) { $Disc = (Get-Content -LiteralPath $discFile -Raw).Trim() }
+# (An empty or cut-short build\disc-path.txt reads as no disc: the picker asks, rather than the script stopping.)
+if (-not $Disc -and -not $ChooseDisc -and (Test-Path -LiteralPath $discFile)) {
+    $remembered = Get-Content -LiteralPath $discFile -Raw
+    if ($null -ne $remembered) { $Disc = $remembered.Trim() }
+}
 if (-not $Disc -or -not (Test-Path -LiteralPath $Disc)) {
     if ($Disc) { Write-Host "$Disc isn't there any more: choose your disc again." -ForegroundColor Yellow }
     if (-not $onWindows) { throw "give your disc image with -Disc <path.iso>" }

@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.IBinder;
+import android.os.PowerManager;
 
 // While the launcher copies a disc or builds a game (minutes), the app runs this foreground service
 // with a notification saying what it is doing: an app with one is not ended in the background as an
@@ -21,6 +22,9 @@ public final class WorkService extends Service {
     private static WorkService running;
     private static boolean wanted;
     private static String text = "";
+    // The processor kept awake while the work runs: with the screen off, a foreground service alone
+    // doesn't stop the device from sleeping, and the compilers stood still until it woke.
+    private PowerManager.WakeLock awake;
 
     // From a screen the player is using (a foreground service can't be started from the background).
     static void start(Context c, String what) {
@@ -50,6 +54,14 @@ public final class WorkService extends Service {
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Copying and building", NotificationManager.IMPORTANCE_LOW));
         startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        if (awake == null) {
+            PowerManager power = getSystemService(PowerManager.class);
+            if (power != null) {
+                awake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tokyobus:work");
+                awake.setReferenceCounted(false);
+                awake.acquire(4 * 60 * 60 * 1000L);  // (a build takes minutes; never held for ever)
+            }
+        }
         if (!wanted) end();
         return START_NOT_STICKY;
     }
@@ -65,8 +77,13 @@ public final class WorkService extends Service {
             .build();
     }
     private void show() { getSystemService(NotificationManager.class).notify(NOTIFICATION, notification()); }
+    private void release() {
+        if (awake != null && awake.isHeld()) awake.release();
+        awake = null;
+    }
     private void end() {
         if (running == this) running = null;
+        release();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
     }
@@ -74,6 +91,7 @@ public final class WorkService extends Service {
     @Override public void onTimeout(int startId, int type) { end(); }
     @Override public void onDestroy() {
         if (running == this) running = null;
+        release();
         super.onDestroy();
     }
     @Override public IBinder onBind(Intent intent) { return null; }

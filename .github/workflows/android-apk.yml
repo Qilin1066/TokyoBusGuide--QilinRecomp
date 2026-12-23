@@ -6,7 +6,7 @@ name: Android APK
 # release; a manual run, or a push to an android/ branch, builds and checks it only.
 on:
   push:
-    tags: ['v*']
+    tags: ['v[0-9]*']   # (the release tags, as the other downloads' workflows take them)
     branches: ['android/**']
   workflow_dispatch:
 
@@ -63,7 +63,9 @@ jobs:
           echo "QILIN_ANDROID_BUILD=/mnt/build-android" >> "$GITHUB_ENV"
       - name: Version
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"
+          # A release tag's version must be CMakeLists.txt's, as the other downloads check it: the APK's
+          # versionName and versionCode come from it, and the launcher's updater compares CMake's.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; tools/player-kit/check-tag.sh "$version"
           else version="$(git describe --tags --always --match 'v*')"; version="${version#v}"; fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Release key
@@ -135,5 +137,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # The Windows download's workflow makes the release: wait for it.
-          for i in $(seq 1 60); do gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 && break; sleep 30; done
+          found=
+          for i in $(seq 1 60); do gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 && { found=1; break; }; sleep 30; done
+          [ -n "$found" ] || { echo "::error::No release $GITHUB_REF_NAME after 30 minutes: did the Windows, Linux and macOS downloads' workflows fail?"; exit 1; }
           gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber apk/*-android.apk

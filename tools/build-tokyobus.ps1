@@ -54,6 +54,13 @@ $games = @(
     @{ Key = "tbg2"; Id = "SLPM-65982"; Title = "Tokyo Bus Guide 2" }
 )
 function Get-DiscFile([string]$key) { return Join-Path $build "disc-$key.txt" }
+# A remembered name or path (build-game\*.txt): "" for an empty or cut-short file, which would otherwise stop the
+# script with "You cannot call a method on a null-valued expression" at every start until the file was deleted.
+function Read-Remembered([string]$file) {
+    $text = Get-Content -LiteralPath $file -Raw
+    if ($null -eq $text) { return "" }
+    return $text.Trim()
+}
 $onWindows = ($PSVersionTable.PSEdition -eq "Desktop") -or $IsWindows   # Windows PowerShell 5.1 has no $IsWindows
 
 $exe = if ($onWindows) { ".exe" } else { "" }
@@ -63,12 +70,12 @@ function Find-Built([string]$name) {
 }
 
 if ($Play -and -not $Disc -and -not $ChooseDisc -and (Test-Path -LiteralPath $lastFile)) {
-    $key = (Get-Content -LiteralPath $lastFile -Raw).Trim()
+    $key = Read-Remembered $lastFile
     $built = Find-Built "tokyobus_$key"
     $discFile = Get-DiscFile $key
     if ($built -and (Test-Path -LiteralPath $discFile)) {
-        $last = (Get-Content -LiteralPath $discFile -Raw).Trim()
-        if (Test-Path -LiteralPath $last) {
+        $last = Read-Remembered $discFile
+        if ($last -and (Test-Path -LiteralPath $last)) {
             # (-WorkingDirectory reads wildcards: a project folder named with [ ] is escaped.)
             Start-Process -FilePath $built -ArgumentList "`"$last`"" -WorkingDirectory ([WildcardPattern]::Escape((Split-Path -Parent $built)))
             exit 0
@@ -187,9 +194,9 @@ if ($Pull) {
 
 # Your disc: the one given, else the one played last, else ask.
 if (-not $Disc -and -not $ChooseDisc -and (Test-Path -LiteralPath $lastFile)) {
-    $lastKey = (Get-Content -LiteralPath $lastFile -Raw).Trim()
+    $lastKey = Read-Remembered $lastFile
     $discFile = Get-DiscFile $lastKey
-    if (Test-Path -LiteralPath $discFile) { $Disc = (Get-Content -LiteralPath $discFile -Raw).Trim() }
+    if ($lastKey -and (Test-Path -LiteralPath $discFile)) { $Disc = Read-Remembered $discFile }
 }
 if (-not $Disc -or -not (Test-Path -LiteralPath $Disc)) {
     if ($Disc) { Write-Host "$Disc isn't there any more: choose your disc again." -ForegroundColor Yellow }

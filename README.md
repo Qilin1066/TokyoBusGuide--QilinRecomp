@@ -84,8 +84,13 @@ device itself from your disc's `.iso`; no PC is needed.
    build and saves. A copy or build goes on if you switch to another app (a notification shows it while it runs;
    the screen stays on while the app is open). The copy needs as much free storage as the `.iso`, and the build
    more room besides.
+   The build compiles as many files at once as the device's cores and free memory allow. **Stop** ends a copy or a
+   build under way and removes what it made so far. Allow the app's notifications when Android asks, to see the
+   work's progress while you use another app; the device stays awake for it with the screen off.
 3. If something goes wrong, **Save troubleshooting log** saves the last build's log or the last game's
    `tokyobus.log`, whichever is newer, for a problem report.
+4. **Remove a game from this device** takes a game's disc copy and build off the device to free its storage (several
+   gigabytes); its saves are kept, and adding the disc again plays on from them.
 
 **If you had the earlier per-game apps** (releases up to 0.2.1 had a Tokyo Bus Guide app and a Tokyo Bus Guide 2 app):
 the new app installs over the Tokyo Bus Guide app and keeps its saves and its disc (tap **Build Tokyo Bus Guide** once,

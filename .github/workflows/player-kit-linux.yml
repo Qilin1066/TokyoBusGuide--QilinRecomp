@@ -11,7 +11,7 @@ name: Linux downloads
 on:
   push:
     branches: ['**']
-    tags: ['v*']
+    tags: ['v[0-9]*']
   workflow_dispatch:
 
 permissions:
@@ -24,7 +24,7 @@ env:
   GLIBC_FLOOR: "2.35"     # Ubuntu 22.04's: the smoke test fails anything that needs newer
   PACKAGE: TokyoBusGuide--QilinRecomp
   TITLE: Tokyo Bus Guide
-  DISC: "Tokyo Bus Guide (SuperLite 2000 Vol. 5, SLPM-65032) or Tokyo Bus Guide 2 (SuperLite 2000 Vol. 41, SLPM-65982), Japanese discs, as a disc image (.iso) made from your own disc"
+  DISC: "Tokyo Bus Guide (SuperLite 2000 Vol. 5, SLPM-65032) or Tokyo Bus Guide 2 (SuperLite 2000 Vol. 41, SLPM-65982), Japanese discs, as a disc image (.iso, raw .bin or single-track .cue) made from your own disc"
 
 # A newer run replaces older work for the same branch or pull request.
 # Release tags and manually dispatched runs each keep their own group.
@@ -118,7 +118,7 @@ jobs:
           # The notes, the same whichever download's workflow creates the release
           # (the Android APK's workflow waits for it; macOS adds its own paragraph).
           notes=$(printf '%s\n\n%s\n%s\n%s\n%s\n\n%s\n\n%s\n\n%s' \
-            "One download plays both games. You need your own disc, $DISC; no PS2 BIOS is needed, and a .bin/.cue, a .chd or a .zip isn't read. Another version of either disc is refused with a message giving its hashes, to report in an issue so it can be added." \
+            "One download plays both games. You need your own disc, $DISC; no PS2 BIOS is needed (a .chd or a .zip isn't read). Another version of either disc is refused with a message giving its hashes, to report in an issue so it can be added." \
             "- Windows: $PACKAGE-$VERSION-windows-x64.zip. Unzip it, open the folder and double-click Play $TITLE.exe." \
             "- Linux x86-64: $PACKAGE-$VERSION-linux-x86_64.tar.gz. Unpack it and double-click Play $TITLE." \
             "- Linux ARM64: $PACKAGE-$VERSION-linux-arm64.tar.gz, the same for 64-bit ARM computers." \

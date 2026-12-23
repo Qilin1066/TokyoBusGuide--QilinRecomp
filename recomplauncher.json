@@ -117,6 +117,88 @@
       }
     },
     {
+      "id": "tokyobus1_aspect_ratio",
+      "label": "Aspect ratio",
+      "in": "tokyobus1",
+      "group": "Tokyo Bus Guide",
+      "defaults": {
+        "display/aspect_ratio": "4:3"
+      },
+      "choices": [
+        {
+          "label": "4:3 (the console's)",
+          "set": {
+            "display/aspect_ratio": "4:3"
+          }
+        },
+        {
+          "label": "16:9",
+          "set": {
+            "display/aspect_ratio": "16:9"
+          }
+        },
+        {
+          "label": "16:10",
+          "set": {
+            "display/aspect_ratio": "16:10"
+          }
+        },
+        {
+          "label": "21:9",
+          "set": {
+            "display/aspect_ratio": "21:9"
+          }
+        },
+        {
+          "label": "The window's",
+          "set": {
+            "display/aspect_ratio": "auto"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tokyobus1_render_resolution",
+      "label": "Render resolution",
+      "in": "tokyobus1",
+      "group": "Tokyo Bus Guide",
+      "defaults": {
+        "display/render_resolution": "1"
+      },
+      "choices": [
+        {
+          "label": "Console (1x)",
+          "set": {
+            "display/render_resolution": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "display/render_resolution": "2"
+          }
+        },
+        {
+          "label": "3x",
+          "set": {
+            "display/render_resolution": "3"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "display/render_resolution": "4"
+          }
+        },
+        {
+          "label": "The window's",
+          "set": {
+            "display/render_resolution": "window"
+          }
+        }
+      ]
+    },
+    {
       "id": "tokyobus2_fullscreen",
       "label": "Fullscreen",
       "in": "tokyobus2",
@@ -150,6 +232,47 @@
         "max": 100,
         "step": 1
       }
+    },
+    {
+      "id": "tokyobus2_render_resolution",
+      "label": "Render resolution",
+      "in": "tokyobus2",
+      "group": "Tokyo Bus Guide 2",
+      "defaults": {
+        "display/render_resolution": "1"
+      },
+      "choices": [
+        {
+          "label": "Console (1x)",
+          "set": {
+            "display/render_resolution": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "display/render_resolution": "2"
+          }
+        },
+        {
+          "label": "3x",
+          "set": {
+            "display/render_resolution": "3"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "display/render_resolution": "4"
+          }
+        },
+        {
+          "label": "The window's",
+          "set": {
+            "display/render_resolution": "window"
+          }
+        }
+      ]
     }
   ],
   "games": [

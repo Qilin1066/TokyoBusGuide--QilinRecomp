@@ -28,6 +28,17 @@ if(TARGET qilin_launcher_stub)
     set_tests_properties(tokyobus_arm64_upgrade_test PROPERTIES TIMEOUT 600)
 endif()
 
+# The Android app's plain-Java decisions (compile jobs, messages, progress: Work.java) on a desktop JDK, where one is
+# found (Toy Commander's android_logic_test): the app itself is built only by build-android-apk.sh.
+if(NOT CMAKE_CROSSCOMPILING)
+    find_package(Java 17 COMPONENTS Development QUIET)
+    if(Java_JAVAC_EXECUTABLE AND Java_JAVA_EXECUTABLE)
+        add_test(NAME android_logic_test COMMAND ${CMAKE_COMMAND} -DJAVAC=${Java_JAVAC_EXECUTABLE} -DJAVA=${Java_JAVA_EXECUTABLE}
+                 -DSOURCE=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_BINARY_DIR}/android-logic-test
+                 -P ${CMAKE_SOURCE_DIR}/tools/player-kit/android/test/run.cmake)
+    endif()
+endif()
+
 # What the lifted code is compiled with, in build-flags.txt: as the game's own build compiles it (cmake/toolchain.cmake:
 # -O2, no contraction, SSSE3 on x86-64), with no warnings. The launcher adds -Igen and this computer's processor.
 set(kit_lifted_options -ffp-contract=off)

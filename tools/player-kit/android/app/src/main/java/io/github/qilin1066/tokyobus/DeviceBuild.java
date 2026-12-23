@@ -23,6 +23,13 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -156,6 +163,13 @@ final class DeviceBuild {
 
     static void run(Context context, Path directory, String stage, List<String> args)
             throws IOException, InterruptedException {
+        run(context, directory, stage, args, log(context));
+    }
+
+    // The same, with the program's output and the stage's name appended to a log of its own (a compile
+    // running beside others: each has its log, joined into the build log in order once they end).
+    static void run(Context context, Path directory, String stage, List<String> args, File output)
+            throws IOException, InterruptedException {
         // The self-test APK runs each program under its tracer (selftest-trace.c): a call the system
         // call filter refuses is named in the log.
         File tracer = tool(context, "qilin_trace");
@@ -173,8 +187,8 @@ final class DeviceBuild {
         process.environment().put("ZIG_GLOBAL_CACHE_DIR", home + "/zig-cache");
         process.environment().put("ZIG_LOCAL_CACHE_DIR", home + "/zig-cache");
         process.redirectErrorStream(true);
-        process.redirectOutput(ProcessBuilder.Redirect.appendTo(log(context)));
-        Files.write(log(context).toPath(), ("\n" + stage + "\n").getBytes(StandardCharsets.UTF_8),
+        process.redirectOutput(ProcessBuilder.Redirect.appendTo(output));
+        Files.write(output.toPath(), ("\n" + stage + "\n").getBytes(StandardCharsets.UTF_8),
             StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         Process child;
         try {
@@ -411,11 +425,23 @@ final class DeviceBuild {
                                        Consumer<String> progress) throws IOException, InterruptedException {
         String clang = tool(context, "qilin_clang").getPath();
         Path include = kit.resolve("sysroot/usr/include");
+        // The files compile side by side, as many at once as the cores and the memory free allow
+        // (Work.compileJobs): one after another, a build took several times as long on an 8-core phone.
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        ActivityManager manager = context.getSystemService(ActivityManager.class);
+        if (manager != null) manager.getMemoryInfo(memory);
+        int jobs = Work.compileJobs(Runtime.getRuntime().availableProcessors(), memory.availMem, sources.size());
+        Files.write(log(context).toPath(), ("\nCompiling " + sources.size() + " files, " + jobs + " at once ("
+            + Runtime.getRuntime().availableProcessors() + " cores, " + memory.availMem / Work.MB + " MB of memory free)\n")
+            .getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         List<String> objects = new ArrayList<>();
+        List<Callable<Void>> tasks = new ArrayList<>();
+        List<File> logs = new ArrayList<>();
+        AtomicInteger done = new AtomicInteger();
+        progress.accept(Work.compileProgress(0, sources.size(), jobs));
         for (int i = 0; i < sources.size(); ++i) {
             Path source = sources.get(i);
             String object = stage.resolve("chunk-" + i + ".o").toString();
-            progress.accept("Compiling " + (i + 1) + " of " + sources.size() + " files…");
             List<String> compile = new ArrayList<>(List.of(clang, "clang", "--target=" + PLATFORM,
                 "-std=c++23", "-O2", "-DNDEBUG", "-fPIC", "-ffp-contract=off", "-w", "-nostdinc",
                 "-isystem", include.resolve("c++/v1").toString(),
@@ -424,9 +450,17 @@ final class DeviceBuild {
                 "-I", kit.resolve("include").toString(), "-I", generated.toString()));
             compile.addAll(DeviceRecipe.compilerFlags());
             compile.addAll(List.of("-c", source.toString(), "-o", object));
-            run(context, stage, "Native compilation", compile);
             objects.add(object);
+            File jobLog = stage.resolve("chunk-" + i + ".log").toFile();
+            logs.add(jobLog);
+            String what = "Native compilation of " + source.getFileName();
+            tasks.add(() -> {
+                run(context, stage, what, compile, jobLog);
+                progress.accept(Work.compileProgress(done.incrementAndGet(), sources.size(), jobs));
+                return null;
+            });
         }
+        compileAll(tasks, jobs, logs, log(context));
         progress.accept("Linking the game runtime…");
         Path abiLib = kit.resolve("sysroot/usr/lib").resolve(TRIPLE);
         Path apiLib = abiLib.resolve("33");
@@ -444,6 +478,65 @@ final class DeviceBuild {
             "--end-group", "-ldl", "-lm", "-lc", apiLib.resolve("crtend_so.o").toString()));
         run(context, stage, "Native linker", link);
         return output;
+    }
+
+    // Runs the compiles, jobs at a time; the first failure stops the others (their compilers ended)
+    // and is the one reported, as is a stop (the thread interrupted). The jobs' logs are added to the
+    // build log in the files' order whatever happens.
+    private static void compileAll(List<Callable<Void>> tasks, int jobs, List<File> logs, File log)
+            throws IOException, InterruptedException {
+        ExecutorService pool = Executors.newFixedThreadPool(jobs);
+        try {
+            List<Future<Void>> running = new ArrayList<>();
+            for (Callable<Void> task : tasks) running.add(pool.submit(task));
+            for (Future<Void> job : running) {
+                try {
+                    job.get();
+                } catch (ExecutionException e) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof IOException) throw (IOException) cause;
+                    if (cause instanceof InterruptedException) throw (InterruptedException) cause;
+                    if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+                    throw new IOException(cause);
+                }
+            }
+        } finally {
+            // Interrupted jobs end their compilers (run) before their threads end.
+            pool.shutdownNow();
+            boolean interrupted = false;
+            for (;;) {
+                try {
+                    if (pool.awaitTermination(1, TimeUnit.MINUTES)) break;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
+            for (File jobLog : logs) {
+                if (!jobLog.isFile()) continue;
+                try {
+                    Files.write(log.toPath(), Files.readAllBytes(jobLog.toPath()), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                } catch (IOException e) {
+                    Log.w("QilinBuild", "Cannot add a compile's log to the build log", e);
+                }
+            }
+        }
+    }
+
+    // Takes a game's disc copy and build off this device, to free its storage: what importDisc and
+    // build made (both disc copies, the selection, the library and its receipt, a build's leftovers).
+    // Its saves (files/qilin/<game>) stay, and a disc added again finds them.
+    static void removeGame(Context context, String game, File original) throws IOException, InterruptedException {
+        withBuildLock(root(context), () -> {
+            Path work = work(context, game);
+            clearTree(imagePath(original, "0:"));
+            clearTree(imagePath(original, "1:"));
+            Files.deleteIfExists(work.resolve("complete"));
+            Files.deleteIfExists(library(context, game).toPath());
+            Files.deleteIfExists(work.resolve("image-selection"));
+            Files.deleteIfExists(work.resolve("image-selection.pending"));
+            clearTree(work.resolve("job"));
+        });
     }
 
     // The toolchain on this device, end to end, on a few instructions of a program that isn't the

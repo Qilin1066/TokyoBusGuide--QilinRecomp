@@ -13,7 +13,7 @@ name: macOS download
 on:
   push:
     branches: ['**']
-    tags: ['v*']
+    tags: ['v[0-9]*']
   workflow_dispatch:
 
 permissions:
@@ -40,7 +40,7 @@ env:
   CEREAL_LICENSE_SHA256: 58604a126af6a671ea390ee3d5b3e42228aa59b2858fb7af1d5b20b31739ccbb
   PACKAGE: TokyoBusGuide--QilinRecomp
   TITLE: Tokyo Bus Guide
-  DISC: "Tokyo Bus Guide (SuperLite 2000 Vol. 5, SLPM-65032) or Tokyo Bus Guide 2 (SuperLite 2000 Vol. 41, SLPM-65982), Japanese discs, as a disc image (.iso) made from your own disc"
+  DISC: "Tokyo Bus Guide (SuperLite 2000 Vol. 5, SLPM-65032) or Tokyo Bus Guide 2 (SuperLite 2000 Vol. 41, SLPM-65982), Japanese discs, as a disc image (.iso, raw .bin or single-track .cue) made from your own disc"
 
 # A newer run replaces older work for the same branch or pull request.
 # Release tags and manually dispatched runs each keep their own group.
@@ -200,8 +200,20 @@ jobs:
                 *) gh release edit "$GITHUB_REF_NAME" --notes "$body"$'\n\n'"$mac" || return 1 ;;
               esac
             else
+              # Made here first, the release lists every download, as the Windows and Linux workflows' notes do
+              # (they only attach theirs to a release that exists: the Mac's notes alone hid the others).
+              notes=$(printf '%s\n\n%s\n%s\n%s\n%s\n%s\n\n%s\n\n%s\n\n%s' \
+                "One download plays both games. You need your own disc, $DISC; no PS2 BIOS is needed (a .chd or a .zip isn't read). Another version of either disc is refused with a message giving its hashes, to report in an issue so it can be added." \
+                "- Windows: $PACKAGE-$VERSION-windows-x64.zip. Unzip it, open the folder and double-click Play $TITLE.exe." \
+                "- Linux x86-64: $PACKAGE-$VERSION-linux-x86_64.tar.gz. Unpack it and double-click Play $TITLE." \
+                "- Linux ARM64: $PACKAGE-$VERSION-linux-arm64.tar.gz, the same for 64-bit ARM computers." \
+                "- macOS: $dmg (and $zip)." \
+                "- Android: $PACKAGE-$VERSION-android.apk, one app for both games." \
+                "On Windows and Linux, choose your disc image (or drag it onto the window); the first start builds the game from it." \
+                "$mac" \
+                "Changes: CHANGELOG.md.")
               gh release create "$GITHUB_REF_NAME" "$dmg" "$zip" --title "Tokyo Bus Guide QilinRecomp $VERSION" \
-                --notes "$mac You need your own disc, $DISC: choose it in the app (or drag it onto the window), and the first start builds the game from it. Changes: CHANGELOG.md."
+                --notes "$notes"
             fi
           }
           # One retry: another workflow may have created the release meanwhile.

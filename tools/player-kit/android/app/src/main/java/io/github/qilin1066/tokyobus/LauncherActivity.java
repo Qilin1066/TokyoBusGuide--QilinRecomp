@@ -25,7 +25,7 @@ import java.io.OutputStream;
 import java.util.function.Consumer;
 
 public final class LauncherActivity extends Activity {
-    private static final int IMPORT = 1, EXPORT_LOG = 2;
+    private static final int IMPORT = 1, EXPORT_LOG = 2, NOTIFICATIONS = 3;
     private static final long MB = 1024 * 1024;
     // A copy, build or game start runs on a thread of its own and can outlive the screen that started
     // it (Back, or the screen recreated): what it is doing and how it ended is the process's, not one
@@ -36,8 +36,12 @@ public final class LauncherActivity extends Activity {
     private static boolean busy;
     private static String progress = "";
     private static String[] pendingMessage;
+    // The task's thread, for Stop, and whether the player asked it to stop (its failure is then a stop).
+    private static Thread worker;
+    private static volatile boolean stopping;
+    private static boolean askedNotifications;
 
-    private Button choose, log;
+    private Button choose, log, stop, remove;
     // Each game's Build or Play button (DeviceRecipe.GAMES), shown once its disc is imported.
     private final java.util.List<Button> games = new java.util.ArrayList<>();
     private TextView status;
@@ -86,7 +90,7 @@ public final class LauncherActivity extends Activity {
         choose = new Button(this); choose.setAllCaps(false); view.addView(choose);
         choose.setOnClickListener(v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
-            startActivityForResult(i, IMPORT);
+            pick(i, IMPORT);
         });
         for (String game : DeviceRecipe.GAMES) {
             Button play = new Button(this); play.setAllCaps(false); view.addView(play); games.add(play);
@@ -100,9 +104,21 @@ public final class LauncherActivity extends Activity {
         log.setOnClickListener(v -> {
             File file = logFile();
             if (!file.isFile()) { message("No log yet", "Build or start the game first."); return; }
-            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain")
+            pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, logTitle(file)), EXPORT_LOG);
         });
+        // A copy or build under way can be stopped: its compilers are ended and what it made so far removed.
+        stop = new Button(this); stop.setText("Stop"); stop.setAllCaps(false); view.addView(stop);
+        stop.setOnClickListener(v -> {
+            Thread task = worker;
+            if (!busy || task == null) return;
+            stopping = true;
+            task.interrupt();
+            setProgress("Stopping…");
+        });
+        // A game's disc copy and build take gigabytes: they can be taken off the device, its saves kept.
+        remove = new Button(this); remove.setText("Remove a game from this device…"); remove.setAllCaps(false); view.addView(remove);
+        remove.setOnClickListener(v -> chooseGameToRemove());
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.addView(view); setContentView(scroll);
         update();
@@ -141,6 +157,7 @@ public final class LauncherActivity extends Activity {
         MAIN.post(() -> {
             busy = false;
             progress = "";
+            worker = null;
             WorkService.stop();
             if (title != null) pendingMessage = new String[] { title, text };
             LauncherActivity screen = shown;
@@ -152,7 +169,14 @@ public final class LauncherActivity extends Activity {
     }
     private void begin(String text) {
         busy = true;
+        stopping = false;
         progress = text;
+        // Android 13 shows the work's notification only once the player allows it: asked once a launch.
+        if (!askedNotifications && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            askedNotifications = true;
+            requestPermissions(new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATIONS);
+        }
         // The work goes on with the player in another app (or the screen off): WorkService keeps the
         // process from being ended as an idle background app's would be.
         WorkService.start(this, text);
@@ -165,14 +189,27 @@ public final class LauncherActivity extends Activity {
         message(shownMessage[0], shownMessage[1]);
     }
     // What went wrong, for the player: never an empty dialog, and a full device said as such.
-    static String describe(Throwable e) {
-        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
-            String text = cause.getMessage();
-            if (text != null && (text.contains("ENOSPC") || text.contains("No space left")))
-                return "This device's storage is full. Free some space and try again.";
+    static String describe(Throwable e) { return Work.describe(e); }
+    // A task's thread, started as the one Stop interrupts.
+    private static void startWorker(Runnable task, String name) {
+        Thread thread = new Thread(task, name);
+        worker = thread;
+        LauncherActivity screen = shown;
+        if (screen != null && !screen.isDestroyed()) screen.update();  // (Stop shown)
+        thread.start();
+    }
+    // A task that failed after the player pressed Stop was stopped, not broken.
+    private static void endFailed(String title, Throwable e) {
+        if (stopping) endTask("Stopped", "Nothing was kept of what was under way. Start it again when you like.");
+        else endTask(title, describe(e));
+    }
+    // The system's file picker; a device without one (some TV boxes, a stripped-down system) says so.
+    private void pick(Intent intent, int request) {
+        try {
+            startActivityForResult(intent, request);
+        } catch (android.content.ActivityNotFoundException e) {
+            message("No file picker", "This device has no app for choosing files. Install a file manager, then try again.");
         }
-        String text = e.getMessage();
-        return text != null && !text.isEmpty() ? text : e.toString();
     }
     private void selfTest() {
         Context app = getApplicationContext();
@@ -212,6 +249,7 @@ public final class LauncherActivity extends Activity {
     }
     private void update() {
         choose.setEnabled(!busy); log.setEnabled(!busy);
+        stop.setVisibility(busy && worker != null ? android.view.View.VISIBLE : android.view.View.GONE);
         // A build or a copy takes minutes: the screen stays on meanwhile, so that the device doesn't
         // lock and leave the app in the background, where Android may end it and the work with it.
         if (busy) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -230,6 +268,8 @@ public final class LauncherActivity extends Activity {
             play.setEnabled(supported && has && !busy);
         }
         choose.setText(imported > 0 ? "Add or change a game image" : "Choose game image");
+        remove.setVisibility(imported > 0 ? android.view.View.VISIBLE : android.view.View.GONE);
+        remove.setEnabled(!busy);
         if (busy) { status.setText(progress); return; }
         status.setText(!supported ? "This device needs a Vulkan 1.3 driver to play."
             : imported == 0 ? "Choose your game to get started" : ready == imported ? "Ready to play" : "Ready to build your game");
@@ -237,11 +277,12 @@ public final class LauncherActivity extends Activity {
     private void buildGame(String game) {
         Context app = getApplicationContext();
         begin("Building " + DeviceRecipe.title(game) + "…");
-        new Thread(() -> {
+        startWorker(() -> {
             try {
                 DeviceBuild.build(app, game, LauncherActivity::setProgress);
                 endTask(null, null);
             } catch (Exception e) {
+                if (stopping) { endFailed(null, e); return; }
                 // A compiler or linker that ran out of room fails with only its exit code here (its
                 // message is in the build log): a nearly full device is said beside it.
                 String text = describe(e);
@@ -250,7 +291,7 @@ public final class LauncherActivity extends Activity {
                     text += "\n\nOnly " + free + " MB of storage is free on this device: the build may have run out of room.";
                 endTask("Could not build the game", text);
             }
-        }, "device-build").start();
+        }, "device-build");
     }
     // The game in a new :game process: the last game's, should it still be ending, ends first
     // (DeviceBuild.endGameProcess), so that no process ever holds two games' libraries.
@@ -297,11 +338,13 @@ public final class LauncherActivity extends Activity {
             if (in == null) throw new IOException("Cannot open the selected file.");
             byte[] buffer = new byte[(int) MB]; int n; long shownMb = -1;
             while ((n = in.read(buffer)) != -1) {
+                // Stop: the copy ends here, and importDisc removes what was copied.
+                if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("The copy was stopped.");
                 out.write(buffer, 0, n); copied += n;
                 long mb = copied / MB;
                 if (mb / 8 != shownMb) {
                     shownMb = mb / 8;
-                    setProgress("Preparing your game… " + mb + " MB copied");
+                    setProgress(Work.copyProgress(copied, size));
                 }
             }
         }
@@ -319,7 +362,7 @@ public final class LauncherActivity extends Activity {
         Context app = getApplicationContext();
         File logToSave = logFile();
         begin(request == IMPORT ? "Copying disc image…" : "Exporting log…");
-        new Thread(() -> {
+        startWorker(() -> {
             try {
                 if (request == IMPORT) {
                     String game = DeviceBuild.importDisc(app, incoming(app), g -> importDestination(app, g), "disc.importing.iso", temporary -> {
@@ -331,7 +374,7 @@ public final class LauncherActivity extends Activity {
                         + (DeviceBuild.ready(screen, game) ? "" : ": tap Build " + DeviceRecipe.title(game))));
                 } else {
                     try (InputStream in = new FileInputStream(logToSave);
-                         OutputStream out = app.getContentResolver().openOutputStream(uri)) {
+                         OutputStream out = openTruncated(app, uri)) {
                         if (out == null) throw new IOException("Cannot write the log.");
                         byte[] buffer = new byte[65536]; int n;
                         while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
@@ -339,8 +382,52 @@ public final class LauncherActivity extends Activity {
                     endTask(null, null);
                 }
             } catch (Exception e) {
-                endTask(request == IMPORT ? "Could not add the game image" : "Could not save the log", describe(e));
+                endFailed(request == IMPORT ? "Could not add the game image" : "Could not save the log", e);
             }
-        }, "disc-copy").start();
+        }, "disc-copy");
+    }
+    // The chosen document, emptied first: "w" alone leaves the end of a longer file that was there
+    // (a log saved over an older, longer one kept the old one's tail). A provider without "wt" gets "w".
+    private static OutputStream openTruncated(Context app, Uri uri) throws IOException {
+        try {
+            return app.getContentResolver().openOutputStream(uri, "wt");
+        } catch (IllegalArgumentException | UnsupportedOperationException | java.io.FileNotFoundException e) {
+            return app.getContentResolver().openOutputStream(uri, "w");
+        }
+    }
+    private void chooseGameToRemove() {
+        if (busy) return;
+        java.util.List<String> present = new java.util.ArrayList<>();
+        for (String game : DeviceRecipe.GAMES) if (discFile(this, game).isFile()) present.add(game);
+        if (present.isEmpty()) return;
+        if (present.size() == 1) { confirmRemove(present.get(0)); return; }
+        String[] titles = new String[present.size()];
+        for (int i = 0; i < titles.length; ++i) titles[i] = DeviceRecipe.title(present.get(i));
+        new AlertDialog.Builder(this).setTitle("Remove which game?")
+            .setItems(titles, (d, which) -> confirmRemove(present.get(which))).setNegativeButton("Cancel", null).show();
+    }
+    private void confirmRemove(String game) {
+        if (isFinishing() || isDestroyed()) return;
+        long mb = (discFile(this, game).length() + DeviceBuild.library(this, game).length()) / MB;
+        new AlertDialog.Builder(this).setTitle("Remove " + DeviceRecipe.title(game) + "?")
+            .setMessage("Its disc copy and build are taken off this device (about " + mb + " MB). Its saves are kept: "
+                + "add the disc again to play on where you were.")
+            .setPositiveButton("Remove", (d, which) -> removeGame(game)).setNegativeButton("Cancel", null).show();
+    }
+    private void removeGame(String game) {
+        if (busy) return;
+        Context app = getApplicationContext();
+        begin("Removing " + DeviceRecipe.title(game) + "…");
+        new Thread(() -> {
+            try {
+                // A game still closing holds its disc open: it ends first, as before a game starts.
+                if (!DeviceBuild.endGameProcess(app)) throw new IOException("The game is still closing. Try again in a moment.");
+                DeviceBuild.removeGame(app, game, importDestination(app, game));
+                endTask(null, null);
+                onScreen(screen -> screen.status.setText("Removed " + DeviceRecipe.title(game) + ". Its saves are kept."));
+            } catch (Exception e) {
+                endTask("Could not remove the game", describe(e));
+            }
+        }, "game-remove").start();
     }
 }
