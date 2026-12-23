@@ -143,19 +143,26 @@ uint8_t* Iop::iop_ptr(uint32_t address, uint32_t size) {
     return ram_.get() + (address & 0x1FFFFF);
 }
 
+uint32_t Iop::ee_physical(uint32_t address) {
+    const uint32_t seg = address >> 28;
+    // (0x3's addresses were masked with 0x1FFFFFFF too: 0x30100000, uncached accelerated RAM, read as 0x10100000 and
+    // refused as outside RDRAM.)
+    return address & (seg == 0x2 || seg == 0x3 ? 0x0FFFFFFFu : 0x1FFFFFFFu);
+}
+
 bool Iop::ee_range(uint32_t address, uint32_t size) {
-    return (address & 0x1FFFFFFF) + uint64_t{size} <= (32u << 20);
+    return ee_physical(address) + uint64_t{size} <= (32u << 20);
 }
 
 bool Iop::ee_overlap(uint32_t address, uint32_t size, uint32_t other, uint32_t other_size) {
-    const uint64_t start = address & 0x1FFFFFFF, other_start = other & 0x1FFFFFFF;
+    const uint64_t start = ee_physical(address), other_start = ee_physical(other);
     return size && other_size && start < other_start + other_size && other_start < start + size;
 }
 
 uint8_t* Iop::ee_ptr(uint32_t address, uint32_t size) {
     if (!ee_range(address, size))
         rt::fatal("IOP: transfer to EE address 0x%08x (+%u bytes) outside its 32 MiB", address, size);
-    return host_.ee_ram + (address & 0x1FFFFFFF);
+    return host_.ee_ram + ee_physical(address);
 }
 
 uint32_t Iop::heap_alloc(uint32_t size) {

@@ -53,7 +53,7 @@ struct FunctionEntry {
     GuestFn fn;
 };
 
-// The memory map (physical = virtual & 0x1FFFFFFF for kuseg/kseg0/kseg1 and the uncached 0x2/0x3 mirrors).
+// The memory map (physical = virtual & 0x1FFFFFFF for kuseg/kseg0/kseg1; RDRAM's uncached 0x2/0x3 mirrors & 0x0FFFFFFF).
 inline constexpr uint32_t kRamSize = 32u << 20;          // RDRAM, 0x00000000
 inline constexpr uint32_t kScratchBase = 0x70000000;      // scratchpad (by virtual address only)
 inline constexpr uint32_t kScratchSize = 16u << 10;
@@ -118,9 +118,11 @@ struct Cpu {
 // The RDRAM offset for `a`, or ~0u when it is not RDRAM (scratchpad, hardware, BIOS, ...).
 QILIN_ALWAYS_INLINE uint32_t ram_offset(uint32_t a) {
     const uint32_t seg = a >> 28;
-    // 0x0, 0x2, 0x3 (uncached mirrors), 0x8, 0x9, 0xA, 0xB: physical = a & 0x1FFFFFFF.
-    if (((0x0F0Du >> seg) & 1u) == 0) return ~0u;  // 0x0, 0x2, 0x3, 0x8, 0x9, 0xA, 0xB
-    const uint32_t p = a & 0x1FFFFFFFu;
+    // RDRAM is at 0x0 (cached), 0x2 (uncached) and 0x3 (uncached accelerated) as the kernel's TLB maps it, and
+    // in kseg0/kseg1 (0x8, 0xA). The offset is a's low 28 bits in all five. (0x3 was masked with 0x1FFFFFFF:
+    // 0x30100000 became 0x10100000, never RAM, and went to the bus; 0x9 and 0xB are kseg0/1 of the registers.)
+    if (((0x050Du >> seg) & 1u) == 0) return ~0u;  // 0x0, 0x2, 0x3, 0x8, 0xA
+    const uint32_t p = a & 0x0FFFFFFFu;
     return p < kRamSize ? p : ~0u;
 }
 

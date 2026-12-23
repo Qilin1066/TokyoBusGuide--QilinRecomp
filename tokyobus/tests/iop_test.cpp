@@ -1433,6 +1433,10 @@ int main(int argc, char** argv) {
     const fs::path iso = make_iso(work);
     CHECK(module_name_of("cdrom0:\\MODULES\\PADMAN.IRX;1") == "PADMAN");
     CHECK(module_name_of("rom0:SIO2MAN") == "SIO2MAN");
+    // EE addresses in the uncached accelerated mirror (0x3) are RDRAM to the IOP's checks too (they were refused).
+    CHECK(Iop::ee_physical(0x30100000) == 0x100000 && Iop::ee_physical(0xA0100000) == 0x100000);
+    CHECK(Iop::ee_range(0x30100000, 16) && Iop::ee_range(0x21FFFFF0, 16) && !Iop::ee_range(0x31FFFFF8, 16));
+    CHECK(Iop::ee_overlap(0x30100000, 16, 0x00100008, 4) && !Iop::ee_overlap(0x30100000, 16, 0x10100000, 16));
     test_disc(iso);
     const fs::path raw_mode2 = make_iso(work, true);
     Disc cooked, raw;

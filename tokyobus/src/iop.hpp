@@ -145,6 +145,8 @@ public:
     uint8_t* ram() { return ram_.get(); }
     static bool iop_range(uint32_t address, uint32_t size);
     uint8_t* iop_ptr(uint32_t address, uint32_t size);  // fatal outside the IOP's 2 MiB
+    // An EE address's RDRAM offset: kuseg's uncached mirrors 0x2/0x3 (the kernel's TLB) the low 28 bits, kseg0/1 29.
+    static uint32_t ee_physical(uint32_t address);
     static bool ee_range(uint32_t address, uint32_t size);
     static bool ee_overlap(uint32_t address, uint32_t size, uint32_t other, uint32_t other_size);
     uint8_t* ee_ptr(uint32_t address, uint32_t size);   // fatal outside the EE's RDRAM

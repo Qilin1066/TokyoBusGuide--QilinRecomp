@@ -210,7 +210,7 @@ void LgDev::call(RpcCall& c) {
     };
     switch (c.fn) {
     case 0x0C:  // lgDevInit {.., @0x5c EE hint word}: [4] the driver's version
-        hint_address_ = c.arg(0x5C) & 0x1FFFFFFF;
+        hint_address_ = Iop::ee_physical(c.arg(0x5C));
         presented_ = wheel.connected;
         if (wheel.connected && hint_address_) c.ee_write32(hint_address_, 1);
         ok();

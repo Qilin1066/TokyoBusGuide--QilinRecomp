@@ -30,7 +30,7 @@ std::optional<uint32_t> parse_version(std::string_view text) {
 }
 
 bool ee_destination(uint32_t address, uint32_t count) {
-    return (address & 0x1FFFFFFF) != 0 && Iop::ee_range(address, count);
+    return Iop::ee_physical(address) != 0 && Iop::ee_range(address, count);
 }
 
 // A seek to a sector the disc hasn't. (A read past the end stops the game: Cdvd::read_sectors.)

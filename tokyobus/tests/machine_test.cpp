@@ -126,6 +126,11 @@ void test_launch_image() {
     local.set_functions(entries, std::size(entries));
     CHECK(local.find(0x80100000) == a && local.find(0xA0100000) == a);
     CHECK(local.find(0x82100000) == nullptr && local.find(0x30100000) == nullptr);
+    // RDRAM by data access: kuseg's uncached (0x2) and uncached accelerated (0x3) mirrors and kseg0/1, not kseg0/1's
+    // register halves (0x9, 0xB) nor past 32 MiB.
+    namespace ee = qilin::rt::ee;
+    CHECK(ee::ram_offset(0x30100000) == 0x100000 && ee::ram_offset(0x20100000) == 0x100000 && ee::ram_offset(0xA0100000) == 0x100000);
+    CHECK(ee::ram_offset(0x90000000) == ~0u && ee::ram_offset(0xB0000000) == ~0u && ee::ram_offset(0x32000000) == ~0u);
     CHECK(local.find(start + 4) == nullptr);
     local.alias_function(0x80100004, start);
     CHECK(local.find(start + 4) == a && local.find(0xA0100004) == a);

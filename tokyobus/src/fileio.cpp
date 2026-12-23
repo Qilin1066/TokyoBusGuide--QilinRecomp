@@ -24,7 +24,7 @@ inline constexpr uint32_t kCompletionSize = 0x24;
 
 namespace {
 bool ee_buffer(uint32_t address, uint32_t size) {
-    return (address & 0x1FFFFFFF) != 0 && Iop::ee_range(address, size);
+    return Iop::ee_physical(address) != 0 && Iop::ee_range(address, size);
 }
 
 bool has_path(const RpcCall& c, size_t offset) {

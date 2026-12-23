@@ -83,7 +83,13 @@ uint32_t perf_op(Cpu& c, uint32_t word, uint32_t pc) {
     return 0;
 }
 
-uint32_t physical(uint32_t a) { return a & 0x1FFFFFFFu; }
+// The physical address: kuseg's 0x2 and 0x3 are RDRAM's uncached mirrors (the kernel's TLB), the low 28 bits; the
+// rest as kseg0/kseg1 drop the top three. (0x3's 0x1FFFFFFF mask sent 0x30000000-0x3000FFFF to the hardware registers
+// and 0x31000000 to VU memory.)
+uint32_t physical(uint32_t a) {
+    const uint32_t seg = a >> 28;
+    return a & (seg == 0x2 || seg == 0x3 ? 0x0FFFFFFFu : 0x1FFFFFFFu);
+}
 
 [[noreturn]] void unknown(Cpu& c, const char* what, uint32_t address, unsigned size, uint64_t value) {
     const uint32_t fn = machine().function_containing(c.pc);

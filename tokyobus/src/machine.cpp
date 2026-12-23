@@ -69,9 +69,10 @@ void Machine::set_functions(const qilin::rt::ee::FunctionEntry* table, size_t co
 GuestFn Machine::find_slow(uint32_t address) const {
     for (const auto& e : aliases_)
         if (e.address == address) return e.fn;
-    // Apply the same RDRAM mirror rules to code as to loads and stores.
+    // Apply the same RDRAM mirror rules to code as to loads and stores, but for 0x3: the uncached accelerated mirror
+    // is for data (the EE fetches no instructions through it), so a jump there finds nothing.
     const uint32_t offset = qilin::rt::ee::ram_offset(address);
-    if (offset != ~0u && offset != address) return find(offset);
+    if (offset != ~0u && offset != address && (address >> 28) != 0x3u) return find(offset);
     if (fn_dense_.empty() && fns_) {
         const auto* end = fns_ + fn_count_;
         const auto* it = std::lower_bound(fns_, end, address, [](const qilin::rt::ee::FunctionEntry& e, uint32_t a) { return e.address < a; });
