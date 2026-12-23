@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -532,6 +533,9 @@ static void chunk_head(std::vector<uint8_t>& v, size_t o, const char* type, uint
     put_le(v, o + 8, size);
 }
 
+// MODHSYN's level at full volumes and velocity: 127^4 >> 14.
+constexpr unsigned kFull = 127u * 127 * 127 * 127 >> 14;
+
 static std::vector<uint8_t> make_hd(uint8_t attr = 0x0f) {
     std::vector<uint8_t> hd(0x118, 0);
     chunk_head(hd, 0, "Vers", 0x10);
@@ -586,7 +590,8 @@ static void test_hd_sq() {
     const HdBank b = HdBank::parse(hd);
     CHECK(b.vags.size() == 1 && b.samples.size() == 1 && b.sets.size() == 1 && b.programs.size() == 1);
     const auto v = b.note_on(0, 72, 127, 64, 127, 0);
-    CHECK(v.size() == 1 && v[0].pitch == 0x2000 && v[0].vol_l == 0x3fff && v[0].vol_r == 0x3fff && v[0].adsr2 == 0x1fc0);
+    // MODHSYN's level, the pan's gain 128 a side at the centre (0x3fff before).
+    CHECK(v.size() == 1 && v[0].pitch == 0x2000 && v[0].vol_l == kFull && v[0].vol_r == kFull && v[0].adsr2 == 0x1fc0);
     CHECK(b.note_on(0, 60, 127, 0, 127, 0)[0].vol_r == 0 && b.note_on(1, 60, 127, 64, 127, 0).empty());
     CHECK(pitch_for(24000, 0) == 0x800 && pitch_for(48000, 1200) == 0x2000);
     {  // the sample set's velocity range (64-127 here): a softer note doesn't sound it
@@ -594,6 +599,28 @@ static void test_hd_sq() {
         layered[0xd0 + 1] = 64;
         const HdBank lb = HdBank::parse(layered);
         CHECK(lb.note_on(0, 60, 40, 64, 127, 0).empty() && lb.note_on(0, 60, 100, 64, 127, 0).size() == 1);
+    }
+    // The set's velocity curve (MODHSYN 0x91a4): curve 0 (641 of tbg2's 769 sets) is linear, 2 squares. Every set
+    // squared it: velocity 64 at a quarter of the level, not half.
+    CHECK(velocity_curve(64, 0) == 64 && velocity_curve(0, 0) == 1 && velocity_curve(64, 2) == 32 && velocity_curve(5, 2) == 1);
+    CHECK(velocity_curve(100, 1) == 28 && velocity_curve(100, 3) == 128 - 78 && velocity_curve(100, 5) == 6 && velocity_curve(100, 7) == 28);
+    CHECK(b.note_on(0, 72, 64, 64, 127, 0)[0].vol_l == (127u * 127 * 127 * 64 >> 14));
+    {
+        auto squared = hd;
+        squared[0xd0] = 2;
+        CHECK(HdBank::parse(squared).note_on(0, 72, 64, 64, 127, 0)[0].vol_l == (127u * 127 * 127 * 32 >> 14));
+    }
+    // The pan law (0x4c84): linear in 63 steps a side, 128 the full gain.
+    CHECK(pan_gains(64, 0).left == 128 && pan_gains(64, 0).right == 128);
+    CHECK(pan_gains(64, 32).left == 31 * 128 / 63 && pan_gains(64, 32).right == 128 && pan_gains(64, 63).left == 0);
+    CHECK(pan_gains(64, -62).right == 2 && pan_gains(64, -63).right == 0 && pan_gains(0, 0).right == 0 && pan_gains(127, 0).left == 0);
+    // Bends through the split's ranges, 1/128 semitones (0x479c).
+    CHECK(bend_fine(8191, 0x100, 0x100) == 255 && bend_fine(-8192, 0x100, 0x100) == -256);
+    CHECK(bend_fine(-8192, 0, 0xc00) == 0 && bend_fine(8191, 0, 0xc00) == 3071 && bend_fine(-1, 0x100, 0) == 0);
+    {  // detunes are 1/128 semitones: 64 is half a semitone (it was 64 cents)
+        auto detuned = hd;
+        detuned[0x88 + 12] = 64;
+        CHECK(HdBank::parse(detuned).note_on(0, 72, 127, 64, 127, 0)[0].pitch == pitch_for(48000, 1250));
     }
 
     const auto sq = make_sq();
@@ -819,6 +846,122 @@ static void test_snd2_port_fader() {
     send({15u << 28 | 1u << 23 | 4u << 16 | 0u});
     sys.render(out.data(), 400);
     CHECK(loudest() == 0);
+}
+
+// A LIBSND2 rig: one bank of an HD (its sample's release slow, so a released note still sounds) and an SQ of
+// `events`, SE 0 the sequence played on port 3 as handle 9, the masks leaving core 0's voices 0 and 1.
+static std::vector<uint8_t> make_sq_events(const std::vector<uint8_t>& ev) {
+    std::vector<uint8_t> sq(0x4a + ev.size() + 12, 0);
+    chunk_head(sq, 0, "Vers", 0x10);
+    chunk_head(sq, 0x10, "Sequ", 0x20);
+    put_le(sq, 0x1c, static_cast<uint32_t>(sq.size())), put_le(sq, 0x20, 0xffffffff), put_le(sq, 0x24, 0x30);
+    put_le(sq, 0x28, 0xffffffff), put_le(sq, 0x2c, 0xffffffff);
+    chunk_head(sq, 0x30, "Midi", static_cast<uint32_t>(sq.size() - 0x30));
+    put_le(sq, 0x3c, 0), put_le(sq, 0x40, 0x14);
+    put_le(sq, 0x44, 6), put16(sq, 0x48, 480);
+    std::memcpy(&sq[0x4a], ev.data(), ev.size());
+    return sq;
+}
+
+struct Snd2Rig {
+    FakeDisc disc;
+    std::unique_ptr<SoundSystem> sys;
+    FakeIop iop;
+    std::unique_ptr<Snd2Server> snd;
+    uint32_t buf = 0, serial = 0;
+    std::vector<int16_t> out = std::vector<int16_t>(2 * 48000);
+    Snd2Rig(std::vector<uint8_t> hd, const std::vector<uint8_t>& events) {
+        disc.add("\\MODULES\\LIBSD.IRX", fake_libsd());
+        std::vector<uint8_t> saf(0x10 + 12, 0);
+        saf[0x10] = 0, saf[0x11] = 0, saf[0x14] = 127, saf[0x15] = 1;
+        put16(hd, 0x88 + 20, 0x1fdf);  // sustain held, a slow linear release
+        std::vector<uint8_t> bank;
+        add_chunk(bank, "SAF ", saf);
+        add_chunk(bank, "HD  ", hd);
+        add_chunk(bank, "BD  ", make_adpcm(3, true));
+        add_chunk(bank, "SQ  ", make_sq_events(events));
+        add_chunk(bank, "END ", {});
+        disc.add("\\SOUND.FPD", bank);
+        sys = std::make_unique<SoundSystem>(disc);
+        sys->set_iop(&iop);
+        snd = std::make_unique<Snd2Server>(*sys, nullptr);
+        snd->start();
+        std::vector<uint8_t> init(0x100, 0), recv(0x40, 0);
+        put_le(init, 0, 0xfffffc), put_le(init, 4, 0xffffff), put_le(init, 8, 0x21e52480), put_le(init, 0x10, 0x20000), put_le(init, 0x14, 0x100000);
+        put_le(init, 0x20, 0x1ffff), put_le(init, 0x24, 0x1fffff);
+        sys->call(kLibSnd2RpcId, 0x9010, init, recv);
+        buf = get_le(recv, 0);
+        send({2u << 28 | 0u << 23 | 1u << 22 | 1u, 0x10000, 0});
+        render(200);
+        snd->wait_idle();
+        render(200);
+        send({5u << 28 | 3u << 24, 6u << 28 | 3u << 24 | 0u << 15 | 127u << 8 | 64u, 9u << 21});
+    }
+    ~Snd2Rig() { snd.reset(); }
+    void send(std::vector<uint32_t> words) {
+        std::vector<uint8_t> b(0x400, 0);
+        put_le(b, 0, ++serial);
+        for (size_t i = 0; i < words.size(); ++i) put_le(b, 4 + 4 * i, words[i]);
+        put_le(b, 0x3ec, static_cast<uint32_t>(words.size()));
+        std::memcpy(&iop.iop[buf], b.data(), b.size());
+    }
+    void render(size_t samples) { sys->render(out.data(), samples); }
+    uint16_t param(Spu2::Param p, unsigned voice) {
+        std::lock_guard g(sys->lock());
+        return sys->spu().get_param(static_cast<uint16_t>(p << 8 | voice << 1));
+    }
+    bool on(unsigned voice) {
+        std::lock_guard g(sys->lock());
+        return sys->spu().voice_on(0, voice);
+    }
+};
+
+// Events at 120 bpm, 480 ticks a quarter: a delta of 0x60 is 0.1 s.
+static const std::vector<uint8_t> kTempo = {0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20};
+static std::vector<uint8_t> events(std::initializer_list<uint8_t> body) {
+    std::vector<uint8_t> e = kTempo;
+    e.insert(e.end(), body);
+    for (const uint8_t b : std::array<uint8_t, 5>{0x83, 0x60, 0xff, 0x2f, 0x00}) e.push_back(b);
+    return e;
+}
+
+// MODHSYN's notes: the channel's full volume when the sequence never sets it, a pan change moving a sounding note,
+// a group cutting the channel's earlier note, the split's bend ranges, and the voice a steal takes.
+static void test_snd2_notes() {
+    {  // velocity 127 and no controller: the full level (the channel's volume was 100 of 127); then pan 0 (CC 10)
+        Snd2Rig r(make_hd(), events({0x00, 0x90, 60, 127, 0x60, 0xb0, 10, 0}));
+        r.render(2400);
+        CHECK(r.on(0) && r.param(Spu2::kVolL, 0) == kFull && r.param(Spu2::kVolR, 0) == kFull);
+        r.render(4800);
+        CHECK(r.on(0) && r.param(Spu2::kVolL, 0) == kFull && r.param(Spu2::kVolR, 0) == 0);
+    }
+    {  // group 1: the second note cuts the first (a fast release, its voice freed) and plays on the other voice
+        auto hd = make_hd();
+        hd[0x88 + 14] = 1;
+        Snd2Rig r(hd, events({0x00, 0x90, 60, 127, 0x60, 0x90, 64, 127}));
+        r.render(2400);
+        CHECK(r.on(0) && r.param(Spu2::kAdsr2, 0) == 0x1fdf);
+        r.render(4800);
+        CHECK(r.param(Spu2::kAdsr2, 0) == 0xc021 && r.on(1) && r.param(Spu2::kPitch, 1) == pitch_for(48000, 400));
+    }
+    {  // a split that bends only up, by 12 semitones: a full bend down leaves the note as it is (it was 2 down)
+        auto hd = make_hd();
+        put16(hd, 0x100 + 6, 0), put16(hd, 0x100 + 8, 0x600);
+        Snd2Rig r(hd, events({0x00, 0x90, 60, 127, 0x60, 0xe0, 0x00, 0x00, 0x60, 0xe0, 0x7f, 0x7f}));
+        r.render(2400);
+        CHECK(r.param(Spu2::kPitch, 0) == 0x1000);
+        r.render(4800);
+        CHECK(r.param(Spu2::kPitch, 0) == 0x1000);
+        r.render(4800);
+        CHECK(r.param(Spu2::kPitch, 0) == pitch_for(48000, 1535 * 100.0 / 128));
+    }
+    {  // two voices: channel 1's note (the oldest, held), channel 0's (released); channel 2's note takes the
+       // released one (it took the oldest) and waits for it to be quiet before its key-on
+        Snd2Rig r(make_hd(), events({0x00, 0x91, 62, 127, 0x60, 0x90, 60, 127, 0x60, 0x80, 60, 0x60, 0x92, 64, 127}));
+        r.render(48000 * 35 / 100);
+        CHECK(r.on(0) && r.param(Spu2::kPitch, 0) == pitch_for(48000, 200));
+        CHECK(r.on(1) && r.param(Spu2::kPitch, 1) == 0x1000);
+    }
 }
 
 // ---- LIBPCM: a mono 'PCM ' stream ----
@@ -1157,6 +1300,7 @@ int main(int argc, char** argv) {
     std::printf("%s\n", "libsnd2 sends"), std::fflush(stdout);
     test_snd2_sends(0x03, 0, true, false), test_snd2_sends(0x0f, 0, true, true);
     test_snd2_sends(0x0c, 0, false, true), test_snd2_sends(0x23, 1, true, false);
+    std::printf("%s\n", "libsnd2 notes"), std::fflush(stdout), test_snd2_notes();
     std::printf("%s\n", "libpcm"), std::fflush(stdout), test_pcm();
     std::printf("%s\n", "libpcm stereo"), std::fflush(stdout), test_pcm_stereo();
     std::printf("%s\n", "libstm"), std::fflush(stdout), test_stm();

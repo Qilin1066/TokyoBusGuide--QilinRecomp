@@ -26,7 +26,16 @@
 //                  low/high, key-follow pitch/amp/pan pairs (+10..+15), u8 volume (+16), u8 pan (+17), s8 transpose,
 //                  s8 detune }
 // BD is the VAG ADPCM data, uploaded to sound memory whole; a voice plays from BD's address + the VAG's offset.
-// How MODHSYN turns these into volumes and pitches (note_on) is this file's reading, not the module's (unverified).
+// note_on follows MODHSYN's own note-on (0x66ec: the voice set up at 0x3d2c, its registers at 0x4100/0x4598/0x47f0):
+//   - level = program volume x split volume x sample volume x the set's velocity curve (0x91a4) >> 14;
+//   - pan: the three pans summed about 128 and clamped to 0..127 (0x4ba0), then the channel's pan added and a linear
+//     law in 63 steps a side, 128 the full gain (0x4c84);
+//   - pitch: the detunes are 1/128 semitones (sceSdNote2Pitch's fine unit), a bend is value x the split's bend range
+//     (low for a downward bend, high for an upward one) >> 13 in the same unit (0x479c);
+//   - the sample's group (+14) cuts the channel's sounding voices of that group (0x70b4), its priority (+15) orders
+//     voice stealing (0x6d50).
+// The key-follow pairs and velocity cross-fades are not applied: every one of tbg2's banks has them neutral (all
+// key-follow amounts 0, no cross-fade bits).
 #pragma once
 
 #include <cstdint>
@@ -45,24 +54,26 @@ public:
     struct Sample {
         uint16_t vag = 0;
         uint8_t vel_low = 0, vel_high = 127, base_note = 60, volume = 127;
-        int8_t detune = 0, pan = 0;  // pan: -64..63 around the centre (sample pan 64 = centre)
+        int8_t detune = 0, pan = 64;  // detune in 1/128 semitones; pan as stored (64 the centre)
+        uint8_t group = 0, priority = 0;  // +14 (0: none), +15
         uint16_t adsr1 = 0x000f, adsr2 = 0x1fc0;
         uint8_t spu_attr = 0x0f;  // +41, as MODHSYN applies it at key-on (Voice::attr)
     };
     struct SampleSet {
+        uint8_t curve = 0;  // the velocity curve (+0): low nibble the shape (velocity_curve), high nibble a user table
         uint8_t vel_low = 0, vel_high = 127;
         std::vector<uint16_t> samples;
     };
     struct Split {
         uint16_t sample_set = 0;
         uint8_t low = 0, high = 127, volume = 127;
-        int8_t pan = 0, transpose = 0, detune = 0;
-        uint16_t bend_low = 0, bend_high = 0;
+        int8_t pan = 64, transpose = 0, detune = 0;  // as stored
+        uint16_t bend_low = 0, bend_high = 0;  // the full bend down / up, in 1/128 semitones (tbg2: 0x100, 2 semitones)
     };
     struct Program {
         bool present = false;
         uint8_t volume = 127;
-        int8_t pan = 0, transpose = 0, detune = 0;
+        int8_t pan = 64, transpose = 0, detune = 0;  // as stored
         std::vector<Split> splits;
     };
 
@@ -73,11 +84,16 @@ public:
     struct Voice {
         uint32_t bd_offset = 0;
         uint16_t pitch = 0, vol_l = 0, vol_r = 0, adsr1 = 0, adsr2 = 0;
+        uint16_t level = 0;  // the module's voice level (+0x16) before the pan: vol_l/vol_r = level x gain >> 7
+        uint8_t pan = 64;    // the summed sample/split/program pan, 0..127 (+0x1e), the channel's pan still to add
         unsigned note = 0;
         uint8_t attr = 0x0f;  // the sample's SPU attribute: dry L/R (bits 0/1), effect send L/R (2/3), core (4/5)
+        uint8_t group = 0, priority = 0;
+        uint16_t bend_low = 0, bend_high = 0;  // the split's
     };
     // The voices a note-on starts: every split covering the note, every sample of its set covering the velocity.
-    // `pan` 0..127 (64 the centre), `volume` 0..127 the caller's, `cents` an added pitch offset.
+    // `pan` the channel's, 64 the centre (it may go past 0..127: the module clamps it to -0xbf..0x3f about the
+    // centre), `volume` 0..127 the caller's, `cents` an added pitch offset.
     std::vector<Voice> note_on(unsigned program, unsigned note, unsigned velocity, int pan, unsigned volume, int cents) const;
 
     std::vector<Vag> vags;
@@ -89,6 +105,20 @@ public:
 
 // The SPU2 pitch register for a sample recorded at `rate` Hz played `cents` away from its own note.
 uint16_t pitch_for(uint32_t rate, double cents);
+
+// MODHSYN's velocity curves (0x91a4, table at 0xbb78), by the low nibble: 0 linear, 1 128 - v, 2 v^2/127 (at least
+// 1), 3 128 - that, 4 128 - (128 - v)^2/127, 5 (128 - v)^2/127, 6-9 as 0-3, 10 and up linear. Velocity 0 counts as 1.
+unsigned velocity_curve(unsigned velocity, unsigned curve);
+
+// MODHSYN's pan law (0x4c84): `pan` the voice's summed pan (0..127), `channel` the channel's pan about the centre.
+// The gains are 0..128 (128 full) for the left and right.
+struct PanGains {
+    uint8_t left = 128, right = 128;
+};
+PanGains pan_gains(int pan, int channel);
+
+// A bend (-8192..8191) in 1/128 semitones, through the split's ranges (0x479c).
+int bend_fine(int bend, uint16_t low, uint16_t high);
 
 // Chunk helpers shared by the HD and SQ readers: a chunk at `offset` whose type is `type` ("Vers", "Head", ...).
 bool scei_chunk_is(std::span<const uint8_t> data, size_t offset, const char type[5]);

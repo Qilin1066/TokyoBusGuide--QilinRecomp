@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <thread>
+#include <vector>
 
 #include "qilin/rt/report.hpp"
 #include "sound_pcm.hpp"
@@ -240,6 +241,12 @@ Snd2Server::Instance* Snd2Server::find(uint32_t handle) {
     return nullptr;
 }
 
+Snd2Server::Instance* Snd2Server::find_id(int id) {
+    for (auto& in : instances_)
+        if (in->id == id) return in.get();
+    return nullptr;
+}
+
 int Snd2Server::instance_state(uint32_t handle) const {
     for (unsigned i = 0; i < kSlots; ++i)
         if (rd16(status_, 4 * i) == handle && status_[4 * i + 2] == 1) return 1;
@@ -280,7 +287,13 @@ void Snd2Server::tick() {
     // Voices that ended are free again.
     Spu2& spu = sys_.spu();
     for (OwnedVoice& v : voices_)
-        if (v.owner >= 0 && v.started != now_ && !spu.voice_on(v.core, v.voice)) v.owner = -1;  // (key-on is taken at the next sample)
+        if (v.owner >= 0 && !v.pending && v.started != now_ && !spu.voice_on(v.core, v.voice)) free_voice(v);  // (key-on is taken at the next sample)
+    // Voices waiting for the one they took to be quiet.
+    for (OwnedVoice& v : voices_) {
+        if (!v.pending || spu.envelope(v.core, v.voice) >= 1000) continue;
+        key_on(v);
+        if (Instance* owner = find_id(v.owner)) apply(*owner);
+    }
     // Instances: volume fades, sequences, ends.
     for (auto& inp : instances_) {
         Instance& in = *inp;
@@ -504,7 +517,7 @@ void Snd2Server::play_se(unsigned port_no, unsigned se, unsigned volume, unsigne
     in->group = (entry[5] + port.group_base) & 0xff;
     in->pan = static_cast<int>(pan);
     in->base_volume = entry[4] * volume / 127;
-    in->chvol.fill(100), in->expr.fill(127), in->chpan.fill(64);
+    in->chvol.fill(127), in->expr.fill(127), in->chpan.fill(64);
     wr16(status_, 4 * slot, static_cast<uint16_t>(handle));
     status_[4 * slot + 2] = 1;
     dirty_ = true;
@@ -547,66 +560,134 @@ void Snd2Server::play_se(unsigned port_no, unsigned se, unsigned volume, unsigne
     }
 }
 
+void Snd2Server::free_voice(OwnedVoice& v) {
+    v.owner = -1, v.pending = false, v.released = false;
+    v.freed = ++order_;
+}
+
+void Snd2Server::key_on(OwnedVoice& v) {
+    Spu2& spu = sys_.spu();
+    v.pending = false;
+    v.started = now_, v.on_order = ++order_;
+    const auto id = static_cast<uint16_t>(v.core | v.voice << 1);
+    spu.set_param(static_cast<uint16_t>(Spu2::kAdsr1 << 8 | id), v.adsr1);
+    spu.set_param(static_cast<uint16_t>(Spu2::kAdsr2 << 8 | id), v.adsr2);
+    spu.set_addr(static_cast<uint16_t>(Spu2::kSsa << 8 | id), v.ssa);
+    // MODHSYN's key-on (0x4268): the voice's dry and effect sends from the sample's attribute (bits 0-3: dry
+    // left, dry right, effect left, effect right). They were all the init's VMIXEL/VMIXER: every note of the
+    // module's went to the reverb, the samples the game made dry too (tbg2's banks: 253 dry, 362 both, 19 wet).
+    const uint32_t bit = 1u << v.voice;
+    auto send = [&](Spu2::Switch sw, unsigned on) {
+        const auto reg = static_cast<uint16_t>(sw << 8 | v.core);
+        spu.set_switch(reg, on ? spu.get_switch(reg) | bit : spu.get_switch(reg) & ~bit);
+    };
+    send(Spu2::kVmixL, v.attr & 1u), send(Spu2::kVmixR, v.attr & 2u);
+    send(Spu2::kVmixEL, v.attr & 4u), send(Spu2::kVmixER, v.attr & 8u);
+    if (spu.tracing()) spu.trace("snd2 note c%u v%u note %u attr 0x%02x", v.core, v.voice, v.note, v.attr);
+    spu.set_switch(static_cast<uint16_t>(Spu2::kKon << 8 | v.core), bit);
+}
+
 void Snd2Server::start_note(Instance& in, unsigned program, unsigned note, unsigned velocity, unsigned ch) {
     const Bank* bank = banks_[in.bank].get();
     if (!bank || !bank->hd) return;
-    const int pan = std::clamp(in.pan + in.chpan[ch] - 64, 0, 127);
-    const auto voices = bank->hd->note_on(program, note, velocity, pan, 127, 0);
+    // The channel's pan is added per voice when the volumes are written (apply), as the module does (0x4c84).
+    const auto voices = bank->hd->note_on(program, note, velocity, 64, 127, 0);
     Spu2& spu = sys_.spu();
+    const uint16_t kKoffGroup = 0xc021;  // MODHSYN's ADSR2 for a cut: sustain and release at once (0x70b4, 0x6568)
     for (const HdBank::Voice& hv : voices) {
-        // MODHSYN (0x6cac): the sample's core (attribute bit 4 core 0, bit 5 core 1), else the core with more free
-        // voices (core 0 on a tie); a free voice there, else the oldest on the sample's cores. (Everything went to
-        // the first free voice: the samples meant for core 1 played on core 0 and its effect.)
-        auto is_free = [&](const OwnedVoice& o) { return o.owner < 0 && !spu.voice_on(o.core, o.voice); };
+        if (spu.tracing()) spu.trace("snd2 note bank %u program %u note %u attr 0x%02x group %u", in.bank, program, note, hv.attr, hv.group);
+        // The sample's group (0x70b4): the channel's voices of the same group are cut (a fast release) and freed.
+        // (Groups were ignored: tbg2's 62 grouped samples rang on over one another.)
+        if (hv.group)
+            for (OwnedVoice& o : voices_) {
+                if (o.owner != in.id || o.channel != ch || o.group != hv.group) continue;
+                if (!o.pending) {
+                    const auto id = static_cast<uint16_t>(o.core | o.voice << 1);
+                    spu.set_param(static_cast<uint16_t>(Spu2::kAdsr2 << 8 | id), kKoffGroup);
+                    if (!o.released) spu.set_switch(static_cast<uint16_t>(Spu2::kKoff << 8 | o.core), 1u << o.voice);
+                }
+                free_voice(o);
+            }
+        // MODHSYN's allocator (0x6cac): the sample's core (attribute bit 4 core 0, bit 5 core 1), else the core with
+        // more free voices (core 0 on a tie); there, the voice freed longest ago.
         const unsigned asked = hv.attr & 0x30u;
-        const bool either = asked == 0 || asked == 0x30u;  // (both bits: as neither)
+        const bool one = asked == 0x10u || asked == 0x20u;
         unsigned cores = asked;
-        if (either) {
+        if (!one) {
             std::array<unsigned, 2> idle{};
-            for (const OwnedVoice& o : voices_) idle[o.core & 1] += is_free(o) ? 1u : 0u;
+            for (const OwnedVoice& o : voices_) idle[o.core & 1] += o.owner < 0 ? 1u : 0u;
             cores = idle[0] < idle[1] ? 0x20u : 0x10u;
         }
-        auto allowed = [&](const OwnedVoice& o, unsigned mask) { return (mask >> (4 + (o.core & 1)) & 1) != 0; };
+        const unsigned allowed = one ? asked : 0x30u;  // (the steals look on both cores for either)
+        auto on = [](const OwnedVoice& o, unsigned mask) { return (mask >> (4 + (o.core & 1)) & 1) != 0; };
         OwnedVoice* v = nullptr;
         for (OwnedVoice& o : voices_)
-            if (allowed(o, cores) && is_free(o)) { v = &o; break; }
-        if (!v)
-            for (OwnedVoice& o : voices_)
-                if (allowed(o, either ? 0x30u : asked) && (!v || o.started < v->started)) v = &o;
-        if (!v) return;  // no voices at all
-        v->owner = in.id, v->channel = ch, v->note = note, v->started = now_;
-        v->pitch = hv.pitch, v->vol_l = hv.vol_l, v->vol_r = hv.vol_r;
-        const auto id = static_cast<uint16_t>(v->core | v->voice << 1);
-        spu.set_param(static_cast<uint16_t>(Spu2::kAdsr1 << 8 | id), hv.adsr1);
-        spu.set_param(static_cast<uint16_t>(Spu2::kAdsr2 << 8 | id), hv.adsr2);
-        spu.set_addr(static_cast<uint16_t>(Spu2::kSsa << 8 | id), bank->bd_address + hv.bd_offset);
-        // MODHSYN's key-on (0x4268): the voice's dry and effect sends from the sample's attribute (bits 0-3: dry
-        // left, dry right, effect left, effect right). They were all the init's VMIXEL/VMIXER: every note of the
-        // module's went to the reverb, the samples the game made dry too (tbg2's banks: 253 dry, 362 both, 19 wet).
-        const uint32_t bit = 1u << v->voice;
-        auto send = [&](Spu2::Switch sw, unsigned on) {
-            const auto reg = static_cast<uint16_t>(sw << 8 | v->core);
-            spu.set_switch(reg, on ? spu.get_switch(reg) | bit : spu.get_switch(reg) & ~bit);
+            if (o.owner < 0 && on(o, cores) && (!v || o.freed < v->freed)) v = &o;
+        // No free voice: the module's steals, core 1's voices first, each core's oldest first.
+        auto by_order = [&](bool pending) {
+            std::vector<OwnedVoice*> list;
+            for (unsigned core : {1u, 0u})
+                for (OwnedVoice& o : voices_)
+                    if (o.owner >= 0 && o.pending == pending && (o.core & 1) == core && on(o, allowed)) list.push_back(&o);
+            std::stable_sort(list.begin(), list.end(), [](const OwnedVoice* x, const OwnedVoice* y) {
+                return (x->core & 1) != (y->core & 1) ? (x->core & 1) > (y->core & 1) : x->on_order < y->on_order;
+            });
+            return list;
         };
-        send(Spu2::kVmixL, hv.attr & 1u), send(Spu2::kVmixR, hv.attr & 2u);
-        send(Spu2::kVmixEL, hv.attr & 4u), send(Spu2::kVmixER, hv.attr & 8u);
-        if (spu.tracing()) spu.trace("snd2 note c%u v%u bank %u program %u note %u attr 0x%02x", v->core, v->voice, in.bank, program, note, hv.attr);
-        spu.set_switch(static_cast<uint16_t>(Spu2::kKon << 8 | v->core), 1u << v->voice);
+        if (!v) {
+            // 0x6d50, over the playing voices: the lowest state (released before held), then the lowest priority not
+            // above the new note's, then the lowest envelope; it is keyed off, the new note keyed on once it is quiet.
+            // (The oldest voice was taken, a held note before a released one.)
+            unsigned best_state = 3, best_priority = hv.priority;
+            int32_t best_env = 0xffff;
+            for (OwnedVoice* o : by_order(false)) {
+                const unsigned state = o->released ? 0u : 2u;
+                const int32_t env = spu.envelope(o->core, o->voice);
+                if (state < best_state) {
+                    if (o->priority > hv.priority) continue;
+                } else if (state != best_state || o->priority > best_priority || (o->priority == best_priority && env >= best_env)) {
+                    continue;
+                }
+                v = o, best_state = state, best_priority = o->priority, best_env = env;
+            }
+            if (v) spu.set_switch(static_cast<uint16_t>(Spu2::kKoff << 8 | v->core), 1u << v->voice);
+        }
+        if (!v) {
+            // 0x6f54: a voice still waiting for its key-on, the lowest priority not above the new note's.
+            unsigned best_priority = hv.priority + 1u;
+            for (OwnedVoice* o : by_order(true))
+                if (o->priority < best_priority) v = o, best_priority = o->priority;
+        }
+        if (!v) continue;  // every voice is a more important note's: the module drops this one
+        v->owner = in.id, v->channel = ch, v->note = note, v->released = false;
+        v->pitch = hv.pitch, v->level = hv.level, v->pan = hv.pan, v->group = hv.group, v->priority = hv.priority;
+        v->bend_low = hv.bend_low, v->bend_high = hv.bend_high;
+        v->ssa = bank->bd_address + hv.bd_offset, v->adsr1 = hv.adsr1, v->adsr2 = hv.adsr2, v->attr = hv.attr;
+        v->on_order = ++order_;
+        // The tick keys a voice on only once its envelope is under 1000 (0x393c): a stolen voice first releases.
+        if (spu.envelope(v->core, v->voice) < 1000) key_on(*v);
+        else v->pending = true;
     }
     apply(in);
 }
 
 void Snd2Server::key_off(Instance& in, unsigned ch, unsigned note) {
-    for (OwnedVoice& v : voices_)
-        if (v.owner == in.id && v.channel == ch && (note > 0x7f || v.note == note))
-            sys_.spu().set_switch(static_cast<uint16_t>(Spu2::kKoff << 8 | v.core), 1u << v.voice);
+    for (OwnedVoice& v : voices_) {
+        if (v.owner != in.id || v.channel != ch || (note <= 0x7f && v.note != note) || v.released) continue;
+        if (v.pending) {
+            free_voice(v);  // (0x5de4: one not keyed on yet is freed)
+            continue;
+        }
+        sys_.spu().set_switch(static_cast<uint16_t>(Spu2::kKoff << 8 | v.core), 1u << v.voice);
+        v.released = true;
+    }
 }
 
 void Snd2Server::stop_instance(Instance& in) {
     for (OwnedVoice& v : voices_)
         if (v.owner == in.id) {
-            sys_.spu().set_switch(static_cast<uint16_t>(Spu2::kKoff << 8 | v.core), 1u << v.voice);
-            v.owner = -1;
+            if (!v.pending) sys_.spu().set_switch(static_cast<uint16_t>(Spu2::kKoff << 8 | v.core), 1u << v.voice);
+            free_voice(v);
         }
     if (in.pcm >= 0 && pcm_) pcm_->close(static_cast<uint32_t>(in.pcm));
     in.pcm = -1;
@@ -625,15 +706,23 @@ void Snd2Server::apply(Instance& in) {
     }
     Spu2& spu = sys_.spu();
     const double inst = std::clamp(in.volume, 0.0, 127.0) / 127 * in.base_volume / 127 * fader;
+    // The module's channel volume and expression are 0..128 (v x 128 / 127; a fresh channel is at 128, the full
+    // level: it was 100 here, and 27 of tbg2's sequences start a channel without setting it).
+    auto cc = [](unsigned v) { return std::min(v, 127u) * 128 / 127; };
     for (OwnedVoice& v : voices_) {
-        if (v.owner != in.id) continue;
-        const double ch = in.chvol[v.channel] / 127.0 * in.expr[v.channel] / 127.0;
-        double l = v.vol_l * inst * ch, r = v.vol_r * inst * ch;
+        if (v.owner != in.id || v.pending) continue;
+        const uint32_t level = cc(in.chvol[v.channel]) * cc(in.expr[v.channel]) * v.level >> 14;  // (0x49ac)
+        // The pan with the channel's as it is now (0x4c84; a pan change moved only notes started after it).
+        const int chpan = std::max(int(in.chpan[v.channel]) - 64, -63) + in.pan - 64;
+        const PanGains g = pan_gains(v.pan, chpan);
+        double l = std::min(level * g.left >> 7, 0x3fffu) * inst, r = std::min(level * g.right >> 7, 0x3fffu) * inst;
         if (mono_) l = r = (l + r) / 2;
         const auto id = static_cast<uint16_t>(v.core | v.voice << 1);
         spu.set_param(static_cast<uint16_t>(Spu2::kVolL << 8 | id), static_cast<uint16_t>(std::lround(std::min(l, 16383.0))));
         spu.set_param(static_cast<uint16_t>(Spu2::kVolR << 8 | id), static_cast<uint16_t>(std::lround(std::min(r, 16383.0))));
-        const double cents = in.cents + in.bend[v.channel] / 8192.0 * 200;  // a bend range of 2 semitones
+        // The bend through the split's ranges (it was 2 semitones each way for every split; tbg2 has 12 that bend
+        // only up, by 24).
+        const double cents = in.cents + bend_fine(in.bend[v.channel], v.bend_low, v.bend_high) * 100.0 / 128;
         spu.set_param(static_cast<uint16_t>(Spu2::kPitch << 8 | id),
                       static_cast<uint16_t>(std::clamp(std::lround(v.pitch * std::exp2(cents / 1200)), 0l, 0x3fffl)));
     }

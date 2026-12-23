@@ -58,13 +58,26 @@ public:
 
 private:
     struct Instance;
+    // MODHSYN's voice (0x66ec): free (owner < 0, in the order freed), waiting for its key-on (pending: the voice it
+    // took is still above 1000 of envelope, 0x393c), or playing: held, or released by its note-off.
     struct OwnedVoice {
         unsigned core = 0, voice = 0;
         int owner = -1;  // instance id
         unsigned channel = 0, note = 0;
-        uint16_t pitch = 0, vol_l = 0, vol_r = 0;
-        uint64_t started = 0;
+        uint16_t pitch = 0, level = 0;
+        uint8_t pan = 64, group = 0, priority = 0;
+        uint16_t bend_low = 0, bend_high = 0;
+        bool pending = false, released = false;
+        uint64_t started = 0;  // the key-on's tick
+        uint64_t on_order = 0; // the order of key-ons (the module's playing lists are in that order)
+        uint64_t freed = 0;    // the order it was freed in (the allocator takes the one freed longest ago)
+        // For the key-on once the voice is quiet.
+        uint32_t ssa = 0;
+        uint16_t adsr1 = 0, adsr2 = 0;
+        uint8_t attr = 0x0f;
     };
+    void key_on(OwnedVoice& v);
+    void free_voice(OwnedVoice& v);
     class SeqSink;
 
     void command(const uint32_t*& w, const uint32_t* end);
@@ -77,6 +90,7 @@ private:
     void key_off(Instance& in, unsigned channel, unsigned note);
     void apply(Instance& in);
     Instance* find(uint32_t handle);
+    Instance* find_id(int id);
     uint32_t spu_alloc(uint32_t bytes);
     void spu_free(uint32_t address);
     void set_effect(unsigned core, unsigned mode, int16_t dl, int16_t dr, unsigned delay, unsigned feedback);
@@ -117,6 +131,7 @@ private:
     std::vector<std::unique_ptr<Instance>> instances_;
     int next_instance_ = 1;
     uint64_t now_ = 0;  // ticks
+    uint64_t order_ = 0;  // key-ons and frees, in order
     bool mono_ = false;
     struct Block {
         uint32_t address, size;
