@@ -1,6 +1,7 @@
 // Actual SDL callbacks run concurrently with producers; ctest bounds hangs.
 #include "qilin/host/audio.hpp"
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <string>
@@ -8,16 +9,23 @@
 #include <vector>
 int main() {
     using qilin::host::AudioOut;
-    // The stats from now on, added up: over at least `least_ms`, then until the device has called back,
-    // at most 5 s more. (A fixed wait failed under load: the device's thread can get no time for 100 ms
-    // and more, so the callbacks read 0. Nothing is pushed here: the pushes are counted, and pushing
-    // with no callback for a second would take the device for lost.)
-    const auto stats_after = [](AudioOut& out, unsigned least_ms) {
+    // The stats from now on, added up: over at least `least_ms`, then until the device has called back (and, with
+    // `want_pushes`, the game has pushed), for at most 5 s more. (A fixed wait failed under load: the device's
+    // thread can get no time for 100 ms and more, so the callbacks read 0. Nothing is pushed here: the pushes are
+    // counted, and pushing with no callback for a second would take the device for lost.) Only time the process
+    // ran counts: each look counts for at most 50 ms, so a machine that stops the whole process for seconds (paging
+    // it out under memory pressure: every thread, the device's too, gets nothing) can't use up the wait in one
+    // sleep and end it with nothing seen. ctest's TIMEOUT still bounds a real hang.
+    const auto stats_after = [](AudioOut& out, unsigned least_ms, bool want_pushes = false) {
         AudioOut::Stats total{};
         double queued_ms = 0;
-        const uint64_t start = SDL_GetTicksNS(), least = uint64_t(least_ms) * 1'000'000, most = least + 5'000'000'000;
-        for (uint64_t waited = 0; waited < least || (total.callbacks == 0 && waited < most); waited = SDL_GetTicksNS() - start) {
+        const uint64_t least = uint64_t(least_ms) * 1'000'000, most = least + 5'000'000'000;
+        uint64_t ran = 0, last = SDL_GetTicksNS();
+        while (ran < least || ((total.callbacks == 0 || (want_pushes && total.pushes == 0)) && ran < most)) {
             SDL_Delay(10);
+            const uint64_t now = SDL_GetTicksNS();
+            ran += std::min<uint64_t>(now - last, 50'000'000);
+            last = now;
             const auto s = out.take_stats();
             queued_ms += s.average_ms * s.pushes;
             total.max_ms = s.max_ms > total.max_ms ? s.max_ms : total.max_ms;
@@ -80,7 +88,7 @@ int main() {
         std::vector<int16_t> samples(160 * 2, 1000);
         std::atomic<bool> stop{false};
         std::string note;
-        std::atomic<bool> early{false}, replaced{false};
+        std::atomic<bool> early{false}, replaced{false}, gave_up{false};
         // keep_playing is the pushing thread's, as in the game.
         std::thread producer([&] {
             for (int i = 0; i < 240 && note.empty(); ++i) {  // 1.2 s of a live device
@@ -99,14 +107,16 @@ int main() {
             const bool playing_again = note.find("playing again") != std::string::npos;
             out.take_stats();  // (before it is said: the replacement's stats from here)
             replaced.store(playing_again);
+            gave_up.store(!playing_again);
             while (!stop.load()) {
                 out.push(samples.data(), 160, 32000);
                 SDL_Delay(5);
             }
         });
-        SDL_Delay(100);
-        for (int i = 0; i < 700 && !early.load() && !replaced.load(); ++i) SDL_Delay(10);
-        const auto stats = replaced.load() ? stats_after(out, 300) : AudioOut::Stats{};
+        // Until the producer has its answer (its own loops count pushes, not time: a stalled machine slows
+        // them, it doesn't cut them short), and the new device's calls and pushes after it.
+        while (!early.load() && !replaced.load() && !gave_up.load()) SDL_Delay(10);
+        const auto stats = replaced.load() ? stats_after(out, 300, true) : AudioOut::Stats{};
         stop.store(true);
         producer.join();
         if (early.load()) {

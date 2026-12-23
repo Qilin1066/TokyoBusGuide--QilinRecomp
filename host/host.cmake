@@ -260,7 +260,7 @@ function(qilin_host_tests game)
     add_executable(qilin_audio_callback_test ${dir}/tests/audio_callback_test.cpp)
     target_link_libraries(qilin_audio_callback_test PRIVATE qilin_host_${game} SDL3::SDL3-static qilin_warnings)
     add_test(NAME qilin_audio_callback_test COMMAND qilin_audio_callback_test)
-    set_tests_properties(qilin_audio_callback_test PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy;SDL_AUDIO_DEVICE_SAMPLE_FRAMES=128" TIMEOUT 40)
+    set_tests_properties(qilin_audio_callback_test PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy;SDL_AUDIO_DEVICE_SAMPLE_FRAMES=128" TIMEOUT 90)
     # The sound output with no sound system, then one, and a device that stops
     # taking sound: none of it stops the program (it picks SDL's drivers itself).
     add_executable(qilin_audio_out_test ${dir}/tests/audio_out_test.cpp)

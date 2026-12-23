@@ -1,7 +1,7 @@
 # host: the shared files' SHA-256 (LF line ends). Written by tools/shared/sync.py --record in the group's master.
 e68b996ab4c333e667b1fa04b8f36cf45189ae5dddd900af22805d39b4f5d071  docs/shared-code.md
 2dfc5cedf432e409a572d52c368c496ddb2dbc3fda792cca5f77d0432b3efd5b  host/THIRD_PARTY.md
-8358ec43bbaf340da8dfe73ef8ba24688fa2632c4fc3d1857e4217b45e4ecb26  host/host.cmake
+91e0ec172d54541fbaf7ed7ca351aa6a95517b856cb99c964fe64df27ceb8869  host/host.cmake
 0e0c33d7c0a060989fac34881db4cb79e83fe01aa62337797ba68a0e35c3dc3a  host/include/qilin/host/analog.hpp
 43c097094be3580cc6b15e118a462499fc8eb72e1575015cd1d6d75e87f8620a  host/include/qilin/host/audio.hpp
 91221e4732efccb4659d8edce222345b23e7a46e736a0177012c3039b0f38f34  host/include/qilin/host/audio_pacer.hpp
@@ -51,7 +51,7 @@ cb4b89ef61d68650bd073f7738ae66a11d26070d5aa0cc53cf9c78db78a81e45  host/src/post.
 ac95f26f3057cb98cec37d66701abf5119637f7810e611355212778da385e204  host/src/smaa/smaa_spirv.inc
 cf4d0801d3ce317e0b5790b366a8f0b5c766a4b5e1521052e43cc00e4c64db5b  host/src/vulkan.cpp
 8e06db9c0b7b1b97dcd977b1ab8f878496835059c333eca2745117c4a3600bdb  host/tests/analog_test.cpp
-f1a9f674d515fdb3158b43e1a24afe882643109fc7e98dd3a82a4bdc065578e5  host/tests/audio_callback_test.cpp
+aa287313f08b1987e9b8d04f850d9db5ec88dbdb66b90b3e747740932b2fec93  host/tests/audio_callback_test.cpp
 e550d31be820cc5c2d4b9afe2324c904a0f7bbc3f815b26bfc4e96c17915a2e8  host/tests/audio_out_test.cpp
 79457fa041bdba93223a5fefd2467da51a552f9a317484d1290521d735f583e3  host/tests/cache_file_test.cpp
 4b48c49caf1375d146d5d5b5a99b0ea321b7453d62ea06c6197a6f3176581418  host/tests/capture_test.cpp
