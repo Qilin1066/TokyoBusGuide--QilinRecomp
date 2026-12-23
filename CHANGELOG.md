@@ -4,6 +4,56 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- Texture packs work: with "Save the textures drawn" on, textures are saved to `textures/dump`; PNGs of the same name
+  in `textures/load` replace them, with mipmaps. Both ticks apply at once from the Picture page, and Reload reads
+  `textures/load` again.
+- Android: Stop ends a disc copy or build under way and removes what it made so far; "Remove a game from this device"
+  frees a game's disc copy and build and keeps its saves. The game builds several times faster, compiling as many files
+  at once as the device's cores and free memory allow; the device stays awake for a build with the screen off, and the
+  app asks to show its progress notification.
+- RecompLauncher: render resolution for both games, and aspect ratio for Tokyo Bus Guide, can be set from the frontend.
+
+### Fixed
+
+- The screen goes black when the game switches its display off (loading screens) instead of keeping the last picture.
+- GPU renderer: glow and light effects drawn from textures are full brightness (they were half as bright); lines are
+  drawn pixel-exact and keep their thickness at 2x-4x; overlapping alpha-tested sprites draw in the right order.
+- The "Graphics device" choice (`[display] gpu`) is used; the game always took the best device.
+- Ticking Original on the Picture page also draws as far as the console did; unticking it brings your draw distance
+  back.
+- Steering wheels: a steering range larger than the wheel's rotation (a 270-degree wheel left at 540) reaches the bus's
+  full lock at the wheel's stops; it reached half. Lowering the rotation on the Wheel page lowers the range with it.
+- Wheel page: bindings name their device after a restart (or say it isn't connected); combined pedals show the brake
+  side's dead zones; the pedal dead-zone sliders stop at 45%, the most that is applied; Tokyo Bus Guide 2's paddle
+  buttons are hidden when the wheel plays as the controller. Closing the menu while the page waited for "Find it" or
+  "Bind" no longer takes what you turn or press while driving as the binding.
+- Byte and halfword writes to the interrupt, DMA-status, timer-mode and GS CSR registers no longer clear or toggle the
+  register's other flags; a thread woken by an interrupt while another thread spins runs at once, as on the console.
+- A crash on the VIF1 or GS thread, or in a small function on Windows, is reported with the game's call chain instead
+  of ending silently or naming one frame.
+- Memory card saves survive a power cut right after saving (macOS too, where the drive's cache held them back), and the
+  saves' history copies are flushed as well. A save folder opened in Finder or Explorer no longer shows the game their
+  extra files (`.DS_Store`, `Thumbs.db`, ...), and the game can delete that save again. A format cut short by closing
+  the game is undone at the next start instead of leaving the card looking empty.
+- Disc images whose files have no ";1" version open. `.cue` sheets whose lines end in a lone carriage return, or that
+  use `PREGAP`, `POSTGAP`, `SONGWRITER` or `CDTEXTFILE`, are read instead of refused; a sheet whose `.bin` is missing
+  says so, instead of saying the file isn't a PlayStation 2 disc image. `qilin extract` from a `.cue` no longer empties
+  the disc image when `--out` names the sheet's track file.
+- Reverb sounds cleaner: it is resampled through a 39-tap low-pass filter instead of averaging samples. The highest
+  voice pitches are exact (the step's top is 0x4000).
+- Tokyo Bus Guide 2: sounds and streamed music played on a sound port follow that port's own volume fades; a sound bank
+  that can't be read from the disc is reported to the game instead of stopping the program.
+- Android: a saved troubleshooting log no longer ends with part of an older log it replaced; a device without a file
+  picker says so instead of closing the app; changing the language or font size no longer restarts a game being played;
+  copy progress shows how much of the whole is done.
+- Windows: `Play Tokyo Bus Guide.bat` and `Update Tokyo Bus Guide.bat` no longer stop at every start when a
+  remembered-disc file was left empty; they ask for the disc again.
+- Release notes list every download whichever workflow makes the release, and no longer say `.bin`/`.cue` images can't
+  be used. Only `v<number>` tags start release builds.
+- Development: `TOKYOBUS_TRACE=<first>-<last>` writes `trace.bin`; it did nothing before.
+
 ## [0.2.4] - 2026-12-22
 
 - Expand PS2 disc compatibility and graphics settings.
