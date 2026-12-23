@@ -13,13 +13,22 @@ All notable changes to this project are recorded here. The format follows [Keep 
   frees a game's disc copy and build and keeps its saves. The game builds several times faster, compiling as many files
   at once as the device's cores and free memory allow; the device stays awake for a build with the screen off, and the
   app asks to show its progress notification.
-- RecompLauncher: render resolution for both games, and aspect ratio for Tokyo Bus Guide, can be set from the frontend.
+- Tokyo Bus Guide 2 in widescreen: the streets seen wider, the HUD and menus kept in shape, and the mirror and the
+  boarding view's three panels in their frames with the 4:3 pictures in them. Its aspect ratio is in the settings
+  menu and RecompLauncher, as the first game's.
+- RecompLauncher: render resolution for both games, and aspect ratio for both games, can be set from the frontend.
 - Development: `TOKYOBUS_HEADLESS=gpu` (and `run_smoke.ps1 -Headless -Gpu`) runs a game on the GPU renderer with no
   window, its pictures read back for the shots, at about the window's speed.
 - Development: `TOKYOBUS_SHOT_RAM=1` also saves the console's memory at each `TOKYOBUS_SHOT_AT` picture, beside its shot.
 
 ### Fixed
 
+- Tokyo Bus Guide in widescreen: the boarding view's panels stay in their frames. The left panel had a black strip
+  and the inside view spilled past its frame; each panel's view is now drawn as at 4:3 and placed with its frame.
+- Widescreen: 2D the games slide in from beyond the screen's edge no longer shows in the side bars.
+- VU translation: an `fsset` while an FMAC op's flags are still on their way no longer loses that op's sticky bits;
+  a status or clip read after an `fsset`/`fcset` sees it even with an older flag write still on its way; and a
+  status read sees the divider's I/D bits as soon as Q lands. Neither game's programs change.
 - Tokyo Bus Guide: polygons crossing the screen's edges and the near plane are clipped again. VU1's clipper reads each
   new corner's clip code back with `fcset 0; fcget` three cycles after the clip test, so the test's result lands after
   the clear; the translation applied the clear last and read 0, and nothing was ever clipped. The street, the bus stop
