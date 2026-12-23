@@ -21,6 +21,12 @@ Files: `recomp/src/{iso,cnf,ps2elf,identify,irx,command,main}.*`, `recomp/tests/
     characters or `/`, multi-extent files, extended attribute records, directories of size 0 or > 16 MiB, directory
     loops, nesting deeper than 32, files or directories outside the volume, duplicate paths, reads past a file's or the
     image's end.
+  - **CUE sheets** (`runtime/include/qilin/disc_image_path.hpp`, shared with the game's CD/DVD service): one `FILE`
+    (`BINARY`), `TRACK 01` in `MODE1/2048`, `MODE1/2352` or `MODE2/2352`, `INDEX 01` (an `INDEX 00` before it: a stored
+    pregap, skipped). Lines may end in CR LF, LF or a lone CR. `REM`, `TITLE`, `PERFORMER`, `SONGWRITER`, `CATALOG`,
+    `FLAGS`, `ISRC`, `CDTEXTFILE`, `PREGAP` and `POSTGAP` (gaps not in the file) are ignored; anything else is refused.
+    `qilin identify` says when a sheet is unusable or its track file is missing (not "not a PS2 disc image"), and
+    `qilin extract` never writes over the sheet or its track file.
   - **Trimmed images** are accepted: if the image holds fewer sectors than the volume says, `truncated()` is true and
     `readable(entry)` tells which files lie (partly) past the end; reading them fails loudly.
 - **cnf.hpp** (`parse_system_cnf`): `KEY = VALUE` lines; BOOT2 required and on `cdrom0:`; gives the ELF's disc path

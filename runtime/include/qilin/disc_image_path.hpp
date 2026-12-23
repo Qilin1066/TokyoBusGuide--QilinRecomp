@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <expected>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -67,18 +68,25 @@ inline std::expected<ImageFile, std::string> image_file(const std::filesystem::p
     if (ec || size > 64 * 1024) return std::unexpected("can't read the CUE sheet or it is larger than 64 KiB");
     std::ifstream sheet(chosen, std::ios::binary);
     if (!sheet) return std::unexpected("can't open the CUE sheet");
+    // The whole sheet, then its lines: CR LF, LF, or a lone CR (a sheet written by classic Mac tools) end a line.
+    std::string text((std::istreambuf_iterator<char>(sheet)), std::istreambuf_iterator<char>());
+    if (sheet.bad()) return std::unexpected("can't read the CUE sheet");
+    if (text.starts_with("\xef\xbb\xbf")) text.erase(0, 3);
+    if (text.find('\0') != std::string::npos) return std::unexpected("the CUE sheet contains a NUL byte");
+    std::replace(text.begin(), text.end(), '\r', '\n');
+    std::istringstream lines(text);
     ImageFile result;
     bool index = false;
     std::optional<uint64_t> pregap;
     std::string line;
-    for (bool first = true; std::getline(sheet, line); first = false) {
-        if (first && line.starts_with("\xef\xbb\xbf")) line.erase(0, 3);
-        if (line.find('\0') != std::string::npos) return std::unexpected("the CUE sheet contains a NUL byte");
+    while (std::getline(lines, line)) {
         std::istringstream words(line);
         std::string tag;
         if (!(words >> tag)) continue;
         tag = cue_upper(std::move(tag));
-        if (tag == "REM" || tag == "TITLE" || tag == "PERFORMER" || tag == "CATALOG" || tag == "FLAGS" || tag == "ISRC")
+        // PREGAP and POSTGAP describe silence or gaps that are not in the file: the data's place is the same.
+        if (tag == "REM" || tag == "TITLE" || tag == "PERFORMER" || tag == "SONGWRITER" || tag == "CATALOG" || tag == "FLAGS" ||
+            tag == "ISRC" || tag == "CDTEXTFILE" || tag == "PREGAP" || tag == "POSTGAP")
             continue;
         if (tag == "FILE") {
             if (!result.path.empty()) return std::unexpected("the CUE sheet must name one binary file");
@@ -119,7 +127,6 @@ inline std::expected<ImageFile, std::string> image_file(const std::filesystem::p
             return std::unexpected("unsupported CUE directive: " + tag);
         }
     }
-    if (sheet.bad()) return std::unexpected("can't read the CUE sheet");
     if (!index) return std::unexpected("the CUE sheet needs a FILE, TRACK 01 and INDEX 01");
     return result;
 }

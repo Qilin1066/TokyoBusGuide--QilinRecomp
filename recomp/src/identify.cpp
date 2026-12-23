@@ -3,6 +3,7 @@
 #include <format>
 #include <stdexcept>
 
+#include "qilin/disc_image_path.hpp"
 #include "qilin/path.hpp"
 #include "sha256.hpp"
 
@@ -128,6 +129,23 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
     if (!folder && !std::filesystem::is_regular_file(input, ec)) {
         r.message = "There is no file there. Choose your disc image (.iso, raw .bin or single-track .cue)." + for_what;
         return r;
+    }
+    // A .cue sheet is only a description: what it says wrong, or the track file it names missing, is said as such (not
+    // "this isn't a PlayStation 2 disc image", which sent players looking for another dump).
+    if (!folder) {
+        const auto sheet = disc_sectors::image_file(input);
+        if (!sheet) {
+            r.detail = sheet.error();
+            r.message = "This .cue sheet can't be used: " + sheet.error() + ". Choose the disc image itself (.iso or .bin), or a .cue "
+                        "that describes one data track." + for_what;
+            return r;
+        }
+        if (sheet->path != input && !std::filesystem::is_regular_file(sheet->path, ec)) {
+            r.detail = "the CUE sheet's track file " + utf8_path(sheet->path) + " is missing";
+            r.message = "This .cue sheet names " + utf8_path(sheet->path.filename()) + ", which isn't where the sheet says. Keep the .cue "
+                        "and its track file together, or choose the track file itself." + for_what;
+            return r;
+        }
     }
 
     std::unique_ptr<disc::Disc> d;

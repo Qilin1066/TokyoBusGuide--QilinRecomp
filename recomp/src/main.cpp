@@ -8,12 +8,14 @@
 #include <fstream>
 #include <print>
 #include <string>
+#include <vector>
 
 #include "command.hpp"
 #include "identify.hpp"
 #include "irx.hpp"
 #include "out_file.hpp"
 #include "qilin/command_line.hpp"
+#include "qilin/disc_image_path.hpp"
 #include "qilin/path.hpp"
 // Parts C and E: include the header declaring your command here.
 #include "ee_lift.hpp"
@@ -120,12 +122,21 @@ int cmd_extract(const Args& a) {
     const disc::Entry& e = disc->get(a.at(1));
     if (!disc->readable(e)) throw std::runtime_error(e.path + " lies past the end of the trimmed image");
     const std::filesystem::path out = native_path(a.option("out").value_or(e.path.substr(e.path.rfind('/') + 1)));
-    // Opening the output empties it: never the disc image being read (nor, from a folder, the file itself).
+    // Opening the output empties it: never the disc image being read (nor, from a folder, the file itself; nor, from a
+    // .cue sheet, the sheet or the track file it names, which is where the bytes are).
     {
-        std::error_code ec;
-        const std::filesystem::path source = disc->is_image() ? native_path(a.at(0)) : disc->host_path(e);
-        if (std::filesystem::equivalent(out, source, ec))
-            throw std::runtime_error("won't write " + utf8_path(out) + ": it is what " + e.path + " is read from (give another --out)");
+        std::vector<std::filesystem::path> sources;
+        if (disc->is_image()) {
+            sources.push_back(native_path(a.at(0)));
+            if (const auto image = disc_sectors::image_file(native_path(a.at(0)))) sources.push_back(image->path);
+        } else {
+            sources.push_back(disc->host_path(e));
+        }
+        for (const std::filesystem::path& source : sources) {
+            std::error_code ec;
+            if (std::filesystem::equivalent(out, source, ec))
+                throw std::runtime_error("won't write " + utf8_path(out) + ": it is what " + e.path + " is read from (give another --out)");
+        }
     }
     std::FILE* f = open_file(out, "wb");
     if (!f) throw std::runtime_error("can't create " + utf8_path(out) + ": " + errno_text(errno));

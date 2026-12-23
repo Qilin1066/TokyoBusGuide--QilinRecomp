@@ -494,6 +494,12 @@ void test_folder_and_identify() {
     CHECK(open_game(cue, true).sha256 == g.sha256);
     write(cue, "FILE \"track with spaces.iso BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n");
     CHECK(throws([&] { disc::Disc::open(cue); }));
+    // A sheet whose lines end in a lone CR (classic Mac tools), and one with PREGAP/POSTGAP (gaps not in the file).
+    write(cue, "FILE \"track with spaces.iso\" BINARY\r  TRACK 01 MODE1/2048\r    INDEX 01 00:00:00\r");
+    CHECK(open_game(cue, true).sha256 == g.sha256);
+    write(cue, "FILE \"track with spaces.iso\" BINARY\r\n  TRACK 01 MODE1/2048\r\n    PREGAP 00:02:00\r\n    INDEX 01 00:00:00\r\n"
+               "    POSTGAP 00:02:00\r\n");
+    CHECK(open_game(cue, true).sha256 == g.sha256);
     fs::remove_all(root, ec);
     CHECK(game_by_key("tbg1") && game_by_key("tbg1")->serial == "SLPM-65032");
     CHECK(game_by_sha256("0d4640f3131ad1b778d944bd11bd68bfc9371d195a786363691498f3ef61c834") == game_by_key("tbg2"));
@@ -579,6 +585,18 @@ void test_identify() {
     write(root / "no_cnf.iso", no_cnf.b);
     r = identify(root / "no_cnf.iso", "", games);
     CHECK(r.exit == 2 && r.message.find("no SYSTEM.CNF") != std::string::npos);
+    // A .cue sheet: its track file missing, or the sheet itself unusable, is said as such (exit 2), not as "not a PS2
+    // disc image"; with its track there it is the disc.
+    {
+        std::ofstream(root / "sheet.cue", std::ios::binary) << "FILE \"gone.bin\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n";
+        r = identify(root / "sheet.cue", "", games);
+        CHECK(r.exit == 2 && r.message.starts_with("This .cue sheet names gone.bin, which isn't where the sheet says."));
+        std::ofstream(root / "sheet.cue", std::ios::binary) << "FILE \"good.iso\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n";
+        r = identify(root / "sheet.cue", "", games);
+        CHECK(r.exit == 2 && r.message.starts_with("This .cue sheet can't be used: the CUE track must be MODE1/2048"));
+        std::ofstream(root / "sheet.cue", std::ios::binary) << "FILE \"good.iso\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n";
+        CHECK(identify(root / "sheet.cue", "", games).exit == 0);
+    }
 
     // Trimmed images. Only padding past the end: still the right disc.
     Iso trimmed = make_iso(elf);
