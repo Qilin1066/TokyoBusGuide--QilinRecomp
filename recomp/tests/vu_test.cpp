@@ -149,6 +149,20 @@ void lifter() {
     expect(m.stats.delayed_flag_reads == 1 && m.code.find("f0_mac = mac_;") != std::string::npos, "delayed MAC read");
     expect(m.code.find("vu.mac = mac_;") != std::string::npos && m.code.find("vu.status = status_;") != std::string::npos,
            "the flags written back");
+    // FCSET three cycles after a CLIPW: the judgement lands after the set and fcget reads it alone (tbg1's clipper).
+    // Four cycles after, the judgement has landed and the set replaces it.
+    const auto clip_then_set = [](unsigned gap) {
+        VuProgram c;
+        c.words = {kNopL, up(0xe, 2, 1, 0, 0x1ff)};
+        for (unsigned k = 1; k < gap; ++k) c.words.insert(c.words.end(), {kNopL, kNopU});
+        c.words.insert(c.words.end(), {0x22000000u, kNopU, 0x38010000u, kNopU, kNopL, 0x400002ff, kNopL, kNopU});
+        return vu_lift(c).code;
+    };
+    expect(clip_then_set(3).find("clip_ = 0x0u | (clip_ & 0x3fu);") != std::string::npos,
+           "a set under a judgement in flight keeps it");
+    expect(clip_then_set(4).find("clip_ = 0x0u;") != std::string::npos &&
+               clip_then_set(4).find("clip_ & 0x3fu") == std::string::npos,
+           "a set after the judgement landed replaces it");
 }
 
 // An earlier run's translations that this one has no program for go (--scan-disc's stayed and were built for good);

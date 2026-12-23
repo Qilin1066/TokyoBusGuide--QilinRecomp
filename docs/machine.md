@@ -262,9 +262,11 @@ picture 3300 in under 90 s, and the Save mode's script writes the card (`BISLPM-
 first stop at speed 0 with Circle held (pictures 3900-5400): Circle is not tbg1's accelerator. Its pedals are R2 (or R1)
 and L2 (or L1) by pressure (docs/wheels.md); with the course's talk tapped through by Circle (to 5100) and R2 held
 from 5200 the bus drives off at once, 10 to 17 km/h within two seconds (the game's penalties for a sudden start and for
-doors left open: Cross shuts the doors first), and L2 brings it back to a stop (2026-12-23). The forward view at the first stop
-(a dark canopy over streaked blue glass, the camera looking up) is the same picture on the software renderer at
-picture 4700 (2026-12-23), so it is not the GPU renderer's; whether the game's camera really looks so is not known. Choosing RETIRE stopped at an SSD voice-stream status of handle 0 (now answered,
+doors left open: Cross shuts the doors first), and L2 brings it back to a stop (2026-12-23). The view at the first stop
+looked like a dark canopy over streaked blue glass, the camera looking up, on both renderers: VU1's clipper never
+clipped (docs/vu.md, "FCSET under a CLIP judgement in flight"). Fixed, picture 4700 is the bus seen from behind at
+the stop under its shelter, the exhibition hall's station ahead, and with R2 alone the bus drives straight on at
+33 km/h by picture 5450 while the road bends right: the kerb it meets is the game's (steer), not the camera. Choosing RETIRE stopped at an SSD voice-stream status of handle 0 (now answered,
 docs/sound.md). What it took, beyond the allocator patches:
 
 - D_CTRL starts with DMAE set, as the kernel leaves it (tbg1 never writes D_CTRL; its VIF1 chains waited).

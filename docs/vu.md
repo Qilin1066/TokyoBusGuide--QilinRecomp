@@ -118,6 +118,13 @@ each block statically, from its entry, with the pipeline empty at the entry:
   write still in flight at its issue cycle (the instruction's own upper op included); the translator saves that
   value in a local just before that write. Reads with no write in flight read the register directly (the common,
   padded case costs nothing).
+- **FCSET under a CLIP judgement in flight**: the judgements still in flight (issued less than 4 cycles before,
+  the instruction's own upper op included) land after the set, each shifting the clip flag up six bits, so the set
+  value ends above their bits and their low bits stay. tbg1's clipper relies on it: it writes a new corner's
+  `clipw` at 0x0608, `fcset 0` at 0x0620 and `fcget` at 0x0628, and stores what fcget gives as the corner's clip code.
+  Applied in program order (the set last) the code was always 0, so corners made by clipping one plane were never
+  clipped against the next, and the street drew as streaked slabs reaching across the screen (2026-12-23). The
+  difftest's reference (`ref.cpp`) has the same rule; `vu_test` checks the translation at 3 and 4 cycles.
 - **Block boundaries**: the schedule restarts at each entry and whatever is pending (Q, P) lands at the block's
   end. This is exact when a block boundary is preceded by enough cycles (the usual case: loops are longer than the
   latencies, and code waits before branching on flags); it is the one simplification of the model, and the
@@ -134,7 +141,8 @@ each block statically, from its entry, with the pipeline empty at the entry:
   too), VU0/VU1 running in parallel with the EE (programs run synchronously when started; the machine decides).
 
 Measured on the games' programs (`qilin vu` prints it): tbg1 has 1 flag read that sees an older value (a `clipw`
-three instructions before an `fcget` in the clipping loop), tbg2 none; no Q/P read before its result lands
+three instructions before an `fcget` at 0x1fb8, in the vertex loop of the entry at 0x1f40; *open*: whether the
+hardware gives that read the new judgement, the pictures look right either way so far), tbg2 none; no Q/P read before its result lands
 (the programs `waitq` or are padded); 37 branches read a VI written by the instruction just before them (7 in tbg1, 6 in each of tbg2's programs: see the branch rule).
 
 ## Arithmetic (`vu_ops.hpp`)

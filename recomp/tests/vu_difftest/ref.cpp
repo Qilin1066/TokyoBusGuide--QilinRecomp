@@ -448,7 +448,16 @@ struct Machine {
             break;
         }
         case LOp::Fceq: setvi(1, (clipv & 0xffffff) == static_cast<uint32_t>(l.imm)); break;
-        case LOp::Fcset: vu.clip = static_cast<uint32_t>(l.imm); break;
+        case LOp::Fcset: {
+            // CLIP judgements still in flight (this instruction's own included) land after the set, each shifting
+            // it up by six bits: their low bits stay, the set value goes above them.
+            unsigned bits = 0;
+            for (const FlagSnap& s : snaps)
+                if (s.clip && s.cycle + 4 > t) bits += 6;
+            if (bits >= 24) vu.clip &= 0xffffffu;
+            else vu.clip = ((static_cast<uint32_t>(l.imm) << bits) | (vu.clip & ((1u << bits) - 1u))) & 0xffffffu;
+            break;
+        }
         case LOp::Fcand: setvi(1, (clipv & static_cast<uint32_t>(l.imm)) != 0); break;
         case LOp::Fcor: setvi(1, ((clipv | static_cast<uint32_t>(l.imm)) & 0xffffff) == 0xffffff); break;
         case LOp::Fcget: setvi(l.ft, clipv & 0xfff); break;

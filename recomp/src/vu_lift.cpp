@@ -338,6 +338,8 @@ private:
         std::map<std::pair<size_t, unsigned>, std::string> vi_src;
         std::vector<std::string> decls;
         std::map<size_t, std::string> q_var, p_var;  // div/efu at j: its local
+        // FCSET at j with this many CLIP writes still in flight (its own upper's included): they land after it.
+        std::map<size_t, unsigned> fcset_under;
     };
 
     void plan_block(uint32_t start, Plan& pl) {
@@ -446,6 +448,14 @@ private:
                     break;
                 }
                 (k == FlagKind::Mac ? pl.mac_src : k == FlagKind::Status ? pl.status_src : pl.clip_src)[j] = src;
+            }
+            // FCSET while CLIP judgements are in flight: they land after it, each shifting it up by six bits, so a
+            // CLIPW a few instructions before `fcset 0; fcget` is read back on its own (tbg1's clipper, 0x0608-0x0628).
+            if (lop == LOp::Fcset) {
+                unsigned under = in.upper.sets_clip() ? 1u : 0u;
+                for (const FlagWrite& w : writes)
+                    if (w.kind == FlagKind::Clip && w.cycle + kFmacLatency > t) ++under;
+                if (under) pl.fcset_under[j] = under;
             }
             // The branch quirk.
             if (o_.branch_reads_old_vi && j > 0 && (in.lower.is_conditional() || lop == LOp::Jr || lop == LOp::Jalr)) {
@@ -660,7 +670,16 @@ private:
         case LOp::Eatan: return std::format("{} = op::efu::eatan({});", pl.p_var.at(j), fld(l.fs, l.fsf));
         case LOp::Eexp: return std::format("{} = op::efu::eexp({});", pl.p_var.at(j), fld(l.fs, l.fsf));
         case LOp::Fceq: return set_vi(1, std::format("({} & 0xffffffu) == 0x{:x}u", src(pl.clip_src), l.imm));
-        case LOp::Fcset: return std::format("{} = 0x{:x}u;", sp_def(kClip), l.imm);
+        case LOp::Fcset: {
+            const std::string c = sp_def(kClip);
+            const auto under = pl.fcset_under.find(j);
+            if (under == pl.fcset_under.end()) return std::format("{} = 0x{:x}u;", c, l.imm);
+            // The judgements in flight (the low 6 bits each) stay; the set value goes above them.
+            const unsigned bits = std::min(24u, 6u * under->second);
+            const uint32_t keep = bits >= 24 ? 0xffffffu : (1u << bits) - 1u;
+            const uint32_t above = bits >= 24 ? 0u : (static_cast<uint32_t>(l.imm) << bits) & 0xffffffu;
+            return std::format("{} = 0x{:x}u | ({} & 0x{:x}u);", c, above, c, keep);
+        }
         case LOp::Fcand: return set_vi(1, std::format("({} & 0x{:x}u) != 0", src(pl.clip_src), l.imm));
         case LOp::Fcor: return set_vi(1, std::format("(({} | 0x{:x}u) & 0xffffffu) == 0xffffffu", src(pl.clip_src), l.imm));
         case LOp::Fcget: return set_vi(l.ft, std::format("{} & 0xfffu", src(pl.clip_src)));
