@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- The mouse cursor hides after three seconds without the mouse over the game's window, and comes back when it moves, clicks
+  or scrolls, or leaves the window (shared from Toy Commander).
 - Development: every run ends with a line on the sound's deadlines (the card running short, the mixer waking late), as
   it does for the frames; with `TOKYOBUS_IOP_TIMES=1` each late wake or gap is logged when it happens.
 

@@ -110,6 +110,9 @@ public:
     // another window has it, the buttons, keys and pads all read as nothing
     // held, and no pad rumbles.
     bool focused() const;
+    // Idle for three seconds over this window, or captured for relative input.
+    // Mouse activity restores the cursor; other windows are not affected.
+    bool cursor_hidden() const;
     // Keep raw input available to the menu while gameplay waits for neutral controls.
     void wait_for_gameplay_release();
     bool gameplay_input_blocked() const;

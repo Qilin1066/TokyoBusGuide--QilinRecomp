@@ -502,6 +502,9 @@ void Menu::tick() {
     }
     ImGui_ImplVulkan_NewFrame();
     follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_);
+    // SDL's ImGui backend shows the cursor again at every NewFrame: not while it is hidden for resting.
+    if (display_.cursor_hidden()) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+    else ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
     ImGui_ImplSDL3_NewFrame();
     if (!display_.focused() || peek_ || preview_input_.waiting())
         ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
