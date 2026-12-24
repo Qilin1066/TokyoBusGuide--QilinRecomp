@@ -266,6 +266,12 @@ void alarm_handler(Cpu& c) {
     c.gpr[2].d[0] = 0;
 }
 
+// The handler a spinning loop waits for (SBUS): counts its calls in a word.
+void spin_handler(Cpu& c) {
+    put32(kParam + 0x500, get32(kParam + 0x500) + 1);
+    c.gpr[2].d[0] = 0;
+}
+
 std::atomic<bool> g_done{false};
 
 void main_thread(Cpu& c) {
@@ -358,6 +364,53 @@ void main_thread(Cpu& c) {
     sys(c, 0x15, intc::kVblankStart);  // DisableIntc
     sys(c, 0x11, intc::kVblankStart, static_cast<uint32_t>(h));
 
+    // A loop with no kernel call or hardware access (a lifted loop's back-edge check alone) spinning on a word a
+    // handler writes: the handler runs at the loop's back-edge, counted by its address, and not lent by the clock
+    // thread 0.3 ms on. With the guest's interrupts off it waits (the back-edges unchecked) until EI.
+    {
+        namespace ee = qilin::rt::ee;
+        kernel::set_interrupts_enabled(true);  // (ei: test_eret leaves them off for the rest)
+        put32(kParam + 0x500, 0);
+        const int32_t sh = sys(c, 0x10, intc::kSbus, 0x00300500, 0, 0);  // AddIntcHandler
+        CHECK(sh > 0);
+        sys(c, 0x14, intc::kSbus);  // EnableIntc
+        const auto spin = [&](int64_t ns) {
+            const int64_t until = now_ns() + ns;
+            while (get32(kParam + 0x500) == 0 && now_ns() < until) ee::back_edge(c, 0x00300604);
+        };
+        const kernel::Stats before = kernel::stats();
+        intc::raise(intc::kSbus);
+        CHECK(ee::g_attention.load() != 0);
+        spin(2'000'000'000);
+        const kernel::Stats after = kernel::stats();
+        CHECK(get32(kParam + 0x500) == 1);
+        CHECK(after.loop_delivered == before.loop_delivered + 1);
+        CHECK(after.loops[0].pc == 0x00300604 && after.loops[0].n == after.loop_delivered);
+        CHECK(ee::g_attention.load() == 0);  // nothing left: the loop runs on unchecked
+        kernel::set_interrupts_enabled(false);
+        put32(kParam + 0x500, 0);
+        intc::raise(intc::kSbus);
+        CHECK(ee::g_attention.load() == 0);
+        spin(1'000'000);  // a millisecond: nothing taken (nor lent: the guest's interrupts are off)
+        CHECK(get32(kParam + 0x500) == 0);
+        kernel::set_interrupts_enabled(true);
+        CHECK(ee::g_attention.load() != 0);
+        spin(2'000'000'000);
+        CHECK(get32(kParam + 0x500) == 1);
+        // Switched off (TOKYOBUS_LOOP_CHECKS=0): a raise leaves the word clear, and the clock thread lends it.
+        kernel::set_loop_checks(false);
+        put32(kParam + 0x500, 0);
+        const uint64_t lent = kernel::stats().lent;
+        intc::raise(intc::kSbus);
+        CHECK(ee::g_attention.load() == 0);
+        spin(2'000'000'000);
+        CHECK(get32(kParam + 0x500) == 1 && kernel::stats().lent > lent);
+        kernel::set_loop_checks(true);
+        sys(c, 0x15, intc::kSbus);  // DisableIntc
+        sys(c, 0x11, intc::kSbus, static_cast<uint32_t>(sh));  // RemoveIntcHandler
+        kernel::set_interrupts_enabled(false);  // (as the rest expects)
+    }
+
     // Terminate a waiting thread; delete it.
     const int32_t e = create_thread(c, 0x00300000, 50);
     sys(c, 0x22, static_cast<uint32_t>(e), 0);
@@ -378,6 +431,7 @@ void main_thread(Cpu& c) {
 const FunctionEntry kFunctions[] = {
     {0x00100000, main_thread}, {0x00300000, thread_b}, {0x00300100, thread_c},
     {0x00300200, thread_d},    {0x00300300, irq_handler}, {0x00300400, alarm_handler},
+    {0x00300500, spin_handler},
 };
 
 void test_scheduler() {
@@ -511,6 +565,17 @@ void test_timer_owed() {
     write(0x10000010, 0);
     timer::reset();
     intc::set_accepting(nullptr);
+    // The kernel's lending is timed from the oldest pass pending and unmasked (its due time), none once taken.
+    intc::reset();
+    CHECK(intc::oldest_due() == -1);
+    intc::raise_events(intc::kTimer1, 1, 5000);
+    CHECK(intc::oldest_due() == -1);  // masked
+    intc::write_i_mask(1u << intc::kTimer1);
+    CHECK(intc::oldest_due() == 5000);
+    intc::write_i_mask(t0);
+    intc::raise_events(intc::kTimer0, 1, 4000);
+    CHECK(intc::oldest_due() == 4000);
+    CHECK(intc::take_intc() == (t0 | (1u << intc::kTimer1)) && intc::oldest_due() == -1);
     intc::reset();
 }
 

@@ -89,6 +89,16 @@ One C++ function per guest function, `void ee_xxxxxxxx(Cpu& c)`, a label per bra
 counted in a local `cy` (`+= n` at each block start, n = instructions in the block) added to `c.cycles` whenever
 the machine can look.
 
+### Loops' back-edges
+
+A branch or jump to an address at or before its own, inside the function (every loop has one), is emitted as
+`{ q::back_edge(c, <branch address>); goto L_...; }` (`ee.hpp`): one relaxed load of `qilin::rt::ee::g_attention` and a
+branch, and only when the machine has set it (an interrupt waiting, the running thread to give up the core) a call to
+`Bus::attend` with the branch's address. So a thread spinning on memory an interrupt handler writes, or on COP0's
+performance counter, takes the interrupt in the loop, as the console would, instead of waiting for a kernel call or the
+clock thread's lending (docs/machine.md). Nothing is written back first: the machine never looks at the thread's
+registers there (handlers run on the kernel's own Cpu). tbg1 has 1,431 such branches.
+
 ### Registers in locals
 
 The low 64 bits of every GPR the function uses live in a local `uint64_t rN` (read from `c.gpr[N].d[0]` at entry);

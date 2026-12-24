@@ -41,10 +41,17 @@ started again gets a new host thread (generation counter).
 **Interrupts** (`kernel.cpp`). The INTC causes and the DMAC channels' completion (D_STAT CIS & CIM) are delivered by
 running the handlers the game registered (AddIntcHandler/AddDmacHandler, in their order; `next` 0 = first, -1 = last;
 a handler returning non-zero ends the chain), on a Cpu of the kernel's (stack at 0x7F000, the gp of the registering
-code). Delivery points: every kernel call and every hardware register access of the running thread; when no guest
-thread runs (all wait: the console's idle), the clock thread takes the core and delivers. A thread that runs 4 ms
-without a delivery point (a loop polling memory) has its interrupts delivered by the clock thread alongside it: counted
-in the end line ("delivered alongside") and logged, never silent. Handlers' kernel calls never switch threads; the
+code). Delivery points: every kernel call and every hardware register access of the running thread, and every lifted
+loop's back-edge while something waits to be delivered (`q::back_edge`, docs/ee-lift.md: the kernel sets
+`qilin::rt::ee::g_attention` when an interrupt is raised or an alarm falls due with the guest taking interrupts, and
+clears it once nothing waits, so a loop otherwise pays one relaxed load and a branch); when no guest thread runs (all
+wait: the console's idle), the clock thread takes the core and delivers. A handler's own loops and a guest with its
+interrupts off (di, Status) take nothing there, as on the console. A thread that runs 0.3 ms from the oldest pending
+pass's due time (a timer's, an alarm's) without a delivery point has its interrupts delivered by the clock thread
+alongside it, which wakes for that moment: counted in the end line ("delivered alongside") and logged, never silent.
+`TOKYOBUS_LOOP_CHECKS=0` leaves the back-edges out (the lending alone, as before). The end of a run gives
+`delivery points: N at loops' back-edges (the commonest loops: branch address, its function, count), N lent by the
+clock thread; the process used X s of CPU in Y s`. Handlers' kernel calls never switch threads; the
 switch a handler makes due happens as the delivery ends; after a delivery alongside a running thread, at that thread's
 next delivery point. di/ei (and Status) hold delivery off.
 
@@ -233,6 +240,14 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   merge as the console's latch does. That run: 4,412 owed, 0 merged, 29,333 handler calls for 29,334 passes (one
   pending at the end). The run's end gives `timer N: MODE, COMP, rate; passes, latched, owed, merged; taken late`.
   `TOKYOBUS_TIMER_OWED=0` merges them as before.
+- The lateness itself came from where tbg1's threads spend the time between kernel calls: 24,727 of the run's
+  deliveries were in one loop (the branch at 0x1391e4 in 0x139180) that calls a function reading COP0's performance
+  counter until it passes a count, and 5,250 in the vertical blank flag's spin (0x16a768 in 0x16a760); a COP0 read is
+  no delivery point. With interrupts taken at lifted loops' back-edges and the lending timed from the pass's due time,
+  the same run (tbg1's title, speed 1, GPU renderer, 30 s, 2026-12-24): a latched timer 0 pass taken **0.32 ms late on
+  average (was 0.82), 1.90 ms at most (2.07), 137 of 29,247 by a millisecond or more (8,134 of 24,921)**; 124 passes
+  owed (4,412: 0.4% of the passes merged before owing, was 15.0%); 30,310 deliveries at back-edges and 626 lent (22,361);
+  1,789 frames composed in both runs.
 - At every run's end, `sound: N blocks mixed; the card ran short ...` (`SoundOutput::stats`): the card's underruns
   (takes that found less queued than they take: a gap in the sound) and the frames missing, the mixer's wakes 1 ms or
   more after a block was due and the latest, blocks taken before the game's sound was ready, and restarts after a

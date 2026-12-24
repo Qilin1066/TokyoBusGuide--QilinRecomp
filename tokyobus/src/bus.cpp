@@ -430,6 +430,7 @@ void install_bus(qilin::rt::ee::Bus& bus) {
     bus.vu0_callms = bus_vu0_callms;
     bus.find = bus_find;
     bus.redirect = bus_redirect;
+    bus.attend = kernel::loop_attend;
 }
 
 }  // namespace tokyobus

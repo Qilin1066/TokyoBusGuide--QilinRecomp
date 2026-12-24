@@ -6,6 +6,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- Development: every run ends with where the running thread took its interrupts without a kernel call (the loops with
+  the most, by address, and those lent by the clock thread) and the process's CPU time over the run.
+  `TOKYOBUS_LOOP_CHECKS=0` takes interrupts as before (docs/machine.md).
 - Development: every run ends with a line for each timer that interrupted (its mode, compare value and rate; the
   passes, those latched, owed and merged; how late they were taken). `TOKYOBUS_TIMER_OWED=0` merges late passes as
   before (docs/machine.md).
@@ -49,6 +52,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Interrupts reach a game that is waiting in a loop much sooner: Tokyo Bus Guide's 1 kHz timer ticks were taken
+  0.82 ms late on average, a third of them a millisecond or more, while the game spun in a delay loop with no kernel
+  call; they are now taken in the loop itself, 0.32 ms late on average and 0.5% of them a millisecond or more, and the
+  ticks that had to be made up later fell from 15% to 0.4%.
 - Timer interrupts the host delivered late are no longer lost: Tokyo Bus Guide's 1 kHz timer handler missed 15% of
   its ticks at normal speed (about 44% at double speed) because a tick that came while the one before was still waiting merged
   into it. Each such tick is now delivered, as the console's handler would have taken it; ticks the game itself holds

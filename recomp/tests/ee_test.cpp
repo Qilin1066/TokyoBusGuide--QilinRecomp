@@ -193,6 +193,35 @@ void test_port_entries() {
     if (failures) std::println(stderr, "{}", leaf.code);
 }
 
+// A loop's back-edge: the branch back (a spin on a word) checks q::back_edge with its own address first; forward branches
+// and jumps don't (program()'s main has only those).
+void test_back_edges() {
+    const uint32_t words[] = {
+        0x8c820000,  // 00 lw v0,0(a0)
+        0x1040fffe,  // 04 beqz v0,0x100000
+        0x00000000,  // 08 nop
+        0x03e00008,  // 0c jr ra
+        0x00000000,  // 10 nop
+    };
+    ps2::LoadedImage img;
+    img.base = 0x00100000;
+    img.entry = 0x00100000;
+    img.memory.resize(sizeof words);
+    std::memcpy(img.memory.data(), words, sizeof words);
+    img.code.push_back({0x00100000, 0x00100000 + static_cast<uint32_t>(sizeof words), ".text"});
+    const ee::Cfg cfg(img);
+    CHECK(cfg.is_start(0x00100000));
+    if (cfg.is_start(0x00100000)) {
+        const ee::Lifted l = ee::lift(cfg, cfg.functions().at(0x00100000));
+        CHECK(l.ok);
+        CHECK(l.code.find("q::back_edge(c, 0x00100004u); goto L_00100000;") != std::string::npos);
+        if (failures) std::println(stderr, "{}", l.code);
+    }
+    const ps2::LoadedImage plain = program();
+    const ee::Cfg forward(plain);
+    if (forward.is_start(0x00100000)) CHECK(ee::lift(forward, forward.functions().at(0x00100000)).code.find("back_edge") == std::string::npos);
+}
+
 // The shapes of non-local control and checked returns (their behaviour: qilin_ee_progtest):
 //   main: a frame pointer, a call to restore, an add that can overflow, and a landing pad after `b`;
 //   restore: s8 and sp from the buffer at a0, then `jr a1` (a longjmp's shape);
@@ -328,6 +357,7 @@ void test_lift_files() {
 int main() {
     test_decoder();
     test_cfg_and_lift();
+    test_back_edges();
     test_port_entries();
     test_nonlocal_shapes();
     test_game_key();

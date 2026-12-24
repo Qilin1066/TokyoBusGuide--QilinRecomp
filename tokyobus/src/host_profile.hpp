@@ -24,6 +24,8 @@ void profile_host_thread(const char* name);
 void profile_vblank(uint64_t blank);
 // The report, into the log (at the program's end).
 void host_profile_report();
+// The process's CPU time so far, user and system, every thread (seconds; -1 if the system won't say): the end of a run.
+double process_cpu_seconds();
 // A host function's name and source line by an address in it ("" where there are no symbols for it): fault.cpp's.
 std::string host_place(uintptr_t pc);
 

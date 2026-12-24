@@ -36,6 +36,9 @@ void raise_events(unsigned cause, uint64_t n, int64_t due_ns);
 void set_accepting(bool (*fn)());  // whether the guest takes interrupts now (the kernel's Status.IE); none: always
 void set_owing(bool on);           // off (TOKYOBUS_TIMER_OWED=0): passes merge as one, as before
 uint64_t owed(unsigned cause);
+// The due time of the oldest timer pass pending and unmasked (raise_events' due_ns), or -1: the kernel's lending is
+// timed from it.
+int64_t oldest_due();
 uint32_t i_stat();
 uint32_t i_mask();
 void write_i_stat(uint32_t v);   // clears the bits written 1

@@ -111,6 +111,17 @@ void set_accepting(bool (*fn)()) { g_accepting.store(fn, std::memory_order_relea
 void set_owing(bool on) { g_owing.store(on, std::memory_order_relaxed); }
 uint64_t owed(unsigned cause) { return cause < kCauseCount ? g_owed[cause].load(std::memory_order_relaxed) : 0; }
 
+int64_t oldest_due() {
+    const uint32_t live = g_stat.load(std::memory_order_acquire) & g_mask.load(std::memory_order_acquire);
+    int64_t best = -1;
+    for (unsigned c = kTimer0; c <= kTimer3; ++c) {
+        if (!(live & (1u << c))) continue;
+        const int64_t d = g_since[c].load(std::memory_order_acquire);
+        if (d >= 0 && (best < 0 || d < best)) best = d;
+    }
+    return best;
+}
+
 uint32_t i_stat() { return g_stat.load(std::memory_order_acquire); }
 uint32_t i_mask() { return g_mask.load(std::memory_order_acquire); }
 

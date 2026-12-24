@@ -546,11 +546,14 @@ private:
         put(pre + call + post);
     }
 
-    // Control moving to `t` (a branch or jump target, or falling through).
-    std::string go(uint32_t t) {
+    // Control moving to `t` (a branch or jump target, or falling through). `from`: the branch's address (0: falling
+    // through). A branch back to an address at or before its own is a loop's back-edge: q::back_edge first, so a
+    // thread spinning there takes a pending interrupt (ee.hpp).
+    std::string go(uint32_t t, uint32_t from = 0) {
         if (reached(t)) {
             used_labels_.insert(t);
             in_[t] |= dirty_;
+            if (from && t <= from) return std::format("{{ q::back_edge(c, {}); goto L_{:08x}; }}", hex32(from), t);
             return std::format("goto L_{:08x};", t);
         }
         if (cfg_.is_start(t)) return std::format("{{ {} {}(c); return; }}", flush_text(), fn_name(t));
@@ -940,7 +943,7 @@ void Emitter::control(const Insn& in, uint32_t a) {
     switch (in.op) {
     case Op::j:
         delay();
-        put(go(in.jump_target(a)));
+        put(go(in.jump_target(a), a));
         live_ = false;
         return;
     case Op::jal:
@@ -982,7 +985,7 @@ void Emitter::control(const Insn& in, uint32_t a) {
             put("switch (t) {");
             std::set<uint32_t> done;
             for (uint32_t x : table->targets)
-                if (done.insert(x).second) put(std::format("case {}: {}", hex32(x), go(x)));
+                if (done.insert(x).second) put(std::format("case {}: {}", hex32(x), go(x, a)));
             put("default: break;");
             put("}");
         }
@@ -1024,14 +1027,14 @@ void Emitter::control(const Insn& in, uint32_t a) {
         const Regs before = dirty_;
         put(std::format("if ({}) {{", c));
         delay();
-        put(go(target));
+        put(go(target, a));
         put("}");
         dirty_ = before;
         return;
     }
     if (is_unconditional(in) && !link) {
         delay();
-        put(go(target));
+        put(go(target, a));
         live_ = false;
         return;
     }
@@ -1049,7 +1052,7 @@ void Emitter::control(const Insn& in, uint32_t a) {
         if (is_unconditional(in)) dirty_.reset();  // bal: always taken
         return;
     }
-    put(std::format("if (b) {} }}", go(target)));
+    put(std::format("if (b) {} }}", go(target, a)));
 }
 
 void Emitter::emit() {

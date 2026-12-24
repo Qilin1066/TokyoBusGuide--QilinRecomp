@@ -28,6 +28,16 @@
 #endif
 #include <windows.h>
 #include <dbghelp.h>
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <sys/resource.h>
 #endif
 
 namespace tokyobus {
@@ -217,6 +227,22 @@ std::string host_place([[maybe_unused]] uintptr_t pc) {
     return line_of(pc);
 #else
     return {};
+#endif
+}
+
+double process_cpu_seconds() {
+#if defined(_WIN32)
+    FILETIME created{}, ended{}, kernel_time{}, user_time{};
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &ended, &kernel_time, &user_time)) return -1.0;
+    const auto seconds = [](const FILETIME& f) {
+        return static_cast<double>((static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime) * 1e-7;  // 100 ns units
+    };
+    return seconds(kernel_time) + seconds(user_time);
+#else
+    rusage r{};
+    if (getrusage(RUSAGE_SELF, &r) != 0) return -1.0;
+    return static_cast<double>(r.ru_utime.tv_sec) + static_cast<double>(r.ru_stime.tv_sec) +
+           (static_cast<double>(r.ru_utime.tv_usec) + static_cast<double>(r.ru_stime.tv_usec)) * 1e-6;
 #endif
 }
 

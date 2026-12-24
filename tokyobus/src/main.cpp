@@ -1470,6 +1470,24 @@ int run(int argc, char** argv) {
                    static_cast<unsigned long long>(window_presents), static_cast<unsigned long long>(st.syscalls), static_cast<unsigned long long>(st.interrupts),
                    static_cast<unsigned long long>(st.lent), static_cast<unsigned long long>(st.iop_lent));
     log_interrupt_causes(st, gs.irq_counts());
+    {
+        // Where the running thread took its interrupts without a kernel call or a hardware access: at lifted loops'
+        // back-edges (the commonest loops, by the branch's address and its function), or lent by the clock thread; and
+        // the process's CPU time over the run.
+        std::string loops;
+        char part[96];
+        for (const kernel::Stats::LoopCount& l : st.loops) {
+            if (!l.n) break;
+            std::snprintf(part, sizeof part, "%s%08x (in %08x) %llu", loops.empty() ? "" : ", ", l.pc, m.function_containing(l.pc),
+                          static_cast<unsigned long long>(l.n));
+            loops += part;
+        }
+        const double run_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const double cpu_s = process_cpu_seconds();
+        qilin::rt::log("delivery points: %llu at loops' back-edges (%s), %llu lent by the clock thread; the process used %.1f s of CPU in %.1f s (%.0f%% of a core)",
+                       static_cast<unsigned long long>(st.loop_delivered), loops.empty() ? "none" : loops.c_str(),
+                       static_cast<unsigned long long>(st.lent), cpu_s, run_s, run_s > 0 ? 100.0 * cpu_s / run_s : 0.0);
+    }
     if (iop::host_times_on())
         qilin::rt::log("iop times: %llu vertical blanks raised 2 ms or more late, %llu of them a period or more, the latest %.2f ms (machine time)",
                        static_cast<unsigned long long>(st.late_vblanks), static_cast<unsigned long long>(st.missed_vblanks),
