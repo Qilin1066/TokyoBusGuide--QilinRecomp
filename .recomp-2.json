@@ -13,7 +13,9 @@
   "targets": [
     "Windows",
     "Linux",
-    "macOS"
+    "macOS",
+    "iOS",
+    "Android"
   ],
   "maintainers": [
     {
@@ -39,5 +41,6 @@
       "format": "recomplauncher"
     }
   ],
+  "notes": "Boots to its title and goes through its menus to driving a course, with menu music and sounds; memory card saves and wheels are not checked yet. The desktop kit and the Android app each include both games. The Mac download can also build the game for an iPad (Play on iPad), which has never been run on a real one. The SHA-256 identifies the boot ELF.",
   "x-qilin-boot-sha256": "0d4640f3131ad1b778d944bd11bd68bfc9371d195a786363691498f3ef61c834"
 }

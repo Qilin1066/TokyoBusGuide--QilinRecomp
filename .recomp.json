@@ -8,7 +8,9 @@
   "targets": [
     "Windows",
     "Linux",
-    "macOS"
+    "macOS",
+    "iOS",
+    "Android"
   ],
   "maintainers": [
     {
@@ -37,7 +39,7 @@
   "tags": [
     "in-progress"
   ],
-  "notes": "Both games are included in the desktop kit. Runtime fidelity is still in progress. The SHA-256 identifies the boot ELF.",
+  "notes": "Plays from the boot through the menus to driving a practice course, with music and sounds. Runtime fidelity is still in progress. The desktop kit and the Android app each include both games. The Mac download can also build the game for an iPad (Play on iPad), which has never been run on a real one. The SHA-256 identifies the boot ELF.",
   "original": {
     "region": "Japan",
     "revision": "1.04",
