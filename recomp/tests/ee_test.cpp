@@ -193,6 +193,96 @@ void test_port_entries() {
     if (failures) std::println(stderr, "{}", leaf.code);
 }
 
+// A loop's back-edge: the branch back (a spin on a word) checks q::back_edge with its own address first; forward branches
+// and jumps don't (program()'s main has only those).
+void test_back_edges() {
+    const uint32_t words[] = {
+        0x8c820000,  // 00 lw v0,0(a0)
+        0x1040fffe,  // 04 beqz v0,0x100000
+        0x00000000,  // 08 nop
+        0x03e00008,  // 0c jr ra
+        0x00000000,  // 10 nop
+    };
+    ps2::LoadedImage img;
+    img.base = 0x00100000;
+    img.entry = 0x00100000;
+    img.memory.resize(sizeof words);
+    std::memcpy(img.memory.data(), words, sizeof words);
+    img.code.push_back({0x00100000, 0x00100000 + static_cast<uint32_t>(sizeof words), ".text"});
+    const ee::Cfg cfg(img);
+    CHECK(cfg.is_start(0x00100000));
+    if (cfg.is_start(0x00100000)) {
+        const ee::Lifted l = ee::lift(cfg, cfg.functions().at(0x00100000));
+        CHECK(l.ok);
+        CHECK(l.code.find("q::back_edge(c, 0x00100004u); goto L_00100000;") != std::string::npos);
+        if (failures) std::println(stderr, "{}", l.code);
+    }
+    const ps2::LoadedImage plain = program();
+    const ee::Cfg forward(plain);
+    if (forward.is_start(0x00100000)) CHECK(ee::lift(forward, forward.functions().at(0x00100000)).code.find("back_edge") == std::string::npos);
+}
+
+// Short counted loops (prove_short_loop): a copy of 16 words counted from a constant (also with an early exit) and a
+// count down with bgtz are lifted without q::back_edge; the same loop with a long count, a counter from memory, a counter written twice or a
+// system call in it keeps its check.
+ee::Lifted lift_words(const std::vector<uint32_t>& words) {
+    ps2::LoadedImage img;
+    img.base = 0x00100000;
+    img.entry = 0x00100000;
+    img.memory.resize(words.size() * 4);
+    std::memcpy(img.memory.data(), words.data(), words.size() * 4);
+    img.code.push_back({0x00100000, 0x00100000 + static_cast<uint32_t>(words.size() * 4), ".text"});
+    const ee::Cfg cfg(img);
+    if (!cfg.is_start(0x00100000)) return {};
+    return ee::lift(cfg, cfg.functions().at(0x00100000));
+}
+
+void test_short_loops() {
+    const std::vector<uint32_t> copy = {
+        0x24060000,  // 00 addiu a2,zero,0
+        0x8c820000,  // 04 lw v0,0(a0)
+        0x24c60001,  // 08 addiu a2,a2,1
+        0x28c30010,  // 0c slti v1,a2,16
+        0xaca20000,  // 10 sw v0,0(a1)
+        0x24840004,  // 14 addiu a0,a0,4
+        0x1460fffa,  // 18 bnez v1,0x100004
+        0x24a50004,  // 1c addiu a1,a1,4
+        0x03e00008,  // 20 jr ra
+        0x00000000,  // 24 nop
+    };
+    const ee::Lifted a = lift_words(copy);
+    CHECK(a.ok && a.short_loops == 1 && a.back_edges == 0);
+    CHECK(a.code.find("back_edge") == std::string::npos && a.code.find("goto L_00100004;") != std::string::npos);
+    if (failures) std::println(stderr, "{}", a.code);
+    const std::vector<uint32_t> down = {
+        0x24060008,  // 00 addiu a2,zero,8
+        0xaca00000,  // 04 sw zero,0(a1)
+        0x24c6ffff,  // 08 addiu a2,a2,-1
+        0x1cc0fffd,  // 0c bgtz a2,0x100004
+        0x24a50004,  // 10 addiu a1,a1,4
+        0x03e00008,  // 14 jr ra
+        0x00000000,  // 18 nop
+    };
+    const ee::Lifted b = lift_words(down);
+    CHECK(b.ok && b.short_loops == 1 && b.back_edges == 0);
+    std::vector<uint32_t> exits = copy;
+    exits[4] = 0x10400003;  // 10 beqz v0,0x100020: an early exit forward past the loop
+    const ee::Lifted e = lift_words(exits);
+    CHECK(e.ok && e.short_loops == 1 && e.back_edges == 0);
+    auto kept = [&](size_t at, uint32_t word) {
+        std::vector<uint32_t> w = copy;
+        w[at] = word;
+        const ee::Lifted l = lift_words(w);
+        CHECK(l.ok && l.short_loops == 0 && l.back_edges == 1);
+        CHECK(l.code.find("q::back_edge(c, 0x00100018u); goto L_00100004;") != std::string::npos);
+        if (failures) std::println(stderr, "{}", l.code);
+    };
+    kept(3, 0x28c307d0);  // slti v1,a2,2000: 2000 iterations of 7 instructions
+    kept(0, 0x8ce60000);  // lw a2,0(a3): the counter from memory
+    kept(5, 0x24c60001);  // addiu a2,a2,1 a second time
+    kept(4, 0x0000000c);  // syscall in the loop
+}
+
 // The shapes of non-local control and checked returns (their behaviour: qilin_ee_progtest):
 //   main: a frame pointer, a call to restore, an add that can overflow, and a landing pad after `b`;
 //   restore: s8 and sp from the buffer at a0, then `jr a1` (a longjmp's shape);
@@ -328,6 +418,8 @@ void test_lift_files() {
 int main() {
     test_decoder();
     test_cfg_and_lift();
+    test_back_edges();
+    test_short_loops();
     test_port_entries();
     test_nonlocal_shapes();
     test_game_key();

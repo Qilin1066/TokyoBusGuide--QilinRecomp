@@ -222,6 +222,31 @@ std::string helper_name(Op op) {
 
 using Regs = std::bitset<32>;
 
+// The GPRs an instruction writes (the link of a call not included).
+std::vector<unsigned> gpr_written(const Insn& in) {
+    std::vector<unsigned> w;
+    switch (form(in.op)) {
+    case Form::d_s_t: case Form::d_t_s: case Form::d_t_sa: case Form::d_s: case Form::d_t: case Form::d:
+    case Form::mult:
+        w.push_back(in.rd());
+        break;
+    case Form::t_s_simm: case Form::t_s_uimm: case Form::t_uimm: w.push_back(in.rt()); break;
+    case Form::mem:
+        if (is_load(in.op)) w.push_back(in.rt());
+        break;
+    case Form::c0_t_d: case Form::c0_t: case Form::c0_t_n: case Form::c1_t_s: case Form::c1_t_c:
+    case Form::c2_t_vf: case Form::c2_t_vi:
+        if (in.op == Op::mfc0 || in.op == Op::mfc1 || in.op == Op::cfc1 || in.op == Op::qmfc2 ||
+            in.op == Op::qmfc2_i || in.op == Op::cfc2 || in.op == Op::cfc2_i || in.op == Op::mfbpc ||
+            in.op == Op::mfiab || in.op == Op::mfiabm || in.op == Op::mfdab || in.op == Op::mfdabm ||
+            in.op == Op::mfdvb || in.op == Op::mfdvbm || in.op == Op::mfps || in.op == Op::mfpc)
+            w.push_back(in.rt());
+        break;
+    default: break;
+    }
+    return w;
+}
+
 // ---- `jr ra` that is a return -------------------------------------------------------------------------------------
 //
 // A lifted `jr ra` is a C++ `return`: right only while ra holds the value the function was entered with. A forward
@@ -367,29 +392,7 @@ private:
     }
 
     // The GPRs an instruction writes (the link of a call not included: see call()).
-    static std::vector<unsigned> written(const Insn& in) {
-        std::vector<unsigned> w;
-        switch (form(in.op)) {
-        case Form::d_s_t: case Form::d_t_s: case Form::d_t_sa: case Form::d_s: case Form::d_t: case Form::d:
-        case Form::mult:
-            w.push_back(in.rd());
-            break;
-        case Form::t_s_simm: case Form::t_s_uimm: case Form::t_uimm: w.push_back(in.rt()); break;
-        case Form::mem:
-            if (is_load(in.op)) w.push_back(in.rt());
-            break;
-        case Form::c0_t_d: case Form::c0_t: case Form::c0_t_n: case Form::c1_t_s: case Form::c1_t_c:
-        case Form::c2_t_vf: case Form::c2_t_vi:
-            if (in.op == Op::mfc0 || in.op == Op::mfc1 || in.op == Op::cfc1 || in.op == Op::qmfc2 ||
-                in.op == Op::qmfc2_i || in.op == Op::cfc2 || in.op == Op::cfc2_i || in.op == Op::mfbpc ||
-                in.op == Op::mfiab || in.op == Op::mfiabm || in.op == Op::mfdab || in.op == Op::mfdabm ||
-                in.op == Op::mfdvb || in.op == Op::mfdvbm || in.op == Op::mfps || in.op == Op::mfpc)
-                w.push_back(in.rt());
-            break;
-        default: break;
-        }
-        return w;
-    }
+    static std::vector<unsigned> written(const Insn& in) { return gpr_written(in); }
 
     static void call(RaState& s, unsigned link) {
         for (unsigned r = 1; r < 32; ++r)
@@ -546,11 +549,21 @@ private:
         put(pre + call + post);
     }
 
-    // Control moving to `t` (a branch or jump target, or falling through).
-    std::string go(uint32_t t) {
+    // Control moving to `t` (a branch or jump target, or falling through). `from`: the branch's address (0: falling
+    // through). A branch back to an address at or before its own is a loop's back-edge: q::back_edge first, so a
+    // thread spinning there takes a pending interrupt (ee.hpp).
+    std::string go(uint32_t t, uint32_t from = 0) {
         if (reached(t)) {
             used_labels_.insert(t);
             in_[t] |= dirty_;
+            if (from && t <= from) {
+                if (short_loop(t, from)) {
+                    short_edges_.insert(from);
+                    return std::format("goto L_{:08x};", t);
+                }
+                checked_edges_.insert(from);
+                return std::format("{{ q::back_edge(c, {}); goto L_{:08x}; }}", hex32(from), t);
+            }
             return std::format("goto L_{:08x};", t);
         }
         if (cfg_.is_start(t)) return std::format("{{ {} {}(c); return; }}", flush_text(), fn_name(t));
@@ -576,6 +589,8 @@ private:
         put(text);
         reload();
     }
+    bool short_loop(uint32_t t, uint32_t from);
+    bool prove_short_loop(uint32_t t, uint32_t from) const;
     std::string cond(const Insn& in, uint32_t a);
     void simple(const Insn& in, uint32_t a);
     void control(const Insn& in, uint32_t a);
@@ -587,6 +602,8 @@ private:
     std::set<uint32_t> unproven_;   // jr ra not proven to return
     std::vector<Line> lines_;
     std::set<uint32_t> used_labels_;
+    std::map<uint32_t, bool> short_loops_;  // prove_short_loop's answer by the back-edge's address
+    std::set<uint32_t> checked_edges_, short_edges_;  // back-edges lifted with q::back_edge, and without (short loops)
     std::map<uint32_t, Regs> in_;   // may-dirty locals at each label, grown over the passes
     Regs dirty_, used_;
     bool live_ = true;              // the current point is reached by falling through
@@ -595,6 +612,166 @@ private:
     std::string why_;
     uint32_t why_at_ = 0;
 };
+
+// ---- Short counted loops: back-edges without q::back_edge ---------------------------------------------------------
+//
+// A loop whose end can't wait on an interrupt and comes soon: its back-edge's check costs one or two cycles an
+// iteration (tbg1's copy loop at 0x249510 ran 10% slower with it, the byte walk at 0x125f00 15%, Clang -O2) and can
+// move a delivery by no more than kShortLoopInsns guest instructions, after which the code around it reaches its own
+// check, call or return. Proven, not guessed:
+//  - the loop is one run [t, from + 4] (the branch at `from` and its delay slot last) with no jump, call, system call,
+//    trap, COP0 or COP2 instruction in it and no branch but exits forward past its end (not likely, not linking: they
+//    can only end it sooner), and nothing branches into it but its own back-edge
+//    (no label, landing pad or table target inside, no other branch or jump to t, t not the function's entry);
+//  - t is entered only by falling through a straight run before it (no branch or delay slot in it), in which a
+//    constant c is put in the counter (addiu/daddiu/ori from zero, or a move of zero, MMI's paddub too);
+//  - the counter is written once in the loop, by addiu/daddiu counter, counter, s;
+//  - the branch is bne x, zero with x set last in the loop (before the branch) by slti/sltiu x, counter, K (s > 0),
+//    or bgtz counter (s < 0), or bne counter, zero (s < 0, c > 0, c a multiple of -s);
+//  - so it runs at most n iterations from c, and n times the loop's length is at most kShortLoopInsns.
+// Its exit depends only on a register it counts itself, so no handler's write can end it, and it is short.
+constexpr uint32_t kShortLoopInsns = 4096;
+
+bool Emitter::short_loop(uint32_t t, uint32_t from) {
+    const auto it = short_loops_.find(from);
+    if (it != short_loops_.end()) return it->second;
+    const bool yes = prove_short_loop(t, from);
+    short_loops_.emplace(from, yes);
+    return yes;
+}
+
+bool Emitter::prove_short_loop(uint32_t t, uint32_t from) const {
+    const Insn br = cfg_.insn(from);
+    if (br.op != Op::bne && br.op != Op::bgtz) return false;
+    if (br.branch_target(from) != t || t == f_.start || t < 8) return false;
+    const uint32_t last = from + 4;  // the delay slot
+    const uint64_t length = (last - t) / 4 + 1;
+    if (length > 64) return false;
+    // Only straight-line instructions whose GPR writes gpr_written knows.
+    auto plain = [](const Insn& x) {
+        switch (form(x.op)) {
+        case Form::d_s_t: case Form::d_t_s: case Form::d_t_sa: case Form::d_s: case Form::d_t: case Form::d:
+        case Form::s_t: case Form::z_s_t: case Form::mult: case Form::t_s_simm: case Form::t_s_uimm: case Form::t_uimm:
+        case Form::fmem: case Form::c1_t_s: case Form::c1_t_c: case Form::f_d_s_t: case Form::f_d_s: case Form::f_d_t:
+        case Form::f_s_t:
+            return !has_delay_slot(x.op);
+        case Form::s: return !has_delay_slot(x.op);  // mthi, mtlo, mtsa, pmthi... (jr has a delay slot)
+        case Form::mem: return is_load(x.op) || is_store(x.op);
+        default: return false;
+        }
+    };
+    // A move of zero: addu/or/... from zero and zero, or the MMI forms the EE's compiler uses (paddub a0,zero,zero).
+    auto zeroes = [](const Insn& x) {
+        if (x.rs() != 0 || x.rt() != 0) return false;
+        switch (x.op) {
+        case Op::addu: case Op::daddu: case Op::subu: case Op::dsubu: case Op::or_: case Op::xor_: case Op::and_:
+        case Op::paddw: case Op::paddh: case Op::paddb: case Op::padduw: case Op::padduh: case Op::paddub: case Op::psubw:
+        case Op::pand: case Op::pxor: case Op::por:
+            return true;
+        default: return false;
+        }
+    };
+    for (uint32_t a = t; a <= last; a += 4) {
+        if (!reached(a) || f_.pads.contains(a)) return false;
+        if (a != t && f_.labels.contains(a)) return false;
+        if (a == from) continue;
+        const Insn x = cfg_.insn(a);
+        // A branch out of the loop forward (an early exit: it can only end the loop sooner), its delay slot plain.
+        if (is_branch(x.op) && !is_likely(x.op) && !is_link(x.op) && x.branch_target(a) > last && a + 4 < from) continue;
+        if (!plain(x)) return false;
+    }
+    // Nothing else reaches t: no direct branch or jump, no jump table.
+    for (uint32_t a : f_.insns) {
+        if (a == from) continue;
+        const Insn x = cfg_.insn(a);
+        if (is_branch(x.op) && x.branch_target(a) == t) return false;
+        if ((x.op == Op::j || x.op == Op::jal) && x.jump_target(a) == t) return false;
+    }
+    for (const auto& table : f_.tables)
+        for (uint32_t x : table.targets)
+            if (x == t) return false;
+
+    // The counter and the branch's form.
+    unsigned counter = 0;
+    int64_t bound = 0;
+    bool up = false, unsigned_cmp = false;
+    if (br.op == Op::bgtz) {
+        counter = br.rs();
+    } else {
+        if ((br.rs() == 0) == (br.rt() == 0)) return false;
+        const unsigned x = br.rs() ? br.rs() : br.rt();
+        // x's last write before the branch.
+        bool have = false;
+        Insn found{};
+        for (uint32_t a = t; a < from; a += 4) {
+            const Insn y = cfg_.insn(a);
+            for (unsigned w : gpr_written(y))
+                if (w == x) {
+                    found = y;
+                    have = true;
+                }
+        }
+        if (!have) return false;
+        if (found.op == Op::slti || found.op == Op::sltiu) {
+            counter = found.rs();
+            if (counter == 0 || counter == x) return false;
+            bound = found.simm();
+            up = true;
+            unsigned_cmp = found.op == Op::sltiu;
+        } else {
+            counter = x;  // bne counter, zero: counting down to zero
+        }
+        // (The delay slot runs after the condition is read, so x's setter is looked for before the branch.)
+    }
+    if (counter == 0) return false;
+    // The counter: written once in the loop, by addiu/daddiu counter, counter, s.
+    int64_t step = 0;
+    int writes = 0;
+    for (uint32_t a = t; a <= last; a += 4) {
+        const Insn y = cfg_.insn(a);
+        if (a == from) continue;
+        for (unsigned w : gpr_written(y)) {
+            if (w != counter) continue;
+            ++writes;
+            if ((y.op != Op::addiu && y.op != Op::daddiu) || y.rs() != counter) return false;
+            step = y.simm();
+        }
+    }
+    if (writes != 1 || step == 0) return false;
+    // Its constant before the loop: the straight run falling into t.
+    std::optional<int64_t> start;
+    for (uint32_t a = t - 4, n = 0; n < 16 && a >= 8; a -= 4, ++n) {
+        if (!reached(a) || has_delay_slot(cfg_.insn(a).op) || has_delay_slot(cfg_.insn(a - 4).op)) return false;
+        const Insn y = cfg_.insn(a);
+        if (!plain(y)) return false;
+        bool writes_counter = false;
+        for (unsigned w : gpr_written(y)) writes_counter = writes_counter || w == counter;
+        if (writes_counter) {
+            if ((y.op == Op::addiu || y.op == Op::daddiu) && y.rs() == 0) start = y.simm();
+            else if (y.op == Op::ori && y.rs() == 0) start = static_cast<int64_t>(y.uimm());
+            else if (zeroes(y)) start = 0;
+            else return false;
+            break;
+        }
+        // Something branching here, the function's entry or a pad: the counter may come in with any value.
+        if (a == f_.start || f_.labels.contains(a) || f_.pads.contains(a)) return false;
+    }
+    if (!start) return false;
+    const int64_t c = *start;
+    int64_t iterations = 0;
+    if (up) {
+        if (step <= 0) return false;
+        if (unsigned_cmp && (c < 0 || bound < 0)) return false;
+        iterations = (c < bound ? (bound - c + step - 1) / step : 0) + 2;
+    } else if (br.op == Op::bgtz) {
+        if (step >= 0) return false;
+        iterations = (c > 0 ? c / -step : 0) + 2;
+    } else {
+        if (step >= 0 || c <= 0 || c % -step != 0) return false;
+        iterations = c / -step + 1;
+    }
+    return static_cast<uint64_t>(iterations) * length <= kShortLoopInsns;
+}
 
 std::string Emitter::cond(const Insn& in, uint32_t a) {
     const unsigned s = in.rs(), t = in.rt();
@@ -940,7 +1117,7 @@ void Emitter::control(const Insn& in, uint32_t a) {
     switch (in.op) {
     case Op::j:
         delay();
-        put(go(in.jump_target(a)));
+        put(go(in.jump_target(a), a));
         live_ = false;
         return;
     case Op::jal:
@@ -982,7 +1159,7 @@ void Emitter::control(const Insn& in, uint32_t a) {
             put("switch (t) {");
             std::set<uint32_t> done;
             for (uint32_t x : table->targets)
-                if (done.insert(x).second) put(std::format("case {}: {}", hex32(x), go(x)));
+                if (done.insert(x).second) put(std::format("case {}: {}", hex32(x), go(x, a)));
             put("default: break;");
             put("}");
         }
@@ -1024,14 +1201,14 @@ void Emitter::control(const Insn& in, uint32_t a) {
         const Regs before = dirty_;
         put(std::format("if ({}) {{", c));
         delay();
-        put(go(target));
+        put(go(target, a));
         put("}");
         dirty_ = before;
         return;
     }
     if (is_unconditional(in) && !link) {
         delay();
-        put(go(target));
+        put(go(target, a));
         live_ = false;
         return;
     }
@@ -1049,7 +1226,7 @@ void Emitter::control(const Insn& in, uint32_t a) {
         if (is_unconditional(in)) dirty_.reset();  // bal: always taken
         return;
     }
-    put(std::format("if (b) {} }}", go(target)));
+    put(std::format("if (b) {} }}", go(target, a)));
 }
 
 void Emitter::emit() {
@@ -1209,6 +1386,8 @@ Lifted Emitter::run() {
         o += std::format("}};\n    eelift::run_with_pads(c, {}_body, kPads);\n}}\n", name);
     }
     r.ok = true;
+    r.back_edges = checked_edges_.size();
+    r.short_loops = short_edges_.size();
     return r;
 }
 
@@ -1247,6 +1426,8 @@ LiftStats lift_program(const Cfg& cfg, const std::filesystem::path& out, size_t 
             ++st.failed;
             failures += std::format("0x{:08x}: {} at 0x{:08x}\n", a, l.why, l.why_at);
         }
+        st.back_edges += l.back_edges;
+        st.short_loops += l.short_loops;
         file += l.code;
         file += '\n';
         // Files of similar size compile in parallel best (about 12k lines each).
@@ -1529,6 +1710,8 @@ int cmd_lift(const cli::Args& a) {
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     std::println("{}: {} functions, {} lifted, {} not lifted; {} files, {} lines, {} bytes; {} ms",
                  g.info ? g.info->key : "unknown", st.functions, st.lifted, st.failed, st.files, st.lines, st.bytes, ms);
+    std::println("{}: loops' back-edges: {} checked for interrupts, {} in short counted loops left unchecked", g.info ? g.info->key : "unknown",
+                 st.back_edges, st.short_loops);
     if (cfg.coverage().unknown) std::println("warning: {} unknown words in the code (qilin cfg lists them)", cfg.coverage().unknown);
     return st.failed ? 1 : 0;
 }

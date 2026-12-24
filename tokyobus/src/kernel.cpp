@@ -14,6 +14,7 @@
 #include "host_profile.hpp"
 #include "intc.hpp"
 #include "precise_sleep.hpp"
+#include "qilin/rt/ee.hpp"
 #include "qilin/rt/report.hpp"
 #include "timer.hpp"
 #include "trace.hpp"
@@ -70,14 +71,28 @@ bool g_exited = false;
 int g_exit_code = 0;
 
 std::atomic<uint64_t> g_vblanks{0}, g_interrupts{0}, g_lent{0};
+// The handler calls in g_interrupts, by INTC cause and DMAC channel, and the alarms (Stats, the end of a run).
+std::atomic<uint64_t> g_intc_calls[intc::kCauseCount]{}, g_dmac_calls[10]{}, g_alarm_calls{0};
 // The vertical blank's period (set_vblank_hz), read by the clock thread at each blank.
 std::atomic<int64_t> g_vblank_period_ns{static_cast<int64_t>(1e9 / kVblankHz)};
 
 // An interrupt pending this long while a guest thread runs without a delivery point is delivered alongside it. Well
 // under the vertical blank (22.5 lines, 1.43 ms): tbg1 spins on a flag its VBLANK_START handler sets and its
 // VBLANK_END handler clears (0x16a760); delivered together, the two cancelled and the game saw the flag rarely
-// (its logos lasted half a minute).
+// (its logos lasted half a minute). Counted from the pending pass's due time (a timer's, an alarm's), not from when the
+// clock thread saw it, and the clock thread wakes for that moment rather than every 150 us.
 constexpr int64_t kLendAfterNs = 300'000;
+
+// Loops' back-edges (ee.hpp's g_attention): set while an interrupt waits for a delivery point, or the running thread is
+// to give up the core, so a lifted loop takes it at its own back-edge (loop_attend). TOKYOBUS_LOOP_CHECKS=0 leaves it
+// clear: the clock thread's lending alone, as before.
+std::atomic<bool> g_loop_checks{true};
+std::atomic<uint64_t> g_loop_delivered{0};
+// The deliveries at back-edges by the branch's address (open addressing; the end of a run names the commonest).
+constexpr unsigned kLoopSlots = 256;
+std::atomic<uint32_t> g_loop_pc[kLoopSlots]{};
+std::atomic<uint64_t> g_loop_n[kLoopSlots]{};
+std::atomic<uint64_t> g_loop_other{0};  // the table full
 constexpr int64_t kIopLendAfterNs = 1'000'000;  // IOP work overdue this long while a guest thread runs: done alongside
 std::atomic<uint64_t> g_late_vblanks{0}, g_missed_vblanks{0};
 std::atomic<int64_t> g_latest_vblank_ns{0};
@@ -102,9 +117,31 @@ void poke_clock() {
 #endif
 }
 
+// The moment something became pending: a timer's oldest pending pass's due time, else now.
+int64_t pending_time() {
+    const int64_t now = now_ns();
+    const int64_t due = intc::oldest_due();
+    return due >= 0 && due < now ? due : now;
+}
+
+// g_pending_since lowered to `at` (it is the oldest pending thing's time).
+void note_pending_since(int64_t at) {
+    int64_t cur = g_pending_since.load(std::memory_order_relaxed);
+    while ((cur < 0 || at < cur) && !g_pending_since.compare_exchange_weak(cur, at, std::memory_order_acq_rel)) {
+    }
+}
+
+// Something to deliver: lifted loops look at their back-edges. (The fence pairs with refresh_attention's: a raise that
+// refresh_attention's look missed sets the word after its clear.)
+void want_attention() {
+    if (!g_loop_checks.load(std::memory_order_relaxed) || !g_enabled.load(std::memory_order_relaxed)) return;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    qilin::rt::ee::g_attention.store(1, std::memory_order_relaxed);
+}
+
 void on_pending() {
-    int64_t expected = -1;
-    g_pending_since.compare_exchange_strong(expected, now_ns(), std::memory_order_acq_rel);
+    note_pending_since(pending_time());
+    want_attention();
     poke_clock();
 }
 
@@ -130,7 +167,7 @@ int32_t call_guest(uint32_t fn, uint32_t gp, uint32_t a0, uint32_t a1, uint32_t 
     return c.gpr[2].sw[0];
 }
 
-void run_handlers(std::vector<Handler>& list, unsigned cause) {
+void run_handlers(std::vector<Handler>& list, unsigned cause, std::atomic<uint64_t>& calls) {
     std::vector<Handler> copy;
     {
         const std::lock_guard lk(g_kmutex);
@@ -139,6 +176,7 @@ void run_handlers(std::vector<Handler>& list, unsigned cause) {
     for (const Handler& h : copy) {
         if (!h.enabled) continue;
         g_interrupts.fetch_add(1, std::memory_order_relaxed);
+        calls.fetch_add(1, std::memory_order_relaxed);
         if (call_guest(h.fn, h.gp, cause, h.arg, 0) != 0) break;  // a handler returning other than 0 ends the chain
     }
 }
@@ -155,9 +193,37 @@ void run_due_alarms() {
             g_alarms.erase(it);
         }
         g_interrupts.fetch_add(1, std::memory_order_relaxed);
+        g_alarm_calls.fetch_add(1, std::memory_order_relaxed);
         call_guest(a.fn, a.gp, static_cast<uint32_t>(a.id), a.hsyncs & 0xFFFFu, a.arg);
     }
     g_alarm_due.store(false, std::memory_order_relaxed);
+}
+
+bool something_pending() { return intc::pending() || g_alarm_due.load(std::memory_order_relaxed); }
+
+// The back-edges' word cleared unless something still waits to be delivered (cleared first, then looked at: a raise
+// in between sets it again).
+void refresh_attention() {
+    if (!g_loop_checks.load(std::memory_order_relaxed)) return;
+    auto& word = qilin::rt::ee::g_attention;
+    word.store(0, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (g_enabled.load(std::memory_order_relaxed) && (g_preempt.load(std::memory_order_relaxed) || something_pending()))
+        word.store(1, std::memory_order_relaxed);
+}
+
+void count_loop(uint32_t pc) {
+    g_loop_delivered.fetch_add(1, std::memory_order_relaxed);
+    unsigned i = ((pc >> 2) * 2654435761u) >> 24;
+    for (unsigned k = 0; k < kLoopSlots; ++k, i = (i + 1) & (kLoopSlots - 1)) {
+        uint32_t cur = g_loop_pc[i].load(std::memory_order_relaxed);
+        if (cur == 0 && g_loop_pc[i].compare_exchange_strong(cur, pc, std::memory_order_relaxed)) cur = pc;
+        if (cur == pc) {
+            g_loop_n[i].fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+    g_loop_other.fetch_add(1, std::memory_order_relaxed);
 }
 
 // Runs every pending handler (the caller holds g_service).
@@ -169,15 +235,14 @@ void service() {
         if (!causes && !channels && !alarms) break;
         g_pending_since.store(-1, std::memory_order_relaxed);
         for (unsigned c = 0; c < intc::kCauseCount; ++c)
-            if (causes & (1u << c)) run_handlers(g_intc[c], c);
+            if (causes & (1u << c)) run_handlers(g_intc[c], c, g_intc_calls[c]);
         for (unsigned ch = 0; ch < 10; ++ch)
-            if (channels & (1u << ch)) run_handlers(g_dmac[ch], ch);
+            if (channels & (1u << ch)) run_handlers(g_dmac[ch], ch, g_dmac_calls[ch]);
         if (alarms) run_due_alarms();
     }
-    if (intc::pending()) g_pending_since.store(now_ns(), std::memory_order_relaxed);
+    if (intc::pending()) g_pending_since.store(pending_time(), std::memory_order_relaxed);
+    refresh_attention();
 }
-
-bool something_pending() { return intc::pending() || g_alarm_due.load(std::memory_order_relaxed); }
 
 // TOKYOBUS_IOP_TIMES (a development aid): a part of the clock thread's round that took 8 ms or more of machine time,
 // logged with what it was, so a late vertical blank names what held the thread.
@@ -274,7 +339,11 @@ void clock_main() {
             const std::lock_guard lk(g_kmutex);
             for (const Alarm& a : g_alarms) alarm_at = std::min(alarm_at, a.due_ns);
         }
-        if (alarm_at <= now) g_alarm_due.store(true, std::memory_order_relaxed);
+        if (alarm_at <= now) {
+            g_alarm_due.store(true, std::memory_order_relaxed);
+            note_pending_since(alarm_at);
+            want_attention();
+        }
 
         Ports& ports = machine().ports();
         const int64_t iop_due = ports.iop_next_due_ns ? ports.iop_next_due_ns() : INT64_MAX;
@@ -310,7 +379,7 @@ void clock_main() {
             } else {
                 lk.unlock();
                 const int64_t since = g_pending_since.load(std::memory_order_relaxed);
-                if (since >= 0 && now - since > kLendAfterNs && g_enabled.load(std::memory_order_relaxed)) {
+                if (since >= 0 && now - since >= kLendAfterNs && g_enabled.load(std::memory_order_relaxed)) {
                     if (g_service.try_lock()) {
                         const uint64_t n = g_lent.fetch_add(1, std::memory_order_relaxed);
                         if (n < 4 || (n & (n - 1)) == 0)
@@ -319,6 +388,7 @@ void clock_main() {
                         service();
                         g_service.unlock();
                         g_preempt.store(true, std::memory_order_release);
+                        want_attention();  // (the running thread gives up the core at its next back-edge)
                     }
                 }
             }
@@ -327,7 +397,13 @@ void clock_main() {
         g_slow.mark("the interrupts' handlers");
         now = now_ns();
         int64_t wake = std::min({next_start, next_end, timer::next_event_ns(), alarm_at, std::max(iop_due, now + 200'000)});
-        if (something_pending()) wake = std::min(wake, now + kLendAfterNs / 2);
+        if (something_pending()) {
+            // The lend's moment (from the oldest pending pass's due time); past it (the lend was refused: the guest's
+            // interrupts off, a delivery under way), looked at again as before.
+            const int64_t since = g_pending_since.load(std::memory_order_relaxed);
+            const int64_t lend_at = since >= 0 ? since + kLendAfterNs : now;
+            wake = std::min(wake, lend_at > now ? lend_at : now + kLendAfterNs / 2);
+        }
         std::unique_lock ck(g_clock_mutex);
         if (g_clock_stop) return;
         if (!g_clock_poke && wake > now) {
@@ -379,23 +455,45 @@ void thread_body(Thread* t) {
 bool in_interrupt(const Cpu& cpu) { return &cpu == &g_irq_cpu; }
 bool at_interrupt_level() { return t_handlers != 0; }
 
-void delivery_point(Cpu& cpu) {
+namespace {
+
+// delivery_point's work: true when it ran handlers.
+bool deliver(Cpu& cpu) {
     const bool preempt = g_preempt.load(std::memory_order_relaxed);
-    if ((!preempt && !something_pending()) || !g_enabled.load(std::memory_order_relaxed) || in_interrupt(cpu)) [[likely]] return;
+    if ((!preempt && !something_pending()) || !g_enabled.load(std::memory_order_relaxed) || in_interrupt(cpu)) [[likely]] return false;
     Scheduler& s = scheduler();
     Thread* self = Scheduler::self();
-    if (!self || s.current() != self) return;
+    if (!self || s.current() != self) return false;
+    bool served = false;
     if (something_pending()) {
-        if (!g_service.try_lock()) return;
+        if (!g_service.try_lock()) return false;
         service();
         g_service.unlock();
+        served = true;
     }
     g_preempt.store(false, std::memory_order_relaxed);
+    refresh_attention();
     std::unique_lock lk(s.m);
     s.reschedule(lk, self);
+    return served;
 }
 
-void set_interrupts_enabled(bool on) { g_enabled.store(on, std::memory_order_relaxed); }
+}  // namespace
+
+void delivery_point(Cpu& cpu) { (void)deliver(cpu); }
+
+void loop_attend(Cpu& cpu, uint32_t pc) {
+    // A handler's own loop: its interrupt's end comes first, as on the console. (The guest's interrupts off: deliver
+    // refuses, and the word is cleared until EI.)
+    if (in_interrupt(cpu)) return;
+    if (deliver(cpu)) count_loop(pc);
+    refresh_attention();  // (nothing left, the guest's interrupts off: the loop runs on unchecked)
+}
+
+void set_interrupts_enabled(bool on) {
+    g_enabled.store(on, std::memory_order_relaxed);
+    refresh_attention();
+}
 bool interrupts_enabled() { return g_enabled.load(std::memory_order_relaxed); }
 
 int32_t add_handler(bool dmac, unsigned cause, uint32_t fn, int32_t next, uint32_t arg, uint32_t gp) {
@@ -482,6 +580,13 @@ uint64_t gs_imr() { return g_gs_imr.load(std::memory_order_relaxed); }
 void start_clock() {
     if (g_clock_running) return;
     intc::set_notify(on_pending);
+    // A timer pass merging only because the host delivered late is owed while the guest takes interrupts (intc.hpp);
+    // TOKYOBUS_TIMER_OWED=0 merges them, as before.
+    intc::set_accepting([] { return g_enabled.load(std::memory_order_relaxed); });
+    if (const char* e = std::getenv("TOKYOBUS_TIMER_OWED"); e && *e == '0') intc::set_owing(false);
+    // Interrupts taken at lifted loops' back-edges; TOKYOBUS_LOOP_CHECKS=0: only at kernel calls and hardware accesses,
+    // and the clock thread's lending (as before).
+    if (const char* e = std::getenv("TOKYOBUS_LOOP_CHECKS"); e && *e == '0') set_loop_checks(false);
     g_scheduler_idle_hook = poke_clock;
     {
         const std::lock_guard lk(g_clock_mutex);
@@ -563,7 +668,28 @@ Stats stats() {
     s.missed_vblanks = g_missed_vblanks.load();
     s.latest_vblank_ns = g_latest_vblank_ns.load();
     s.syscalls = syscall_count();
+    for (unsigned i = 0; i < intc::kCauseCount; ++i) s.intc_calls[i] = g_intc_calls[i].load(std::memory_order_relaxed);
+    for (unsigned i = 0; i < 10; ++i) s.dmac_calls[i] = g_dmac_calls[i].load(std::memory_order_relaxed);
+    s.alarm_calls = g_alarm_calls.load(std::memory_order_relaxed);
+    s.loop_delivered = g_loop_delivered.load(std::memory_order_relaxed);
+    s.loop_other = g_loop_other.load(std::memory_order_relaxed);
+    for (unsigned i = 0; i < kLoopSlots; ++i) {
+        const Stats::LoopCount l{g_loop_pc[i].load(std::memory_order_relaxed), g_loop_n[i].load(std::memory_order_relaxed)};
+        if (!l.pc || !l.n) continue;
+        // Kept in order, commonest first.
+        unsigned at = Stats::kTopLoops;
+        while (at > 0 && s.loops[at - 1].n < l.n) --at;
+        if (at == Stats::kTopLoops) continue;
+        for (unsigned j = Stats::kTopLoops - 1; j > at; --j) s.loops[j] = s.loops[j - 1];
+        s.loops[at] = l;
+    }
     return s;
+}
+
+void set_loop_checks(bool on) {
+    g_loop_checks.store(on, std::memory_order_relaxed);
+    if (on) refresh_attention();
+    else qilin::rt::ee::g_attention.store(0, std::memory_order_relaxed);
 }
 
 void reset_for_tests() {
@@ -576,6 +702,13 @@ void reset_for_tests() {
     g_pending_since = -1;
     g_alarm_due = false;
     g_preempt = false;
+    qilin::rt::ee::g_attention.store(0, std::memory_order_relaxed);
+    g_loop_delivered = 0;
+    g_loop_other = 0;
+    for (unsigned i = 0; i < kLoopSlots; ++i) {
+        g_loop_pc[i].store(0, std::memory_order_relaxed);
+        g_loop_n[i].store(0, std::memory_order_relaxed);
+    }
     {
         const std::lock_guard ek(g_exit_mutex);
         g_exited = false;

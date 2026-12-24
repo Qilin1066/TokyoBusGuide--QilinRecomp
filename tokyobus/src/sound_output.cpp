@@ -3,7 +3,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
+#include <system_error>
+#include <thread>
 
 #include "dev_clock.hpp"
 #include "pause.hpp"
@@ -100,7 +103,19 @@ OutputSettings output_settings(const Settings& s) { return {std::min(s.volume, 1
 SoundOutput::SoundOutput(Source source, std::unique_ptr<AudioSink> sink, OutputSettings s)
     : source_(std::move(source)), sink_(std::move(sink)), volume_(s.volume), stereo_(s.stereo), mute_unfocused_(s.mute_unfocused) {
     if (!sink_) qilin::rt::fatal("sound: the mixer was given no output");
-    thread_ = std::thread([this] { run(); });
+    // A system short of threads or memory for a moment: tried again a few times, 20 ms apart and longer. The sound
+    // modules' timers run in the mixer, so the game can't go on without it (tbg2 waits for its sound driver for
+    // good): still refused, the run stops with the reason (its saves waited for), not std::terminate from here.
+    for (int attempt = 0;; ++attempt) {
+        try {
+            thread_ = std::thread([this] { run(); });
+            return;
+        } catch (const std::system_error& e) {
+            if (attempt == 4) qilin::rt::fatal("sound: the mixer's thread can't be started (%s)", e.what());
+            qilin::rt::log("sound: the mixer's thread can't be started (%s); trying again", e.what());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20 << attempt));
+        }
+    }
 }
 
 SoundOutput::Stats SoundOutput::stats() const {

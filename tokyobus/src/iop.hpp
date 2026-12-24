@@ -16,6 +16,7 @@
 // Runtime code: no std::format here.
 #pragma once
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <ctime>
@@ -167,6 +168,9 @@ public:
     void wait_host_idle();
     // Host tasks not yet done.
     size_t host_tasks_pending() const;
+    // Until every host task handed over so far is done (a save being made durable: the process is about to end, which
+    // would cut it off), at most `limit`; tasks handed over meanwhile aren't waited for. False if they weren't all done.
+    bool wait_host_done(std::chrono::milliseconds limit);
 
     // ---- Memory ----
     uint8_t* ram() { return ram_.get(); }
@@ -283,6 +287,7 @@ private:
     std::condition_variable host_cv_, host_idle_cv_;
     std::deque<std::shared_ptr<HostTask>> host_queue_;
     size_t host_busy_ = 0;  // queued or running
+    uint64_t host_submitted_ = 0, host_finished_ = 0;  // handed to the host thread, and run by it
     bool host_stop_ = false;
 
     std::unique_ptr<Cdvd> cdvd_;

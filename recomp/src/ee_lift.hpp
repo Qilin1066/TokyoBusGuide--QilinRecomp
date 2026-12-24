@@ -21,12 +21,14 @@ struct Lifted {
     std::string code;  // the definition
     std::string why;   // when !ok: the first thing the lifter can't do (the definition then stops loudly)
     uint32_t why_at = 0;
+    // Its loops' back-edges: with q::back_edge, and without (short counted loops, ee_lift.cpp's prove_short_loop).
+    size_t back_edges = 0, short_loops = 0;
 };
 
 Lifted lift(const Cfg& cfg, const Function& f);
 
 struct LiftStats {
-    size_t functions = 0, lifted = 0, failed = 0, files = 0, lines = 0, bytes = 0;
+    size_t functions = 0, lifted = 0, failed = 0, files = 0, lines = 0, bytes = 0, back_edges = 0, short_loops = 0;
 };
 
 // Writes ee_lifted.hpp, ee_NNN.cpp and ee_functions.cpp into `out` (created). `per_file`: functions per ee_NNN.cpp.

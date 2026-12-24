@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -186,6 +187,66 @@ void log_sound_deadlines(const sound::SoundOutput& out) {
                    static_cast<unsigned long long>(s.forced), static_cast<unsigned long long>(s.resyncs));
 }
 
+// At the run's end, after the interrupt total: the interrupts by cause. For each INTC cause and DMAC channel that
+// came at all: raised (r), of those setting the status bit rather than merging into one already set (l), taken by
+// the kernel (t) and the handler calls they made (h); the alarms; and the GS interrupt by its source (each CSR flag's
+// rise with its mask clear, and IMR writes unmasking a flag already set), with the flags that rose masked and the
+// IMR writes.
+void log_interrupt_causes(const kernel::Stats& st, const Gs::IrqCounts& g) {
+    const intc::Counts c = intc::counts();
+    std::string line;
+    char part[160];
+    const auto add = [&](const char* name, uint64_t r, uint64_t l, uint64_t t, uint64_t h) {
+        if (!r && !t && !h) return;
+        std::snprintf(part, sizeof part, "%s%s r%llu l%llu t%llu h%llu", line.empty() ? "" : "; ", name, static_cast<unsigned long long>(r),
+                      static_cast<unsigned long long>(l), static_cast<unsigned long long>(t), static_cast<unsigned long long>(h));
+        line += part;
+    };
+    for (unsigned i = 0; i < intc::kCauseCount; ++i) add(intc::cause_name(i), c.raised[i], c.latched[i], c.taken[i], st.intc_calls[i]);
+    for (unsigned i = 0; i < 10; ++i) {
+        std::snprintf(part, sizeof part, "DMA %s", dmac::channel_name(i));
+        const std::string name = part;
+        add(name.c_str(), c.dma_raised[i], c.dma_latched[i], c.dma_taken[i], st.dmac_calls[i]);
+    }
+    qilin::rt::log("interrupts by cause: %s; alarms %llu", line.empty() ? "none" : line.c_str(), static_cast<unsigned long long>(st.alarm_calls));
+    // The timers that interrupted: MODE, COMP, their rate; passes (r), owed and delivered again (o: merged only by the
+    // host's lateness), merged as the console's latch does (m: the cause masked or the guest's interrupts off), and how
+    // late a latched pass was taken (mean, latest, a millisecond or more).
+    for (unsigned n = 0; n < 4; ++n) {
+        const unsigned i = intc::kTimer0 + n;
+        if (!c.raised[i]) continue;
+        const timer::State ts = timer::state(n);
+        const uint64_t merged = c.raised[i] - c.latched[i];
+        qilin::rt::log("timer %u: MODE %04x COMP %u (%.1f Hz a period); passes %llu, latched %llu, owed %llu, merged %llu (%.1f%% of the "
+                       "passes, %.1f%% before owing); taken late %.3f ms on average, %.3f ms at most, %llu of %llu by 1 ms or more",
+                       n, ts.mode, ts.comp, ts.rate / ((ts.mode & 0x40u) && ts.comp ? ts.comp + 1.0 : 65536.0),
+                       static_cast<unsigned long long>(c.raised[i]), static_cast<unsigned long long>(c.latched[i]),
+                       static_cast<unsigned long long>(c.owed[i]), static_cast<unsigned long long>(merged - std::min(merged, c.owed[i])),
+                       100.0 * static_cast<double>(merged - std::min(merged, c.owed[i])) / static_cast<double>(c.raised[i]),
+                       100.0 * static_cast<double>(merged) / static_cast<double>(c.raised[i]),
+                       c.late_n[i] ? static_cast<double>(c.late_sum_ns[i]) / static_cast<double>(c.late_n[i]) / 1e6 : 0.0,
+                       static_cast<double>(c.late_max_ns[i]) / 1e6, static_cast<unsigned long long>(c.late_ms[i]),
+                       static_cast<unsigned long long>(c.late_n[i]));
+        // That lateness in its two parts: the clock thread's look (due to raised) and the wait for a delivery point
+        // (raised to taken).
+        if (c.late_n[i]) {
+            const double n_late = static_cast<double>(c.late_n[i]);
+            qilin::rt::log("timer %u lateness: due to raised %.3f ms on average, %.3f ms at most, %llu by 1 ms or more; raised to taken "
+                           "%.3f ms on average, %.3f ms at most, %llu by 1 ms or more",
+                           n, static_cast<double>(c.look_sum_ns[i]) / n_late / 1e6, static_cast<double>(c.look_max_ns[i]) / 1e6,
+                           static_cast<unsigned long long>(c.look_ms[i]), static_cast<double>(c.wait_sum_ns[i]) / n_late / 1e6,
+                           static_cast<double>(c.wait_max_ns[i]) / 1e6, static_cast<unsigned long long>(c.wait_ms[i]));
+        }
+    }
+    qilin::rt::log("gs interrupts: SIGNAL %llu, FINISH %llu, HSINT %llu, VSINT %llu, EDWINT %llu, IMR unmask %llu; flags risen masked %llu; "
+                   "IMR writes %llu, %llu of them unmasking a flag",
+                   static_cast<unsigned long long>(g.raised[0]), static_cast<unsigned long long>(g.raised[1]),
+                   static_cast<unsigned long long>(g.raised[2]), static_cast<unsigned long long>(g.raised[3]),
+                   static_cast<unsigned long long>(g.raised[4]), static_cast<unsigned long long>(g.by_imr),
+                   static_cast<unsigned long long>(g.masked_sets), static_cast<unsigned long long>(g.imr_writes),
+                   static_cast<unsigned long long>(g.imr_unmasks));
+}
+
 // The game's own frames: its flips (a new DISPFB1/DISPFB2 value). TOKYOBUS_CLOCK=frames (a development aid) times
 // TOKYOBUS_PRESS, TOKYOBUS_MENU and the shots by these (60 to a second) rather than by the host's clock,
 // so that a slow run (the software renderer) and a fast one (the GPU's) reach the same points at the same times.
@@ -258,10 +319,24 @@ std::filesystem::path shot_path(uint64_t n, const char* extension) {
     return path;
 }
 void write_shot_later(std::filesystem::path path, std::string data) {
-    const std::lock_guard lk(g_shot_writes_mutex);
-    g_shot_writes.emplace_back([file = std::move(path), bytes = std::move(data)] {
-        if (!qilin::host::atomic_write(file, bytes)) qilin::rt::fatal("TOKYOBUS_SHOTS: can't write %s", qilin::utf8_path(file).c_str());
-    });
+    struct Shot {
+        std::filesystem::path file;
+        std::string bytes;
+        void write() const {
+            if (!qilin::host::atomic_write(file, bytes)) qilin::rt::fatal("TOKYOBUS_SHOTS: can't write %s", qilin::utf8_path(file).c_str());
+        }
+    };
+    const auto shot = std::make_shared<Shot>(Shot{std::move(path), std::move(data)});
+    try {
+        const std::lock_guard lk(g_shot_writes_mutex);
+        g_shot_writes.emplace_back([shot] { shot->write(); });
+        return;
+    } catch (const std::exception& e) {
+        // A thread (or the list's room) refused: written here instead, slower but not lost, and not an exception
+        // ending the GS's thread.
+        qilin::rt::log("TOKYOBUS_SHOTS: a writer thread can't be started (%s); %s written here", e.what(), qilin::utf8_path(shot->file).c_str());
+    }
+    shot->write();
 }
 void finish_shot_writes() {
     std::vector<std::thread> writes;
@@ -527,6 +602,14 @@ private:
 };
 
 GsThread* g_gs_thread = nullptr;  // null: TOKYOBUS_GS_SYNC=1 (or not made yet)
+// The IOP, for the end (the exit and a fatal stop wait for a save its host thread is making durable): null before it's made.
+std::atomic<iop::Iop*> g_exit_iop{nullptr};
+// Every host task handed to the IOP's host thread so far done (a memory card save written and renamed into place), for
+// at most `limit`: the process ending cut a save the player had just made off part way, and the card kept the old one.
+void wait_for_iop_saves(std::chrono::milliseconds limit) {
+    iop::Iop* const io = g_exit_iop.load(std::memory_order_acquire);
+    if (io && !io->wait_host_done(limit)) qilin::rt::log("IOP: its host work (a save?) still running at the end");
+}
 
 void gs_wait() {
     if (g_gs_thread) g_gs_thread->wait();
@@ -613,7 +696,10 @@ int run(int argc, char** argv) {
     // The log's first line: which build this is.
     qilin::rt::set_build(game.title, TOKYOBUS_VERSION);
     // A fatal stop just after F3, F11 or the menu changed the settings: they are written first (for at most 2 s).
-    qilin::rt::set_before_fatal_end([] { (void)qilin::host::wait_for_file_writes(std::chrono::seconds(2)); });
+    qilin::rt::set_before_fatal_end([] {
+        (void)qilin::host::wait_for_file_writes(std::chrono::seconds(2));
+        wait_for_iop_saves(std::chrono::seconds(2));
+    });
 #if defined(TOKYOBUS_WINDOW)
     // The host layer's fatal errors (Vulkan, SDL, the sound device) go through rt::fatal: into the log too, with the
     // build's line.
@@ -860,6 +946,7 @@ int run(int argc, char** argv) {
     ih.sif0_irq = [](void*) { intc::dma_done(dmac::kSif0); };
     ih.now = [](void*) { return static_cast<uint64_t>(static_cast<double>(now_ns()) * (kEeClock / 1e9)); };
     iop::Iop iop(ic, ih);
+    g_exit_iop.store(&iop, std::memory_order_release);
     // The card copied into the saves' history before its first change in this run (a save cut short can be undone from
     // the menu). A copy that can't be made refuses the change: the game says its save failed.
     iop.memory_cards().set_before_change([&folder] {
@@ -1392,6 +1479,25 @@ int run(int argc, char** argv) {
                    game.key, exit_code, static_cast<unsigned long long>(st.vblanks), static_cast<unsigned long long>(g_frames.load()),
                    static_cast<unsigned long long>(window_presents), static_cast<unsigned long long>(st.syscalls), static_cast<unsigned long long>(st.interrupts),
                    static_cast<unsigned long long>(st.lent), static_cast<unsigned long long>(st.iop_lent));
+    log_interrupt_causes(st, gs.irq_counts());
+    {
+        // Where the running thread took its interrupts without a kernel call or a hardware access: at lifted loops'
+        // back-edges (the commonest loops, by the branch's address and its function), or lent by the clock thread; and
+        // the process's CPU time over the run.
+        std::string loops;
+        char part[96];
+        for (const kernel::Stats::LoopCount& l : st.loops) {
+            if (!l.n) break;
+            std::snprintf(part, sizeof part, "%s%08x (in %08x) %llu", loops.empty() ? "" : ", ", l.pc, m.function_containing(l.pc),
+                          static_cast<unsigned long long>(l.n));
+            loops += part;
+        }
+        const double run_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const double cpu_s = process_cpu_seconds();
+        qilin::rt::log("delivery points: %llu at loops' back-edges (%s), %llu lent by the clock thread; the process used %.1f s of CPU in %.1f s (%.0f%% of a core)",
+                       static_cast<unsigned long long>(st.loop_delivered), loops.empty() ? "none" : loops.c_str(),
+                       static_cast<unsigned long long>(st.lent), cpu_s, run_s, run_s > 0 ? 100.0 * cpu_s / run_s : 0.0);
+    }
     if (iop::host_times_on())
         qilin::rt::log("iop times: %llu vertical blanks raised 2 ms or more late, %llu of them a period or more, the latest %.2f ms (machine time)",
                        static_cast<unsigned long long>(st.late_vblanks), static_cast<unsigned long long>(st.missed_vblanks),
@@ -1413,6 +1519,7 @@ int run(int argc, char** argv) {
     }
     // The settings the menu saved as it went (its destructor's, the Quit button's): on the file writer's thread.
     if (!qilin::host::wait_for_file_writes()) qilin::rt::log("settings: still being written at the exit");
+    wait_for_iop_saves(std::chrono::seconds(10));
     std::fflush(nullptr);
     // Guest threads are still parked on their host threads: end the process without unwinding them.
     std::_Exit(exit_code);

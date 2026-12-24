@@ -8,6 +8,17 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - The mouse cursor hides after three seconds without the mouse over the game's window, and comes back when it moves, clicks
   or scrolls, or leaves the window (shared from Toy Commander).
+- Development: each timer's end-of-run line is followed by its lateness in two parts, the clock thread's look (due to
+  raised) and the wait for a delivery point (raised to taken). `qilin lift` says how many loops' back-edges check for
+  interrupts and how many short counted loops go without (docs/ee-lift.md).
+- Development: every run ends with where the running thread took its interrupts without a kernel call (the loops with
+  the most, by address, and those lent by the clock thread) and the process's CPU time over the run.
+  `TOKYOBUS_LOOP_CHECKS=0` takes interrupts as before (docs/machine.md).
+- Development: every run ends with a line for each timer that interrupted (its mode, compare value and rate; the
+  passes, those latched, owed and merged; how late they were taken). `TOKYOBUS_TIMER_OWED=0` merges late passes as
+  before (docs/machine.md).
+- Development: every run ends with its interrupts by cause (raised, merged, delivered and handler calls for each INTC
+  cause and DMA channel) and the GS interrupt by source (docs/machine.md).
 - Development: every run ends with a line on the sound's deadlines (the card running short, the mixer waking late), as
   it does for the frames; with `TOKYOBUS_IOP_TIMES=1` each late wake or gap is logged when it happens.
 
@@ -44,7 +55,36 @@ All notable changes to this project are recorded here. The format follows [Keep 
   a sound check needs no window. `run_smoke.ps1 -Mode Tbg2Drive` is timed by Tokyo Bus Guide 2's own frames, about a
   minute at `TOKYOBUS_SPEED=2`.
 
+### Changed
+
+- Short counted loops (a copy of a few words, a fixed count of slots cleared) no longer check for pending interrupts
+  at each iteration: they end by themselves within a few thousand instructions, and the check made the tightest of
+  them 10-15% slower (57 such loops in Tokyo Bus Guide, 70 in Tokyo Bus Guide 2).
+
 ### Fixed
+
+- Tokyo Bus Guide 2: its timer 2 (overflow and compare at 0, the same tick) interrupted twice a wrap since the late
+  timer passes were owed, so its handler ran twice as often as on the console; one interrupt a wrap again.
+- Interrupts reach a game that is waiting in a loop much sooner: Tokyo Bus Guide's 1 kHz timer ticks were taken
+  0.82 ms late on average, a third of them a millisecond or more, while the game spun in a delay loop with no kernel
+  call; they are now taken in the loop itself, 0.32 ms late on average and 0.5% of them a millisecond or more, and the
+  ticks that had to be made up later fell from 15% to 0.4%.
+- Timer interrupts the host delivered late are no longer lost: Tokyo Bus Guide's 1 kHz timer handler missed 15% of
+  its ticks at normal speed (about 44% at double speed) because a tick that came while the one before was still waiting merged
+  into it. Each such tick is now delivered, as the console's handler would have taken it; ticks the game itself holds
+  off (interrupts disabled or masked) still merge, as on the console.
+- A memory card call whose work fails on the host (out of memory) now answers the game with an I/O error instead of a
+  0 the game took for success, and the IOP's host thread goes on serving calls instead of the program ending.
+- A system that briefly refuses a thread no longer ends the program from inside: the sound mixer's start is tried again
+  (and still refused, the run stops saying why, its saves waited for), a shot is written on the thread that took it,
+  and the trace is written at the run's end.
+- Quitting just after a save no longer loses it: the end (and a fatal stop) waits for the memory card's write to finish
+  (up to 10 s, 2 s on a fatal stop) instead of cutting it off, which left the card with the save before it.
+- The GS raises its interrupt when the game unmasks a flag that is already set (IMR), as the console does; it was lost.
+- Opening a sound stream or file no longer waits for another stream's whole disc read (up to 0.6 s on a cold disc)
+  while holding the sound lock, and the IOP's file lookups wait at most 128 KiB of another read.
+- If the system refuses the IOP's host thread, disc reads and saves are done inside the calls instead of the program
+  ending.
 
 - Settings and captures: the settings saved by F3 and by closing the menu, and F9's capture for a report, are written
   on a thread of their own. They were written, with a sync to the disk, on the thread that presents the picture, which

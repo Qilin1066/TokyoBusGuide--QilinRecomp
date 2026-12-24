@@ -182,6 +182,7 @@ int main() {
     {
         int irq = 0;
         gs.on_interrupt = [&] { ++irq; };
+        const Gs::IrqCounts n0 = gs.irq_counts();
         gs.write_privileged(0x12001010, 0);  // IMR: nothing masked
         gs.write_register(0x61, 0);
         CHECK(irq == 1 && (gs.read_privileged(0x12001000) & 2), "FINISH");
@@ -192,6 +193,33 @@ int main() {
         gs.write_privileged(0x12001010, 0x0800);  // VSMSK
         gs.vsync();
         CHECK(irq == 2 && (gs.read_privileged(0x12001000) & 8), "VSINT masked");
+        // Unmasking a flag that is set raises the interrupt it held back (the line is CSR & ~IMR); masking it again
+        // and unmasking raises again; unmasking a flag that isn't set, or masking, raises nothing.
+        gs.write_privileged(0x12001010, 0x0100);  // SIGMSK only: VSINT unmasked while set
+        CHECK(irq == 3 && gs.read_privileged(0x12001010) == 0x0100, "VSINT unmasked while set: %d", irq);
+        gs.write_privileged(0x12001010, 0x0100);  // (no change)
+        CHECK(irq == 3, "an IMR write that unmasks nothing new: %d", irq);
+        gs.write_privileged(0x12001010, 0x0900);
+        gs.write_privileged(0x12001010, 0x0100);
+        CHECK(irq == 4, "masked and unmasked again: %d", irq);
+        gs.write_privileged(0x12001000, 8);
+        gs.write_privileged(0x12001010, 0x0900);
+        gs.write_privileged(0x12001010, 0x0000);  // SIGNAL (set by the write of 0x60 above, never cleared) unmasked
+        CHECK(irq == 5, "SIGNAL, still set from before, unmasked: %d", irq);
+        gs.write_privileged(0x12001000, 1);
+        gs.write_privileged(0x12001010, 0x7F00);
+        gs.write_privileged(0x12001010, 0x0000);
+        CHECK(irq == 5 && (gs.read_privileged(0x12001000) & 0x1F) == 0, "nothing set: unmasking raises nothing: %d", irq);
+        // The counts by source (the end of a run's "gs interrupts" line) add up to the interrupts raised.
+        Gs::IrqCounts n = gs.irq_counts();
+        for (unsigned i = 0; i < 5; ++i) n.raised[i] -= n0.raised[i];
+        n.by_imr -= n0.by_imr, n.masked_sets -= n0.masked_sets;
+        CHECK(n.raised[0] == 1 && n.raised[1] == 1 && n.raised[3] == 0 && n.by_imr == 3 && n.masked_sets == 1 &&
+                  n.raised[0] + n.raised[1] + n.raised[2] + n.raised[3] + n.raised[4] + n.by_imr == static_cast<uint64_t>(irq),
+              "irq counts: SIGNAL %llu FINISH %llu VSINT %llu IMR %llu masked %llu", static_cast<unsigned long long>(n.raised[0]),
+              static_cast<unsigned long long>(n.raised[1]), static_cast<unsigned long long>(n.raised[3]),
+              static_cast<unsigned long long>(n.by_imr), static_cast<unsigned long long>(n.masked_sets));
+        gs.write_privileged(0x12001010, 0x0800);  // (as before: VSMSK)
     }
 
     // The vertical blank in its two parts (main.cpp's GS thread): vblank_signal turns the field and raises VSINT at

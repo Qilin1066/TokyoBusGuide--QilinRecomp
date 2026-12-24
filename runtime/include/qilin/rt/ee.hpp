@@ -10,6 +10,7 @@
 // Runtime code: no std::format here.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 
@@ -84,6 +85,9 @@ struct Bus {
     // calloc at its own pool allocator so): the lifter emits this check first in those functions only (the cfg's
     // patched entries). Non-null: the function lifted at the jump's target, which runs instead.
     GuestFn (*redirect)(uint32_t address);
+    // A loop's back-edge while g_attention is set (back_edge): an interrupt waits to be taken, or the running thread
+    // is to give up the core. `pc` is the branch's address. May be null (nothing ever sets g_attention then).
+    void (*attend)(Cpu& cpu, uint32_t pc);
 };
 
 struct Cpu {
@@ -158,6 +162,20 @@ QILIN_ALWAYS_INLINE void store128(Cpu& c, uint32_t a, const U128& v) { store<U12
 // Address-error checks: the EE raises an exception on a misaligned lw/sw/ld/sd/lq/sq (lq/sq mask instead).
 // The game never relies on that; lifted code calls this only in the checked build (QILIN_EE_CHECK_ALIGN).
 [[noreturn]] void misaligned(Cpu& c, uint32_t pc, uint32_t address, unsigned size);
+
+// --- Loops' back-edges. ----------------------------------------------------------------------------------------
+//
+// Lifted code checks this word on every branch back to an earlier address in its function (every loop goes through
+// one), so a thread spinning on memory an interrupt handler writes takes the interrupt there, where the console could
+// take it too, rather than waiting for a kernel call or a hardware access. The machine sets it while something waits
+// for such a point and clears it when nothing does: one relaxed load and a branch when nothing is pending.
+inline std::atomic<uint32_t> g_attention{0};
+
+QILIN_ALWAYS_INLINE void back_edge(Cpu& c, uint32_t pc) {
+    if (g_attention.load(std::memory_order_relaxed) != 0) [[unlikely]] {
+        if (c.bus->attend) c.bus->attend(c, pc);
+    }
+}
 
 // --- Calls through registers. --------------------------------------------------------------------------------
 

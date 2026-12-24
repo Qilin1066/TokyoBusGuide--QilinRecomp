@@ -1,6 +1,7 @@
 // The EE's timers (timer.hpp).
 #include "timer.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -64,35 +65,53 @@ void rebase(Timer& t, int64_t now) {
     t.seen = 0;
 }
 
-// Raise the events between seen and `upto` ticks.
+// The now_ns() time the timer's count reaches `count` (unwrapped, >= base_count).
+int64_t time_of(const Timer& t, uint64_t count) {
+    return t.base_ns + static_cast<int64_t>(std::ceil(static_cast<double>(count - t.base_count) / rate(t) * 1e9));
+}
+
+// Raise the events between seen and `upto` ticks: every pass with its interrupt enabled, with the first one's time
+// (intc::raise_events: a look late by several periods sees several).
 void events(unsigned n, Timer& t, uint64_t upto) {
     if (upto <= t.seen) return;
     const uint64_t from = t.base_count + t.seen, to = t.base_count + upto;  // counts (unwrapped) in (from, to]
-    bool fire = false;
+    uint64_t passes = 0;
+    int64_t first = INT64_MAX;
     if (t.mode & kZret && t.comp) {
         // Each pass through comp (count == comp at unwrapped values k*period + comp).
         const uint64_t p = period(t);
         const uint64_t a = (from + p - t.comp) / p, b = (to + p - t.comp) / p;  // floor((x - comp)/p) + 1
         if (b > a) {
             t.mode |= kEquf;
-            fire |= (t.mode & kCmpe) != 0;
+            if (t.mode & kCmpe) {
+                passes += b - a;
+                first = time_of(t, a * p + t.comp);
+            }
         }
     } else {
         const uint64_t a = from / 0x10000u, b = to / 0x10000u;
         if (b > a) {
             t.mode |= kOvff;
-            fire |= (t.mode & kOvfe) != 0;
+            if (t.mode & kOvfe) {
+                passes += b - a;
+                first = time_of(t, (a + 1) * 0x10000u);
+            }
         }
-        // Compare without zero return: count == comp once per 0x10000.
+        // Compare without zero return: count == comp once per 0x10000. With comp 0 that is the overflow's own tick: one
+        // edge on the INTC line, one interrupt (tbg2's timer 2, MODE 0x382: its handler ran twice a wrap, the second
+        // owed), so it adds no pass of its own while the overflow interrupt is enabled.
         const uint64_t c = t.comp & 0xFFFFu;
         const uint64_t ca = (from + 0x10000u - c) / 0x10000u, cb = (to + 0x10000u - c) / 0x10000u;
         if (cb > ca) {
             t.mode |= kEquf;
-            fire |= (t.mode & kCmpe) != 0;
+            if ((t.mode & kCmpe) && !(c == 0 && (t.mode & kOvfe))) {
+                passes += cb - ca;
+                first = std::min(first, time_of(t, ca * 0x10000u + c));
+            }
         }
     }
     t.seen = upto;
-    if (fire) intc::raise(intc::kTimer0 + n);
+    if (passes) intc::raise_events(intc::kTimer0 + n, passes, first);
 }
 
 }  // namespace
@@ -179,6 +198,12 @@ int64_t next_event_ns() {
 void poll(int64_t now) {
     const std::lock_guard lock(g_mutex);
     for (unsigned n = 0; n < 4; ++n) events(n, g_t[n], ticks(g_t[n], now));
+}
+
+State state(unsigned n) {
+    const std::lock_guard lock(g_mutex);
+    const Timer& t = g_t[n & 3u];
+    return {t.mode, t.comp, rate(t)};
 }
 
 void reset() {

@@ -41,10 +41,21 @@ started again gets a new host thread (generation counter).
 **Interrupts** (`kernel.cpp`). The INTC causes and the DMAC channels' completion (D_STAT CIS & CIM) are delivered by
 running the handlers the game registered (AddIntcHandler/AddDmacHandler, in their order; `next` 0 = first, -1 = last;
 a handler returning non-zero ends the chain), on a Cpu of the kernel's (stack at 0x7F000, the gp of the registering
-code). Delivery points: every kernel call and every hardware register access of the running thread; when no guest
-thread runs (all wait: the console's idle), the clock thread takes the core and delivers. A thread that runs 4 ms
-without a delivery point (a loop polling memory) has its interrupts delivered by the clock thread alongside it: counted
-in the end line ("delivered alongside") and logged, never silent. Handlers' kernel calls never switch threads; the
+code). Delivery points: every kernel call and every hardware register access of the running thread, and every lifted
+loop's back-edge while something waits to be delivered (`q::back_edge`, docs/ee-lift.md: the kernel sets
+`qilin::rt::ee::g_attention` when an interrupt is raised or an alarm falls due with the guest taking interrupts, and
+clears it once nothing waits, so a loop otherwise pays one relaxed load and a branch); when no guest thread runs (all
+wait: the console's idle), the clock thread takes the core and delivers. A handler's own loops and a guest with its
+interrupts off (di, Status) take nothing there, as on the console. A thread that runs 0.3 ms from the oldest pending
+pass's due time (a timer's, an alarm's) without a delivery point has its interrupts delivered by the clock thread
+alongside it, which wakes for that moment: counted in the end line ("delivered alongside") and logged, never silent.
+`TOKYOBUS_LOOP_CHECKS=0` leaves the back-edges out (the lending alone, as before; the word stays clear, so the
+load and branch stay in the code, and short counted loops have none at all, docs/ee-lift.md). The end of a run gives
+`delivery points: N at loops' back-edges (the commonest loops: branch address, its function, count), N lent by the
+clock thread; the process used X s of CPU in Y s`. Each interrupting timer's line is followed by `timer N lateness:
+due to raised ... raised to taken ...`: how late its passes were taken, split at the raise into the clock thread's
+look (from the due time) and the wait for a delivery point (to the take), each the mean, the latest and the count
+1 ms or more. Handlers' kernel calls never switch threads; the
 switch a handler makes due happens as the delivery ends; after a delivery alongside a running thread, at that thread's
 next delivery point. di/ei (and Status) hold delivery off.
 
@@ -208,6 +219,39 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   1,210 CSR reads waited 358 ms, at most 5 pictures queued, no handler writes. Letting a CSR read wait only for the
   queued packets that can set SIGNAL or FINISH was tried and gave 329 ms, the long waits (60-77 ms at start-up)
   unchanged: tbg1's frames end in FINISH, which is what its reads wait for, so it was not kept.
+- At every run's end, after the totals line, `interrupts by cause:` gives each INTC cause and DMAC channel that came:
+  `r` times raised, `l` of them setting the status bit (the rest merged into one already pending, as the INTC's
+  latch does), `t` taken by the kernel and `h` handler calls (the `interrupts` total is the `h`s plus the alarms).
+  `gs interrupts:` splits the GS interrupt by its source: each CSR flag's rise with its IMR mask clear, IMR writes that
+  unmasked a flag already set, the flags that rose masked, and the IMR writes. tbg1's title on the GPU renderer at
+  `TOKYOBUS_SPEED=2` (2026-12-24, 1,248 blanks): 13,537 interrupts, of them 10,537 timer 0 (raised 18,826 times, 8,288
+  merged while one was pending), 1,238 each VBLANK start and end, 488 SIF0 and 36 alarms; no GS interrupt at all (its
+  FINISH rises masked, 1,209 times; 2 IMR writes, none unmasking a set flag). The run-to-run change in the total is
+  timer 0's merging, which grows as the machine runs faster than the host delivers (speed 1 on the software renderer
+  gave about 23.7k), not the GS.
+- Timer passes merging into one still pending (`intc::raise_events`). tbg1 programs timer 0 as `MODE 0x1C2`
+  (BUSCLK/256, zero return, compare interrupt; no gate) with COMP 585: 982.9 Hz. Its handler (`0x15ec90`, the SDK's
+  performance meter) adds a step to a 64-bit tick count at every interrupt and samples the VIF1, GIF and VU busy bits,
+  so each pass it misses is a tick lost. On the console the handler runs microseconds after the compare and every pass
+  is taken; here the clock thread raises the pass and a guest thread with no delivery point gets it only when the
+  clock thread lends it (300 us pending), so at speed 1 on the GPU renderer (tbg1's title, 30 s, 2026-12-24) a latched
+  pass was taken 0.82 ms late on average, 2.07 ms at most, 8,134 of 24,921 by a millisecond or more, and **15.0% of
+  the 29,334 passes came while the one before was still pending** (44% at `TOKYOBUS_SPEED=2`). A late look also saw
+  several passes and raised them as one (they weren't counted before). Now every pass is counted, and a pass that
+  merges while the cause is unmasked and the guest takes interrupts (Status.IE, `kernel::interrupts_enabled`) is
+  owed: each take of the cause latches the next one owed, so the kernel's next round calls the handler again (at most
+  16 owed at once, so a host stall gives no long burst). With the cause masked or the guest's interrupts off the passes
+  merge as the console's latch does. That run: 4,412 owed, 0 merged, 29,333 handler calls for 29,334 passes (one
+  pending at the end). The run's end gives `timer N: MODE, COMP, rate; passes, latched, owed, merged; taken late`.
+  `TOKYOBUS_TIMER_OWED=0` merges them as before.
+- The lateness itself came from where tbg1's threads spend the time between kernel calls: 24,727 of the run's
+  deliveries were in one loop (the branch at 0x1391e4 in 0x139180) that calls a function reading COP0's performance
+  counter until it passes a count, and 5,250 in the vertical blank flag's spin (0x16a768 in 0x16a760); a COP0 read is
+  no delivery point. With interrupts taken at lifted loops' back-edges and the lending timed from the pass's due time,
+  the same run (tbg1's title, speed 1, GPU renderer, 30 s, 2026-12-24): a latched timer 0 pass taken **0.32 ms late on
+  average (was 0.82), 1.90 ms at most (2.07), 137 of 29,247 by a millisecond or more (8,134 of 24,921)**; 124 passes
+  owed (4,412: 0.4% of the passes merged before owing, was 15.0%); 30,310 deliveries at back-edges and 626 lent (22,361);
+  1,789 frames composed in both runs.
 - At every run's end, `sound: N blocks mixed; the card ran short ...` (`SoundOutput::stats`): the card's underruns
   (takes that found less queued than they take: a gap in the sound) and the frames missing, the mixer's wakes 1 ms or
   more after a block was due and the latest, blocks taken before the game's sound was ready, and restarts after a

@@ -9,7 +9,9 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <exception>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -88,19 +90,39 @@ struct HostTask {
     uint32_t server = 0, fn = 0;
     size_t failed_fill = SIZE_MAX;  // set by run: the fill that failed
     bool ok = true;
+    // An exception a fill or `work` threw (out of memory, a library's error), as text: that fill failed, or `work`
+    // did (ok false, so `after` answers the guest with its error), instead of the exception ending the program on
+    // the host thread. Fixed storage: nothing allocated while handling it.
+    char error[192] = {};
     std::atomic<bool> done{false};
 
-    void run() {
-        for (size_t i = 0; i < fills.size(); ++i) {
-            Fill& f = fills[i];
-            f.bytes.assign(f.size, 0);
-            if (!f.read(f.bytes)) {
-                failed_fill = i;
-                break;
+    void run() noexcept {
+        size_t at = 0;
+        bool in_work = false;
+        try {
+            for (; at < fills.size(); ++at) {
+                Fill& f = fills[at];
+                f.bytes.assign(f.size, 0);
+                if (!f.read(f.bytes)) {
+                    failed_fill = at;
+                    break;
+                }
             }
+            in_work = true;
+            if (failed_fill == SIZE_MAX && work) ok = work(*this);
+        } catch (const std::exception& e) {
+            failed(in_work, at, e.what());
+        } catch (...) {
+            failed(in_work, at, "an unknown exception");
         }
-        if (failed_fill == SIZE_MAX && work) ok = work(*this);
         done.store(true, std::memory_order_release);
+    }
+
+private:
+    void failed(bool in_work, size_t at, const char* why) noexcept {
+        std::snprintf(error, sizeof error, "%s", why);
+        if (in_work) ok = false;
+        else failed_fill = at;
     }
 };
 

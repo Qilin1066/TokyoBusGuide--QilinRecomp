@@ -266,6 +266,12 @@ void alarm_handler(Cpu& c) {
     c.gpr[2].d[0] = 0;
 }
 
+// The handler a spinning loop waits for (SBUS): counts its calls in a word.
+void spin_handler(Cpu& c) {
+    put32(kParam + 0x500, get32(kParam + 0x500) + 1);
+    c.gpr[2].d[0] = 0;
+}
+
 std::atomic<bool> g_done{false};
 
 void main_thread(Cpu& c) {
@@ -358,6 +364,53 @@ void main_thread(Cpu& c) {
     sys(c, 0x15, intc::kVblankStart);  // DisableIntc
     sys(c, 0x11, intc::kVblankStart, static_cast<uint32_t>(h));
 
+    // A loop with no kernel call or hardware access (a lifted loop's back-edge check alone) spinning on a word a
+    // handler writes: the handler runs at the loop's back-edge, counted by its address, and not lent by the clock
+    // thread 0.3 ms on. With the guest's interrupts off it waits (the back-edges unchecked) until EI.
+    {
+        namespace ee = qilin::rt::ee;
+        kernel::set_interrupts_enabled(true);  // (ei: test_eret leaves them off for the rest)
+        put32(kParam + 0x500, 0);
+        const int32_t sh = sys(c, 0x10, intc::kSbus, 0x00300500, 0, 0);  // AddIntcHandler
+        CHECK(sh > 0);
+        sys(c, 0x14, intc::kSbus);  // EnableIntc
+        const auto spin = [&](int64_t ns) {
+            const int64_t until = now_ns() + ns;
+            while (get32(kParam + 0x500) == 0 && now_ns() < until) ee::back_edge(c, 0x00300604);
+        };
+        const kernel::Stats before = kernel::stats();
+        intc::raise(intc::kSbus);
+        CHECK(ee::g_attention.load() != 0);
+        spin(2'000'000'000);
+        const kernel::Stats after = kernel::stats();
+        CHECK(get32(kParam + 0x500) == 1);
+        CHECK(after.loop_delivered == before.loop_delivered + 1);
+        CHECK(after.loops[0].pc == 0x00300604 && after.loops[0].n == after.loop_delivered);
+        CHECK(ee::g_attention.load() == 0);  // nothing left: the loop runs on unchecked
+        kernel::set_interrupts_enabled(false);
+        put32(kParam + 0x500, 0);
+        intc::raise(intc::kSbus);
+        CHECK(ee::g_attention.load() == 0);
+        spin(1'000'000);  // a millisecond: nothing taken (nor lent: the guest's interrupts are off)
+        CHECK(get32(kParam + 0x500) == 0);
+        kernel::set_interrupts_enabled(true);
+        CHECK(ee::g_attention.load() != 0);
+        spin(2'000'000'000);
+        CHECK(get32(kParam + 0x500) == 1);
+        // Switched off (TOKYOBUS_LOOP_CHECKS=0): a raise leaves the word clear, and the clock thread lends it.
+        kernel::set_loop_checks(false);
+        put32(kParam + 0x500, 0);
+        const uint64_t lent = kernel::stats().lent;
+        intc::raise(intc::kSbus);
+        CHECK(ee::g_attention.load() == 0);
+        spin(2'000'000'000);
+        CHECK(get32(kParam + 0x500) == 1 && kernel::stats().lent > lent);
+        kernel::set_loop_checks(true);
+        sys(c, 0x15, intc::kSbus);  // DisableIntc
+        sys(c, 0x11, intc::kSbus, static_cast<uint32_t>(sh));  // RemoveIntcHandler
+        kernel::set_interrupts_enabled(false);  // (as the rest expects)
+    }
+
     // Terminate a waiting thread; delete it.
     const int32_t e = create_thread(c, 0x00300000, 50);
     sys(c, 0x22, static_cast<uint32_t>(e), 0);
@@ -378,6 +431,7 @@ void main_thread(Cpu& c) {
 const FunctionEntry kFunctions[] = {
     {0x00100000, main_thread}, {0x00300000, thread_b}, {0x00300100, thread_c},
     {0x00300200, thread_d},    {0x00300300, irq_handler}, {0x00300400, alarm_handler},
+    {0x00300500, spin_handler},
 };
 
 void test_scheduler() {
@@ -451,6 +505,113 @@ void test_narrow_register_writes() {
     write(0x10000010, 0x80u | 0x40u | 3u, 1);
     CHECK((read(0x10000010) & ((1u << 10) | 3u)) == ((1u << 10) | 3u));
     timer::reset();
+    intc::reset();
+}
+
+// A timer's passes merging into one still pending: owed while the cause is unmasked and the guest takes interrupts,
+// each take latching the next; merged as the console's latch does with the cause masked or interrupts off.
+bool g_test_accepting = true;
+void test_timer_owed() {
+    constexpr uint32_t t0 = 1u << intc::kTimer0;
+    intc::reset();
+    intc::set_accepting([] { return g_test_accepting; });
+    intc::write_i_mask(t0);
+    intc::raise_events(intc::kTimer0, 3, now_ns());  // a look three periods late
+    CHECK(intc::i_stat() == t0 && intc::owed(intc::kTimer0) == 2);
+    intc::raise_events(intc::kTimer0, 1, now_ns());  // one more while the first is pending
+    CHECK(intc::owed(intc::kTimer0) == 3);
+    unsigned takes = 0;
+    while (intc::take_intc() == t0 && takes < 10) ++takes;
+    CHECK(takes == 4 && intc::i_stat() == 0 && !intc::pending());
+    intc::Counts c = intc::counts();
+    CHECK(c.raised[intc::kTimer0] == 4 && c.latched[intc::kTimer0] == 1 && c.taken[intc::kTimer0] == 4 && c.owed[intc::kTimer0] == 3);
+    CHECK(c.late_n[intc::kTimer0] == 1);  // the latched pass's lateness, not the owed ones'
+    // Masked, or the guest's interrupts off: merged.
+    intc::write_i_mask(t0);
+    intc::raise_events(intc::kTimer0, 5, now_ns());
+    CHECK(intc::owed(intc::kTimer0) == 0);
+    intc::write_i_stat(t0);
+    intc::write_i_mask(t0);
+    g_test_accepting = false;
+    intc::raise_events(intc::kTimer0, 5, now_ns());
+    CHECK(intc::owed(intc::kTimer0) == 0 && intc::take_intc() == t0 && intc::take_intc() == 0);
+    g_test_accepting = true;
+    // A long stall owes at most kMaxOwed; switched off, none.
+    intc::raise_events(intc::kTimer0, 1000, now_ns());
+    CHECK(intc::owed(intc::kTimer0) == intc::kMaxOwed);
+    intc::reset();
+    intc::write_i_mask(t0);
+    intc::set_owing(false);
+    intc::raise_events(intc::kTimer0, 3, now_ns());
+    CHECK(intc::owed(intc::kTimer0) == 0 && intc::take_intc() == t0 && intc::take_intc() == 0);
+    // The timer counts every pass a late look sees (a 16-cycle period, 2 ms late) and gives the first one's time.
+    intc::reset();
+    timer::reset();
+    intc::write_i_mask(t0);
+    Cpu cpu{};
+    machine().init_cpu(cpu, nullptr);
+    const auto write = [&](uint32_t a, uint32_t v) { cpu.bus->write(cpu, a, &v, 4); };
+    write(0x10000020, 15);                                 // T0_COMP
+    write(0x10000010, 0x80u | 0x40u | (1u << 8));          // CUE, ZRET, CMPE, the bus clock
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    timer::poll(now_ns());
+    c = intc::counts();
+    CHECK(c.raised[intc::kTimer0] > 1000 && c.latched[intc::kTimer0] == 1 && intc::owed(intc::kTimer0) == intc::kMaxOwed);
+    CHECK(intc::take_intc() == t0);
+    c = intc::counts();
+    CHECK(c.late_n[intc::kTimer0] == 1 && c.late_max_ns[intc::kTimer0] >= 1'000'000);  // the first pass, ~2 ms before
+    // ... all of it the look's (raised by the late poll, taken at once), the two parts adding up to it.
+    CHECK(c.look_max_ns[intc::kTimer0] >= 1'000'000 && c.look_ms[intc::kTimer0] == 1 && c.wait_ms[intc::kTimer0] == 0);
+    CHECK(c.look_sum_ns[intc::kTimer0] + c.wait_sum_ns[intc::kTimer0] == c.late_sum_ns[intc::kTimer0]);
+    const timer::State ts = timer::state(0);
+    CHECK(ts.comp == 15 && (ts.mode & 0x1C0u) == 0x1C0u && ts.rate == kBusClock);
+    write(0x10000010, 0);
+    timer::reset();
+    {
+        // Overflow and compare at 0 (tbg2's timer 2, MODE 0x382): the same tick, one pass a wrap (two before).
+        intc::reset();
+        intc::write_i_mask(t0);
+        write(0x10000020, 0);
+        const int64_t before = now_ns();
+        write(0x10000010, 0x80u | (1u << 8) | (1u << 9));  // CUE, CMPE, OVFE, the bus clock; no zero return
+        const int64_t after = now_ns();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        const int64_t at = now_ns();
+        timer::poll(at);
+        const intc::Counts w = intc::counts();
+        const auto wraps = [](int64_t ns) { return static_cast<uint64_t>(static_cast<double>(ns) * 1e-9 * kBusClock / 65536.0); };
+        CHECK(w.raised[intc::kTimer0] >= wraps(at - after) && w.raised[intc::kTimer0] <= wraps(at - before) + 1);
+        CHECK(w.raised[intc::kTimer0] >= 3 && w.latched[intc::kTimer0] == 1);
+        write(0x10000010, 0);
+        timer::reset();
+        intc::reset();
+        intc::write_i_mask(t0);
+    }
+    intc::set_accepting(nullptr);
+    // The kernel's lending is timed from the oldest pass pending and unmasked (its due time), none once taken.
+    intc::reset();
+    CHECK(intc::oldest_due() == -1);
+    intc::raise_events(intc::kTimer1, 1, 5000);
+    CHECK(intc::oldest_due() == -1);  // masked
+    intc::write_i_mask(1u << intc::kTimer1);
+    CHECK(intc::oldest_due() == 5000);
+    intc::write_i_mask(t0);
+    intc::raise_events(intc::kTimer0, 1, 4000);
+    CHECK(intc::oldest_due() == 4000);
+    CHECK(intc::take_intc() == (t0 | (1u << intc::kTimer1)) && intc::oldest_due() == -1);
+    intc::reset();
+    intc::write_i_mask(t0);
+    {
+        // A pass raised 0.5 ms after it fell due and taken 1.5 ms after that: the wait's part.
+        const intc::Counts b = intc::counts();
+        intc::raise_events(intc::kTimer0, 1, now_ns() - 500'000);
+        std::this_thread::sleep_for(std::chrono::microseconds(1500));
+        CHECK(intc::take_intc() == t0);
+        const intc::Counts e = intc::counts();
+        const uint64_t look = e.look_sum_ns[intc::kTimer0] - b.look_sum_ns[intc::kTimer0];
+        const uint64_t waited = e.wait_sum_ns[intc::kTimer0] - b.wait_sum_ns[intc::kTimer0];
+        CHECK(look >= 500'000 && look < 1'000'000 && waited >= 1'400'000 && e.wait_ms[intc::kTimer0] == b.wait_ms[intc::kTimer0] + 1);
+    }
     intc::reset();
 }
 
@@ -1138,6 +1299,7 @@ int main() {
     test_gif_masked_fifo();
     test_timer_flags();
     test_narrow_register_writes();
+    test_timer_owed();
     test_vblank_rate();
     test_scheduler();
     kernel::stop_clock();

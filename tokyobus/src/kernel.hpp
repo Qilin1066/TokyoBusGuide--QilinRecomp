@@ -26,6 +26,11 @@ void syscall(Cpu& cpu, uint32_t pc);
 // A point where the running thread can be interrupted (a hardware register access): delivers what is pending.
 // One relaxed load when nothing is.
 void delivery_point(Cpu& cpu);
+// Bus::attend: a lifted loop's back-edge (at `pc`) while qilin::rt::ee::g_attention is set. Delivers as delivery_point
+// does (nothing in a handler or with the guest's interrupts off), and counts the delivery by `pc`.
+void loop_attend(Cpu& cpu, uint32_t pc);
+// Whether lifted loops' back-edges are delivery points (TOKYOBUS_LOOP_CHECKS=0: off; tests).
+void set_loop_checks(bool on);
 // di/ei and the Status register's interrupt enable (EIE).
 void set_interrupts_enabled(bool on);
 bool interrupts_enabled();
@@ -59,6 +64,17 @@ struct Stats {
     // (a frame's deadline missed), and the latest (machine ns).
     uint64_t late_vblanks = 0, missed_vblanks = 0;
     int64_t latest_vblank_ns = 0;
+    // The handler calls counted in interrupts: by INTC cause (intc::Cause) and DMAC channel, and the alarms.
+    uint64_t intc_calls[15] = {}, dmac_calls[10] = {}, alarm_calls = 0;
+    // Deliveries at lifted loops' back-edges (loop_attend), and the loops with the most (the branch's address), the
+    // ones not told apart (the table full).
+    struct LoopCount {
+        uint32_t pc = 0;
+        uint64_t n = 0;
+    };
+    static constexpr unsigned kTopLoops = 8;
+    uint64_t loop_delivered = 0, loop_other = 0;
+    LoopCount loops[kTopLoops] = {};
 };
 Stats stats();
 

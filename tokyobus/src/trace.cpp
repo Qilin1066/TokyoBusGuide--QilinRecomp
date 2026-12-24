@@ -10,6 +10,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -65,11 +66,16 @@ void at_vblank(uint64_t blank) {
     if (blank >= g_first && blank < g_last) g_buffer.on.store(true, std::memory_order_relaxed);
     note(Kind::Vblank, 0, static_cast<uint32_t>(blank));
     if (blank >= g_last && g_buffer.on.exchange(false, std::memory_order_relaxed)) {
-        // (On a thread of its own, a moment later: an event begun just before the stop is then in place.)
-        std::thread([] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            write();
-        }).detach();
+        // (On a thread of its own, a moment later: an event begun just before the stop is then in place. A system
+        // that refuses the thread: the run's end writes it (main.cpp), not an exception ending the clock thread.)
+        try {
+            std::thread([] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                write();
+            }).detach();
+        } catch (const std::system_error& e) {
+            qilin::rt::log("trace: the writer's thread can't be started (%s); trace.bin is written at the run's end", e.what());
+        }
     }
 }
 
