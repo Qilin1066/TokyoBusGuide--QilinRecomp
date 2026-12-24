@@ -32,6 +32,9 @@ bool interrupts_enabled();
 
 // The interrupt handlers' Cpu (a handler's kernel calls are the i-variants whatever they were called as).
 bool in_interrupt(const Cpu& cpu);
+// The calling host thread runs at the interrupt's level: an interrupt or alarm handler (on the clock thread, or alongside
+// a guest thread), or the kernel's own work at the vertical blank (SetVSyncFlag's CSR).
+bool at_interrupt_level();
 
 // Starts the game: the first thread (id 1, priority 0) at the boot image's entry, with argv, on a host thread of its
 // own; the clock thread. Returns at once; wait_exit() waits for the game to end (Exit, or a fatal).

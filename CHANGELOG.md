@@ -44,6 +44,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- The vertical blanks keep time while the picture is drawn: the clock that raises them no longer composes or presents
+  the picture, or waits for the GS, at each blank (Tokyo Bus Guide's first second had blanks 18 to 164 ms late), and
+  on Windows its waits end on a fine timer, not up to 2 ms late.
+- Development: headless runs' silent sound card sleeps precisely and at the window's sound priority, so its late
+  wakes and gaps measure the game, not the machine's load.
 - Tokyo Bus Guide no longer stops for its sound bank at the title (41 ms on a disc image read for the first time, four
   frames late): the bank is read beside the game, as its other disc reads now are.
 - On Windows the game's clock keeps time from the start: until something else happened to change the system's timer,

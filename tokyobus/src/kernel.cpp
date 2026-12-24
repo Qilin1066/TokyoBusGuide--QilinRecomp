@@ -13,6 +13,7 @@
 #include "dev_clock.hpp"
 #include "host_profile.hpp"
 #include "intc.hpp"
+#include "precise_sleep.hpp"
 #include "qilin/rt/report.hpp"
 #include "timer.hpp"
 #include "trace.hpp"
@@ -82,12 +83,23 @@ std::atomic<uint64_t> g_late_vblanks{0}, g_missed_vblanks{0};
 std::atomic<int64_t> g_latest_vblank_ns{0};
 std::atomic<uint64_t> g_iop_lent{0};  // a running thread that delivers nothing for 4 ms has them delivered alongside
 
+#if defined(_WIN32)
+// The clock thread's last 2 ms before a deadline are slept on a fine timer (precise_sleep.hpp), not the condition
+// variable, whose wait wakes on the system's 1 ms tick: 1-2 ms late, so a quarter of tbg1's vertical blanks came 2 ms
+// or more late at TOKYOBUS_SPEED=2 (296 of 1400). A poke sets this event too, so it still ends that sleep at once.
+constexpr int64_t kFineWaitNs = 2'000'000;
+const HANDLE g_clock_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // auto-reset
+#endif
+
 void poke_clock() {
     {
         const std::lock_guard lk(g_clock_mutex);
         g_clock_poke = true;
     }
     g_clock_cv.notify_one();
+#if defined(_WIN32)
+    if (g_clock_event) SetEvent(g_clock_event);
+#endif
 }
 
 void on_pending() {
@@ -95,6 +107,8 @@ void on_pending() {
     g_pending_since.compare_exchange_strong(expected, now_ns(), std::memory_order_acq_rel);
     poke_clock();
 }
+
+thread_local unsigned t_handlers = 0;  // at_interrupt_level()
 
 int32_t call_guest(uint32_t fn, uint32_t gp, uint32_t a0, uint32_t a1, uint32_t a2) {
     Machine& m = machine();
@@ -108,6 +122,10 @@ int32_t call_guest(uint32_t fn, uint32_t gp, uint32_t a0, uint32_t a1, uint32_t 
     c.gpr[29].d[0] = kIrqStackTop - 0x10;
     c.gpr[31].d[0] = 0;
     c.pc = fn;
+    ++t_handlers;
+    struct Leave {
+        ~Leave() { --t_handlers; }  // (a GuestJump out of the handler too)
+    } leave;
     f(c);
     return c.gpr[2].sw[0];
 }
@@ -161,11 +179,34 @@ void service() {
 
 bool something_pending() { return intc::pending() || g_alarm_due.load(std::memory_order_relaxed); }
 
+// TOKYOBUS_IOP_TIMES (a development aid): a part of the clock thread's round that took 8 ms or more of machine time,
+// logged with what it was, so a late vertical blank names what held the thread.
+struct SlowParts {
+    bool on = [] {
+        const char* e = std::getenv("TOKYOBUS_IOP_TIMES");
+        return e && *e && *e != '0';
+    }();
+    int64_t since = 0;
+    void start() {
+        if (on) since = now_ns();
+    }
+    void mark(const char* what) {
+        if (!on) return;
+        const int64_t t = now_ns();
+        if (t - since >= 8'000'000)
+            qilin::rt::log("kernel: the clock thread spent %.2f ms in %s at %.3f s (machine time)", static_cast<double>(t - since) / 1e6, what,
+                           static_cast<double>(t) / 1e9);
+        since = t;
+    }
+};
+SlowParts g_slow;  // (the clock thread's)
+
 // The vertical blank's start: the kernel's own part (SetVSyncFlag), the GS's, then the INTC.
 void vblank_start() {
     Machine& m = machine();
     trace::at_vblank(g_vblanks.fetch_add(1, std::memory_order_relaxed) + 1);
     if (m.ports().vblank) m.ports().vblank();
+    g_slow.mark("the GS's vertical blank");
     uint32_t flag, csr;
     {
         const std::lock_guard lk(g_kmutex);
@@ -176,7 +217,9 @@ void vblank_start() {
         const uint32_t one = 1;
         if (uint8_t* p = m.host(flag, 4)) std::memcpy(p, &one, 4);
         if (csr && m.ports().gs_read) {
+            ++t_handlers;  // (the GS's state at the blank, as a handler reads it: main.cpp's gs_read waits for nothing)
             const uint64_t v = m.ports().gs_read(0x12001000);
+            --t_handlers;
             if (uint8_t* p = m.host(csr, 8)) std::memcpy(p, &v, 8);
         }
     }
@@ -185,6 +228,9 @@ void vblank_start() {
 
 void clock_main() {
     profile_host_thread("clock");
+#if defined(_WIN32)
+    PreciseSleep fine_sleep;
+#endif
     trace::t_thread = trace::kVblankThread;
     int64_t period = g_vblank_period_ns.load(std::memory_order_relaxed);
     const int64_t blank = static_cast<int64_t>(22.5 / kHblankHz * 1e9);  // the vertical blank: 22.5 lines
@@ -192,6 +238,7 @@ void clock_main() {
     Scheduler& s = scheduler();
     for (;;) {
         int64_t now = now_ns();
+        g_slow.start();
         if (now >= next_start) {
             if (const int64_t late = now - next_start; late >= 2'000'000) {
                 g_late_vblanks.fetch_add(1, std::memory_order_relaxed);
@@ -210,6 +257,7 @@ void clock_main() {
                     g_latest_vblank_ns.store(late, std::memory_order_relaxed);
             }
             vblank_start();
+            g_slow.mark("the vertical blank's CSR and INTC");
             next_end = next_start + blank;
             period = g_vblank_period_ns.load(std::memory_order_relaxed);  // (a new pace from this blank on)
             next_start += period;
@@ -220,6 +268,7 @@ void clock_main() {
             next_end = INT64_MAX;
         }
         timer::poll(now);
+        g_slow.mark("the blank's end and the timers");
         int64_t alarm_at = INT64_MAX;
         {
             const std::lock_guard lk(g_kmutex);
@@ -247,6 +296,7 @@ void clock_main() {
             }
         }
 
+        g_slow.mark("the alarms and the IOP's work");
         if (something_pending()) {
             std::unique_lock lk(s.m);
             if (s.take_idle_core(lk)) {
@@ -274,6 +324,7 @@ void clock_main() {
             }
         }
 
+        g_slow.mark("the interrupts' handlers");
         now = now_ns();
         int64_t wake = std::min({next_start, next_end, timer::next_event_ns(), alarm_at, std::max(iop_due, now + 200'000)});
         if (something_pending()) wake = std::min(wake, now + kLendAfterNs / 2);
@@ -282,7 +333,22 @@ void clock_main() {
         if (!g_clock_poke && wake > now) {
             // (now_ns() runs TOKYOBUS_SPEED times as fast as the host's clock the wait is in)
             const auto host_wait = static_cast<int64_t>(static_cast<double>(wake - now) / clock_speed());
-            g_clock_cv.wait_for(ck, std::chrono::nanoseconds(std::max<int64_t>(host_wait, 1)), [] { return g_clock_poke || g_clock_stop; });
+            bool waited = false;
+#if defined(_WIN32)
+            if (g_clock_event) {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(host_wait);
+                if (host_wait > kFineWaitNs)
+                    g_clock_cv.wait_for(ck, std::chrono::nanoseconds(host_wait - kFineWaitNs), [] { return g_clock_poke || g_clock_stop; });
+                while (!g_clock_poke && !g_clock_stop && std::chrono::steady_clock::now() < deadline) {
+                    ck.unlock();
+                    fine_sleep.until_or(deadline, g_clock_event);  // (an earlier poke's event: one early wake, then again)
+                    ck.lock();
+                }
+                waited = true;
+            }
+#endif
+            if (!waited)
+                g_clock_cv.wait_for(ck, std::chrono::nanoseconds(std::max<int64_t>(host_wait, 1)), [] { return g_clock_poke || g_clock_stop; });
         }
         g_clock_poke = false;
         if (g_clock_stop) return;
@@ -311,6 +377,7 @@ void thread_body(Thread* t) {
 }  // namespace
 
 bool in_interrupt(const Cpu& cpu) { return &cpu == &g_irq_cpu; }
+bool at_interrupt_level() { return t_handlers != 0; }
 
 void delivery_point(Cpu& cpu) {
     const bool preempt = g_preempt.load(std::memory_order_relaxed);

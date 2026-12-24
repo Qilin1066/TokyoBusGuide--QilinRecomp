@@ -198,12 +198,33 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   period late too (`kernel: vertical blank ... late`), and the end of the run gives a table per server function (calls,
   calls of 1 ms or more, total and longest ms) and the late vertical blanks. The sound mixer's late wakes of 5 ms or
   more and the card running short are logged too (`sound: ... into the mixer's run`, from `sound: the mixer's run
-  starts at`).
+  starts at`), and a block that took 3 ms or more to make, the sound lock's wait included (`a block took`). A part of
+  the clock thread's round that took 8 ms or more of machine time is named (`kernel: the clock thread spent ... in the
+  GS's vertical blank`, `... the interrupts' handlers`, ...), and a GS register access that waited 8 ms or more for
+  the GS thread's queue (`gs: a read of 12001000 waited ...`): what held a late vertical blank.
 - At every run's end, `sound: N blocks mixed; the card ran short ...` (`SoundOutput::stats`): the card's underruns
   (takes that found less queued than they take: a gap in the sound) and the frames missing, the mixer's wakes 1 ms or
   more after a block was due and the latest, blocks taken before the game's sound was ready, and restarts after a
-  stall: the sound's deadlines, as the late vertical blanks are the frames'. (Headless, the null card's mixer sleeps by
-  the standard clock, which wakes about a millisecond late as a rule: there the underruns are the measure.)
+  stall: the sound's deadlines, as the late vertical blanks are the frames'. Headless, the null card's mixer sleeps on
+  a high-resolution timer to 0.2 ms before each block and spins the rest (`precise_sleep.hpp`), and runs at the
+  priority the window's mixer has (time-critical): with the standard sleep it woke a millisecond late at nearly every
+  block (4,082 of 4,283 on tbg1's title), and at the usual priority a busy machine held it from its blocks 5-6 ms at a
+  time (tbg2's Options save, every CPU busy: 31 underruns, none of its blocks 3 ms to make; time-critical: 0, the
+  latest wake 12.7 -> 4.3 ms).
+- The clock thread's waits end on a high-resolution timer for their last 2 ms (Windows; a poke sets an event that ends
+  it at once), not the condition variable, which wakes on the 1 ms tick, 1-2 ms late: on tbg1's title at
+  `TOKYOBUS_SPEED=2`, 296 vertical blanks of 1,400 came 2 ms or more late, 17 after (that run with the GS's picture
+  also off the clock thread, below; the 17 were all the picture's waits, none of them a tick's).
+- The vertical blank's GS part (2026-12-24): the field and CSR.VSINT turn at the blank on the clock thread
+  (`Gs::vblank_signal`, CSR's bits are atomics), and the picture (`Gs::vblank_picture`: composed, presented) is an
+  item in the GS thread's queue after the packets before it. A CSR read at the interrupt's level (a handler, or
+  SetVSyncFlag's copy at the blank) gives the GS's state as it is, without waiting for the queue or the GS's lock, as
+  the console's GS answers at once; a guest thread's still waits for the packets before it (SIGNAL, FINISH). Before,
+  the clock thread composed or presented the picture itself under the GS's lock (`TOKYOBUS_IOP_TIMES`: 8-50 ms a blank
+  while tbg1's software picture showed, 164 ms at its first GPU frames), and once that moved, tbg1's vertical blank
+  handler's CSR read waited for the GS's backlog instead (20-91 ms). tbg1's title at `TOKYOBUS_SPEED=2`: vertical
+  blanks 2 ms or more late 296 -> 0, a period or more 8 -> 0, the latest 149 ms -> none; tbg2's Options save: 1-6
+  late by 2-4 ms, none a period.
 - `TOKYOBUS_FINE_TIMER=0` (Windows): the system's timer left at its usual 15.6 ms tick instead of 1 ms for the run
   (`use_fine_timers`). With the tick, until something else in the process raised it (about 0.7 s in, as the
   graphics device was made), the clock thread's waits woke a tick late: tbg1's first 0.7 s had 19 vertical blanks a

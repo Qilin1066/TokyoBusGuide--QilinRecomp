@@ -249,6 +249,14 @@ built in 98–175 s with locals against 132 s before (MSBuild `/MP`, noisy).
 Clang (zig, x86_64-linux and aarch64-macos, `-Wall -Wextra -Wpedantic -Wshadow -Werror`): part C's sources and
 the program test clean; generated files compile clean.
 
+Library routines (2026-12-24, `TOKYOBUS_PROFILE` with `-DTOKYOBUS_HOST_SYMBOLS=ON`, headless GPU renderer): on tbg2's
+`Tbg2Drive` route (vertical blanks 3700-4300, about pictures 2000-2300: the menus before the bus select; the street
+is still to be profiled so) the game's thread spent 34% waiting, 13% in the host's clock reads for
+its own timer waits (`timer::read`), 28% under `dmac::sync` (its wait for VIF1, `0x103000`), and no lifted function
+more than 1.2% of its own time (`0x107170` 1.2%, `0x105b50` 0.8%); on tbg1's logos only its vertical-blank flag spin
+(`0x16a760`, a wait). No memcpy, memset or string routine shows, so none is replaced by a native one (as Ridge Racer
+7's memcpy was): there is nothing to gain yet.
+
 ## Findings for other parts
 
 - **tbg1 builds code at run time?** `0x172910`/`0x1737e0` memcpy hand-written fragments from 0x17c788–0x17cd18

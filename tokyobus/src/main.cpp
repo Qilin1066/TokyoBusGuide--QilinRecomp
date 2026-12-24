@@ -417,6 +417,12 @@ public:
         t.detach();  // as the game's threads: it runs until the process ends
     }
 
+    // The GS's picture at a vertical blank (Gs::vblank_picture: composed and presented), in order with the packets: on
+    // the clock thread it waited for the GS's lock behind a long packet and then presented, and the vertical blank
+    // interrupt came late with it (164 ms at tbg1's first GPU frames, 8-50 ms at each software-composed blank before
+    // them). The blank's state (the field, VSINT) is the clock thread's still (Gs::vblank_signal).
+    void post_vsync() { post(kVsyncItem, {}, false); }
+
     void post(int path, std::span<const U128> q, bool path1_2d) {
         std::unique_lock lk(m_);
         std::vector<U128> v;
@@ -445,6 +451,7 @@ public:
     }
 
 private:
+    static constexpr int kVsyncItem = -1;  // (an Item's path: the vertical blank, no packet)
     struct Item {
         int path;
         bool path1_2d;  // Gs::gif_path's: taken at the XGKICK, not when the GS gets to the packet
@@ -468,18 +475,30 @@ private:
                 batch.swap(items_);
             }
             for (size_t k = 0; k < batch.size(); ++k) {
+                if (batch[k].path == kVsyncItem) {
+                    {
+                        const std::lock_guard g(g_gs_mutex);
+                        gs_.vblank_picture();
+                    }
+                    item_done();
+                    continue;
+                }
                 {
                     const std::lock_guard g(g_gs_mutex);
                     if (g_trace_gif) trace_gif(batch[k].path, batch[k].q);
                     gs_.gif_path(batch[k].path, batch[k].q, batch[k].path1_2d);
                 }
-                std::unique_lock lk(m_);
-                ++done_;
-                if (waiters_) {
-                    lk.unlock();
-                    done_cv_.notify_all();
-                }
+                item_done();
             }
+        }
+    }
+
+    void item_done() {
+        std::unique_lock lk(m_);
+        ++done_;
+        if (waiters_) {
+            lk.unlock();
+            done_cv_.notify_all();
         }
     }
 
@@ -498,6 +517,17 @@ GsThread* g_gs_thread = nullptr;  // null: TOKYOBUS_GS_SYNC=1 (or not made yet)
 
 void gs_wait() {
     if (g_gs_thread) g_gs_thread->wait();
+}
+
+// gs_wait for a register access, and with TOKYOBUS_IOP_TIMES a wait of 8 ms or more logged with what waited.
+void gs_wait_for(const char* what, uint32_t address) {
+    if (!g_gs_thread) return;
+    if (!iop::host_times_on()) return g_gs_thread->wait();
+    const int64_t t0 = now_ns();
+    g_gs_thread->wait();
+    if (const int64_t waited = now_ns() - t0; waited >= 8'000'000)
+        qilin::rt::log("gs: a %s of %08x waited %.2f ms for the GS thread at %.3f s (machine time)", what, address,
+                       static_cast<double>(waited) / 1e6, static_cast<double>(now_ns()) / 1e9);
 }
 
 // A GIF transfer: queued for the GS thread, or done here. `path1_2d`: Gs::gif_path's.
@@ -692,7 +722,7 @@ int run(int argc, char** argv) {
     };
     if (!env_on("TOKYOBUS_GS_SYNC")) g_gs_thread = new GsThread(gs);  // never freed: it runs until the end
     p.gs_write = [&gs](uint32_t a, uint64_t v) {
-        gs_wait();
+        gs_wait_for("write", a);
         const std::lock_guard lk(g_gs_mutex);
         if (const uint32_t r = a & 0x1FF0; r == 0x70 || r == 0x90) {  // DISPFB1/2: a flip when it changes
             uint64_t& was = g_dispfb[r == 0x90];
@@ -707,7 +737,16 @@ int run(int argc, char** argv) {
         gs.write_privileged(a, v);
     };
     p.gs_read = [&gs](uint32_t a) {
-        gs_wait();
+        // CSR (tbg1's vertical blank handler reads it at every blank, and its game thread waits on it): without the
+        // GS's lock. At the interrupt's level without waiting for the packets queued either, as the console's GS
+        // answers at once: the handler held the clock thread behind the GS's backlog (the software picture's 20-40 ms
+        // a blank, 86-91 ms at the first GPU frames) and the next blanks came that late. A guest thread's read still
+        // sees the packets before it done (SIGNAL, FINISH), as without the GS thread.
+        if ((a & 0x1FF0) == 0x1000) {
+            if (!kernel::at_interrupt_level()) gs_wait_for("read", a);
+            return gs.csr();
+        }
+        gs_wait_for("read", a);
         const std::lock_guard lk(g_gs_mutex);
         return gs.read_privileged(a);
     };
@@ -728,7 +767,10 @@ int run(int argc, char** argv) {
     p.vblank = [&gs] {
         profile_vblank(kernel::stats().vblanks);
         hold_while_paused(HoldPoint::vertical_blank);  // the menu open: the game's frames stop here
-        {
+        if (g_gs_thread) {
+            gs.vblank_signal();
+            g_gs_thread->post_vsync();
+        } else {
             const std::lock_guard lk(g_gs_mutex);
             gs.vsync();
         }

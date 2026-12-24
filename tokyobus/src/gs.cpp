@@ -37,9 +37,8 @@ constexpr uint32_t kSignal = 1u << 0, kFinish = 1u << 1, kHsint = 1u << 2, kVsin
 // The constructor and destructor are in gs_draw.cpp, where Texture is complete.
 
 void Gs::raise(uint32_t bit) {
-    bool was = (csr_ & bit) != 0;
-    csr_ |= bit;
-    bool masked = (imr_ >> 8) & bit;
+    const bool was = (csr_.fetch_or(bit, std::memory_order_acq_rel) & bit) != 0;
+    const bool masked = (imr_.load(std::memory_order_relaxed) >> 8) & bit;
     if (!was && !masked && on_interrupt) on_interrupt();
 }
 
@@ -65,14 +64,14 @@ void Gs::write_privileged(uint32_t addr, uint64_t v) {
     case 0x00D0: extwrite_ = v; return;
     case 0x00E0: bgcolor_ = v; return;
     case 0x1000:
-        csr_ &= ~(v & 0x1F);  // writing 1 clears SIGNAL/FINISH/HSINT/VSINT/EDWINT
+        csr_.fetch_and(~(v & 0x1F), std::memory_order_acq_rel);  // writing 1 clears SIGNAL/FINISH/HSINT/VSINT/EDWINT
         if (v & (1u << 9)) {  // RESET
             for (auto& p : paths_) p.reset();
             queued_ = 0;
             xfer_active_ = xfer_started_ = false;
         }
         return;
-    case 0x1010: imr_ = v & 0x7F00; return;
+    case 0x1010: imr_.store(v & 0x7F00, std::memory_order_relaxed); return;
     case 0x1040: busdir_ = v & 1; return;
     case 0x1080: siglblid_ = v; return;
     default: qilin::rt::fatal("GS: write of 0x%016llx to unknown privileged register 0x%08x",
@@ -83,12 +82,8 @@ void Gs::write_privileged(uint32_t addr, uint64_t v) {
 uint64_t Gs::read_privileged(uint32_t addr) {
     uint32_t off = addr & 0x1FF0;
     switch (off) {
-    case 0x1000: {
-        // FIFO empty (bits 14-15 = 01), FIELD (13), revision 0x1B and id 0x55 (bits 16-31).
-        uint64_t field = field_ ? (1u << 13) : 0;
-        return (csr_ & 0x1F) | field | (1u << 14) | (uint64_t(0x551B) << 16);
-    }
-    case 0x1010: return imr_;
+    case 0x1000: return csr();
+    case 0x1010: return imr_.load(std::memory_order_relaxed);
     case 0x1040: return busdir_;
     case 0x1080: return siglblid_;
     // The rest are write-only on the hardware; reading them gives back the last value written, which no correct
@@ -766,9 +761,18 @@ size_t Gs::read_transfer(std::span<U128> out) {
 void Gs::hsync() { raise(kHsint); }
 
 void Gs::vsync() {
+    vblank_signal();
+    vblank_picture();
+}
+
+void Gs::vblank_signal() {
+    field_.store(!field_.load(std::memory_order_relaxed), std::memory_order_release);  // (only the blank turns it)
+    raise(kVsint);
+}
+
+void Gs::vblank_picture() {
     flush_pending();
     run_valid_ = false;  // (a line of text doesn't go on into the next frame)
-    field_ = !field_;
     bool presented = false;
     if (renderer && options.backend == RendererBackend::vulkan) {
         DisplayRegs r;
@@ -792,7 +796,6 @@ void Gs::vsync() {
         if (w && h) on_present(f);
     }
     stats = {};
-    raise(kVsint);
 }
 
 void Gs::compose(std::vector<uint8_t>& out, uint32_t& w, uint32_t& h, uint32_t& lines) {

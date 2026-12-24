@@ -13,6 +13,7 @@
 // Runtime code: no std::format.
 #pragma once
 
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -117,6 +118,16 @@ public:
 
     // Once a field: compose the display circuits' picture, hand it to on_present, set CSR.VSINT (interrupt).
     void vsync();
+    // vsync in its two parts, for a caller that draws on a thread of its own (main.cpp's GS thread): the blank as the
+    // guest sees it (the field turns, CSR.VSINT and its interrupt), at once and from any thread, without the GS's
+    // lock; then, in order with the packets, the picture composed and presented (under the lock).
+    void vblank_signal();
+    void vblank_picture();
+    // CSR as read_privileged gives it, from any thread without the GS's lock: the GS's state as it is now.
+    uint64_t csr() const {
+        return (csr_.load(std::memory_order_acquire) & 0x1F) | (field_.load(std::memory_order_acquire) ? (1u << 13) : 0) | (1u << 14) |
+               (uint64_t(0x551B) << 16);  // FIFO empty (bits 14-15 = 01), FIELD (13), revision 0x1B and id 0x55 (16-31)
+    }
     void hsync();  // sets CSR.HSINT (interrupt unless masked)
 
     gs::LocalMemory& local_memory() { return *mem_; }
@@ -280,8 +291,10 @@ private:
     // Privileged registers.
     uint64_t pmode_ = 0, smode1_ = 0, smode2_ = 0, srfsh_ = 0, synch1_ = 0, synch2_ = 0, syncv_ = 0;
     uint64_t dispfb_[2] = {}, display_[2] = {}, extbuf_ = 0, extdata_ = 0, extwrite_ = 0, bgcolor_ = 0;
-    uint64_t csr_ = 0, imr_ = 0xFF00, busdir_ = 0, siglblid_ = 0;
-    bool field_ = false;
+    uint64_t busdir_ = 0, siglblid_ = 0;
+    // (Atomic: the vertical blank sets VSINT and turns the field from the clock thread, without the GS's lock.)
+    std::atomic<uint64_t> csr_{0}, imr_{0xFF00};
+    std::atomic<bool> field_{false};
     // The last picture's size: with both circuits switched off (PMODE EN1 = EN2 = 0) the display shows black at it.
     uint32_t shown_w_ = 0, shown_h_ = 0;
 

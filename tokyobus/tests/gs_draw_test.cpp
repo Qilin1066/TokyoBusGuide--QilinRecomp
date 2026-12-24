@@ -188,6 +188,32 @@ int main() {
         CHECK(irq == 2 && (gs.read_privileged(0x12001000) & 8), "VSINT masked");
     }
 
+    // The vertical blank in its two parts (main.cpp's GS thread): vblank_signal turns the field and raises VSINT at
+    // once, read without the lock (csr(), the same as read_privileged's CSR); vblank_picture presents and changes no
+    // CSR bit.
+    {
+        auto g = std::make_unique<Gs>();
+        int irq = 0, pictures = 0;
+        g->on_interrupt = [&] { ++irq; };
+        g->on_present = [&](const Gs::Frame&) { ++pictures; };
+        g->write_privileged(0x12001010, 0);  // IMR: nothing masked
+        const uint64_t before = g->csr();
+        CHECK(before == g->read_privileged(0x12001000) && (before >> 16) == 0x551B && (before & 0xC000) == 0x4000, "csr() %llx",
+              static_cast<unsigned long long>(before));
+        g->vblank_signal();
+        const uint64_t after = g->csr();
+        CHECK(irq == 1 && (after & 8) && ((after ^ before) & (1u << 13)) && pictures == 0, "vblank_signal: VSINT, FIELD %llx",
+              static_cast<unsigned long long>(after));
+        g->write_privileged(0x12000000, 1);  // PMODE: EN1
+        g->write_privileged(0x12000080, uint64_t(63) << 32 | uint64_t(31) << 44);  // DISPLAY1: 64x32
+        g->vblank_picture();
+        CHECK(pictures == 1 && g->csr() == after && irq == 1, "vblank_picture: a picture, CSR unchanged");
+        g->write_privileged(0x12001000, 8);
+        CHECK(!(g->csr() & 8) && g->csr() == g->read_privileged(0x12001000), "VSINT cleared, seen by csr()");
+        g->vsync();
+        CHECK(irq == 2 && (g->csr() & 8) && ((g->csr() ^ after) & (1u << 13)) && pictures == 2, "vsync: both parts");
+    }
+
     // Display: circuit 1 shows the frame buffer.
     {
         Gs::Frame got;

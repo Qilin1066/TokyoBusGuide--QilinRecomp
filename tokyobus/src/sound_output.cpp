@@ -7,6 +7,7 @@
 
 #include "dev_clock.hpp"
 #include "pause.hpp"
+#include "precise_sleep.hpp"
 #include "qilin/host/audio_pacer.hpp"
 #include "qilin/rt/report.hpp"
 #include "settings.hpp"
@@ -30,6 +31,8 @@ Clock::time_point host_time(int64_t t) {
 class NullSink final : public AudioSink {
 public:
     NullSink(std::shared_ptr<NullSinkState> s, size_t pull) : s_(std::move(s)), pull_(pull), start_(Clock::now()) {}
+    void sleep_until(Clock::time_point when) override { sleep_.until(when); }
+    void on_mixer_thread() override { raise_mixer_priority(); }
     void put(const int16_t* lr, size_t frames, size_t prime) override {
         drain();
         expecting_ = true;
@@ -79,6 +82,9 @@ private:
     size_t pull_, queued_ = 0;
     uint64_t taken_ = 0;
     Clock::time_point start_;
+    // (The mixer's thread only.) Headless, sleep_until woke 1 ms or more late at nearly every block, so the late-wake
+    // count said nothing; to 0.2 ms before the time, then spun out.
+    PreciseSleep sleep_{std::chrono::microseconds(200)};
 };
 
 double target_for(size_t pull) { return double(pull) / 2 + SoundOutput::kBlock; }
@@ -161,7 +167,16 @@ void SoundOutput::run() {
         const unsigned v = volume_.load(std::memory_order_relaxed);
         const bool m = mute_unfocused_.load(std::memory_order_relaxed) && !focused_.load(std::memory_order_relaxed);
         if (v != volume || m != muted) volume = v, muted = m, sink_->set_volume(volume, muted);
-        source_(block.data(), kBlock);
+        if (times) {
+            // (TOKYOBUS_IOP_TIMES: a block that took 3 ms or more to make, the sound lock's wait included.)
+            const auto t0 = Clock::now();
+            source_(block.data(), kBlock);
+            if (const auto took = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0).count(); took >= 3000)
+                qilin::rt::log("sound: %.3f s into the mixer's run a block took %.2f ms (host) to make",
+                               static_cast<double>(now_ns() - started) / 1e9, static_cast<double>(took) / 1e3);
+        } else {
+            source_(block.data(), kBlock);
+        }
         if (!stereo_.load(std::memory_order_relaxed))
             for (size_t i = 0; i < kBlock; ++i) {
                 const auto mono = static_cast<int16_t>((int32_t(block[2 * i]) + block[2 * i + 1]) / 2);
