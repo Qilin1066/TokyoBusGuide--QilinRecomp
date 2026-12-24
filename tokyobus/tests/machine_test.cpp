@@ -560,10 +560,33 @@ void test_timer_owed() {
     CHECK(intc::take_intc() == t0);
     c = intc::counts();
     CHECK(c.late_n[intc::kTimer0] == 1 && c.late_max_ns[intc::kTimer0] >= 1'000'000);  // the first pass, ~2 ms before
+    // ... all of it the look's (raised by the late poll, taken at once), the two parts adding up to it.
+    CHECK(c.look_max_ns[intc::kTimer0] >= 1'000'000 && c.look_ms[intc::kTimer0] == 1 && c.wait_ms[intc::kTimer0] == 0);
+    CHECK(c.look_sum_ns[intc::kTimer0] + c.wait_sum_ns[intc::kTimer0] == c.late_sum_ns[intc::kTimer0]);
     const timer::State ts = timer::state(0);
     CHECK(ts.comp == 15 && (ts.mode & 0x1C0u) == 0x1C0u && ts.rate == kBusClock);
     write(0x10000010, 0);
     timer::reset();
+    {
+        // Overflow and compare at 0 (tbg2's timer 2, MODE 0x382): the same tick, one pass a wrap (two before).
+        intc::reset();
+        intc::write_i_mask(t0);
+        write(0x10000020, 0);
+        const int64_t before = now_ns();
+        write(0x10000010, 0x80u | (1u << 8) | (1u << 9));  // CUE, CMPE, OVFE, the bus clock; no zero return
+        const int64_t after = now_ns();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        const int64_t at = now_ns();
+        timer::poll(at);
+        const intc::Counts w = intc::counts();
+        const auto wraps = [](int64_t ns) { return static_cast<uint64_t>(static_cast<double>(ns) * 1e-9 * kBusClock / 65536.0); };
+        CHECK(w.raised[intc::kTimer0] >= wraps(at - after) && w.raised[intc::kTimer0] <= wraps(at - before) + 1);
+        CHECK(w.raised[intc::kTimer0] >= 3 && w.latched[intc::kTimer0] == 1);
+        write(0x10000010, 0);
+        timer::reset();
+        intc::reset();
+        intc::write_i_mask(t0);
+    }
     intc::set_accepting(nullptr);
     // The kernel's lending is timed from the oldest pass pending and unmasked (its due time), none once taken.
     intc::reset();
@@ -576,6 +599,19 @@ void test_timer_owed() {
     intc::raise_events(intc::kTimer0, 1, 4000);
     CHECK(intc::oldest_due() == 4000);
     CHECK(intc::take_intc() == (t0 | (1u << intc::kTimer1)) && intc::oldest_due() == -1);
+    intc::reset();
+    intc::write_i_mask(t0);
+    {
+        // A pass raised 0.5 ms after it fell due and taken 1.5 ms after that: the wait's part.
+        const intc::Counts b = intc::counts();
+        intc::raise_events(intc::kTimer0, 1, now_ns() - 500'000);
+        std::this_thread::sleep_for(std::chrono::microseconds(1500));
+        CHECK(intc::take_intc() == t0);
+        const intc::Counts e = intc::counts();
+        const uint64_t look = e.look_sum_ns[intc::kTimer0] - b.look_sum_ns[intc::kTimer0];
+        const uint64_t waited = e.wait_sum_ns[intc::kTimer0] - b.wait_sum_ns[intc::kTimer0];
+        CHECK(look >= 500'000 && look < 1'000'000 && waited >= 1'400'000 && e.wait_ms[intc::kTimer0] == b.wait_ms[intc::kTimer0] + 1);
+    }
     intc::reset();
 }
 

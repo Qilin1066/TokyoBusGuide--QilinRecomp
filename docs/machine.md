@@ -49,9 +49,13 @@ wait: the console's idle), the clock thread takes the core and delivers. A handl
 interrupts off (di, Status) take nothing there, as on the console. A thread that runs 0.3 ms from the oldest pending
 pass's due time (a timer's, an alarm's) without a delivery point has its interrupts delivered by the clock thread
 alongside it, which wakes for that moment: counted in the end line ("delivered alongside") and logged, never silent.
-`TOKYOBUS_LOOP_CHECKS=0` leaves the back-edges out (the lending alone, as before). The end of a run gives
+`TOKYOBUS_LOOP_CHECKS=0` leaves the back-edges out (the lending alone, as before; the word stays clear, so the
+load and branch stay in the code, and short counted loops have none at all, docs/ee-lift.md). The end of a run gives
 `delivery points: N at loops' back-edges (the commonest loops: branch address, its function, count), N lent by the
-clock thread; the process used X s of CPU in Y s`. Handlers' kernel calls never switch threads; the
+clock thread; the process used X s of CPU in Y s`. Each interrupting timer's line is followed by `timer N lateness:
+due to raised ... raised to taken ...`: how late its passes were taken, split at the raise into the clock thread's
+look (from the due time) and the wait for a delivery point (to the take), each the mean, the latest and the count
+1 ms or more. Handlers' kernel calls never switch threads; the
 switch a handler makes due happens as the delivery ends; after a delivery alongside a running thread, at that thread's
 next delivery point. di/ei (and Status) hold delivery off.
 

@@ -227,6 +227,16 @@ void log_interrupt_causes(const kernel::Stats& st, const Gs::IrqCounts& g) {
                        c.late_n[i] ? static_cast<double>(c.late_sum_ns[i]) / static_cast<double>(c.late_n[i]) / 1e6 : 0.0,
                        static_cast<double>(c.late_max_ns[i]) / 1e6, static_cast<unsigned long long>(c.late_ms[i]),
                        static_cast<unsigned long long>(c.late_n[i]));
+        // That lateness in its two parts: the clock thread's look (due to raised) and the wait for a delivery point
+        // (raised to taken).
+        if (c.late_n[i]) {
+            const double n_late = static_cast<double>(c.late_n[i]);
+            qilin::rt::log("timer %u lateness: due to raised %.3f ms on average, %.3f ms at most, %llu by 1 ms or more; raised to taken "
+                           "%.3f ms on average, %.3f ms at most, %llu by 1 ms or more",
+                           n, static_cast<double>(c.look_sum_ns[i]) / n_late / 1e6, static_cast<double>(c.look_max_ns[i]) / 1e6,
+                           static_cast<unsigned long long>(c.look_ms[i]), static_cast<double>(c.wait_sum_ns[i]) / n_late / 1e6,
+                           static_cast<double>(c.wait_max_ns[i]) / 1e6, static_cast<unsigned long long>(c.wait_ms[i]));
+        }
     }
     qilin::rt::log("gs interrupts: SIGNAL %llu, FINISH %llu, HSINT %llu, VSINT %llu, EDWINT %llu, IMR unmask %llu; flags risen masked %llu; "
                    "IMR writes %llu, %llu of them unmasking a flag",

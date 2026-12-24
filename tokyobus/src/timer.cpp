@@ -97,12 +97,14 @@ void events(unsigned n, Timer& t, uint64_t upto) {
                 first = time_of(t, (a + 1) * 0x10000u);
             }
         }
-        // Compare without zero return: count == comp once per 0x10000.
+        // Compare without zero return: count == comp once per 0x10000. With comp 0 that is the overflow's own tick: one
+        // edge on the INTC line, one interrupt (tbg2's timer 2, MODE 0x382: its handler ran twice a wrap, the second
+        // owed), so it adds no pass of its own while the overflow interrupt is enabled.
         const uint64_t c = t.comp & 0xFFFFu;
         const uint64_t ca = (from + 0x10000u - c) / 0x10000u, cb = (to + 0x10000u - c) / 0x10000u;
         if (cb > ca) {
             t.mode |= kEquf;
-            if (t.mode & kCmpe) {
+            if ((t.mode & kCmpe) && !(c == 0 && (t.mode & kOvfe))) {
                 passes += cb - ca;
                 first = std::min(first, time_of(t, ca * 0x10000u + c));
             }

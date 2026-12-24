@@ -66,6 +66,10 @@ struct Counts {
     uint64_t raised[kCauseCount] = {}, latched[kCauseCount] = {}, taken[kCauseCount] = {};
     uint64_t owed[kCauseCount] = {}, late_n[kCauseCount] = {}, late_sum_ns[kCauseCount] = {}, late_max_ns[kCauseCount] = {},
              late_ms[kCauseCount] = {};
+    // That lateness in two parts: from the due time to the raise (look: the clock thread's), and from the raise to the
+    // take (wait: for a delivery point); each the total and latest ns and the count a millisecond or more.
+    uint64_t look_sum_ns[kCauseCount] = {}, look_max_ns[kCauseCount] = {}, look_ms[kCauseCount] = {};
+    uint64_t wait_sum_ns[kCauseCount] = {}, wait_max_ns[kCauseCount] = {}, wait_ms[kCauseCount] = {};
     uint64_t dma_raised[10] = {}, dma_latched[10] = {}, dma_taken[10] = {};
 };
 Counts counts();

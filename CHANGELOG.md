@@ -6,6 +6,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- Development: each timer's end-of-run line is followed by its lateness in two parts, the clock thread's look (due to
+  raised) and the wait for a delivery point (raised to taken). `qilin lift` says how many loops' back-edges check for
+  interrupts and how many short counted loops go without (docs/ee-lift.md).
 - Development: every run ends with where the running thread took its interrupts without a kernel call (the loops with
   the most, by address, and those lent by the clock thread) and the process's CPU time over the run.
   `TOKYOBUS_LOOP_CHECKS=0` takes interrupts as before (docs/machine.md).
@@ -50,8 +53,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
   a sound check needs no window. `run_smoke.ps1 -Mode Tbg2Drive` is timed by Tokyo Bus Guide 2's own frames, about a
   minute at `TOKYOBUS_SPEED=2`.
 
+### Changed
+
+- Short counted loops (a copy of a few words, a fixed count of slots cleared) no longer check for pending interrupts
+  at each iteration: they end by themselves within a few thousand instructions, and the check made the tightest of
+  them 10-15% slower (57 such loops in Tokyo Bus Guide, 70 in Tokyo Bus Guide 2).
+
 ### Fixed
 
+- Tokyo Bus Guide 2: its timer 2 (overflow and compare at 0, the same tick) interrupted twice a wrap since the late
+  timer passes were owed, so its handler ran twice as often as on the console; one interrupt a wrap again.
 - Interrupts reach a game that is waiting in a loop much sooner: Tokyo Bus Guide's 1 kHz timer ticks were taken
   0.82 ms late on average, a third of them a millisecond or more, while the game spun in a delay loop with no kernel
   call; they are now taken in the loop itself, 0.32 ms late on average and 0.5% of them a millisecond or more, and the
