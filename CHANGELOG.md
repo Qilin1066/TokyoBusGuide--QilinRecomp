@@ -44,6 +44,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Quitting just after a save no longer loses it: the end (and a fatal stop) waits for the memory card's write to finish
+  (up to 10 s, 2 s on a fatal stop) instead of cutting it off, which left the card with the save before it.
+- The GS raises its interrupt when the game unmasks a flag that is already set (IMR), as the console does; it was lost.
+- Opening a sound stream or file no longer waits for another stream's whole disc read (up to 0.6 s on a cold disc)
+  while holding the sound lock, and the IOP's file lookups wait at most 128 KiB of another read.
+- If the system refuses the IOP's host thread, disc reads and saves are done inside the calls instead of the program
+  ending.
+
 - Settings and captures: the settings saved by F3 and by closing the menu, and F9's capture for a report, are written
   on a thread of their own. They were written, with a sync to the disk, on the thread that presents the picture, which
   stopped while the disk worked. The newest settings are the ones written; a failure is still said in the menu and the

@@ -299,6 +299,30 @@ void test_disc(const fs::path& iso) {
     }
     CHECK(!d.open(invalid) && !d.is_open() && d.sectors() == 0);
     CHECK(d.open(iso) && d.sectors() == 30 && d.find("DATA.BIN"));
+    // A read longer than one piece (Disc::try_read lets its lock go every 64 sectors): every byte in its place, from an
+    // odd start across three pieces' edges; the end still refused.
+    const fs::path big = iso.parent_path() / "big-disc.iso";
+    {
+        std::ifstream original(iso, std::ios::binary);
+        std::ofstream out(big, std::ios::binary | std::ios::trunc);
+        out << original.rdbuf();
+        std::vector<char> more(size_t{200} * kSectorSize);
+        for (size_t i = 0; i < more.size(); ++i) more[i] = static_cast<char>((i / kSectorSize) * 31 + i % 251);
+        out.write(more.data(), static_cast<std::streamsize>(more.size()));
+    }
+    CHECK(d.open(big) && d.sectors() == 230);
+    {
+        std::vector<uint8_t> got(size_t{150} * kSectorSize);
+        CHECK(d.try_read(33, 150, got.data()));
+        bool same = true;
+        for (size_t i = 0; i < got.size(); ++i) {
+            const size_t at = size_t{3} * kSectorSize + i;  // (byte `at` of the added sectors)
+            same = same && got[i] == static_cast<uint8_t>((at / kSectorSize) * 31 + at % 251);
+        }
+        CHECK(same);
+        CHECK(!d.try_read(200, 31, got.data()) && d.try_read(200, 30, got.data()));
+    }
+    CHECK(d.open(iso) && d.sectors() == 30);
 }
 
 void test_protocol(const fs::path& iso, const fs::path& work) {
@@ -1410,7 +1434,13 @@ void test_host_thread(const fs::path& iso) {
         const auto due = ee.iop->next_due();
         CHECK(due && *due > ee.clock);  // asked again a little later, not overdue
         CHECK(ee.iop->host_tasks_pending() == 1);
+        // The end's wait for a save in progress: it gives up after its limit while the read is held, and returns once
+        // it is done (the answer still undelivered: that is the guest's).
+        const auto w0 = std::chrono::steady_clock::now();
+        CHECK(!ee.iop->wait_host_done(std::chrono::milliseconds(30)));
+        CHECK(std::chrono::steady_clock::now() - w0 >= std::chrono::milliseconds(25));
         gate.release();
+        CHECK(ee.iop->wait_host_done(std::chrono::seconds(10)) && ee.iop->host_tasks_pending() == 0);
         CHECK(pump_for(ee, 2000));
         CHECK(!ee.got.empty() && rd32(ee.got.back().data() + 0x24) == slow.server);
         CHECK(ee.r32(FakeEe::kRecv) == 7 && ee.r32(kAfter) == 0x600D && ee.r32(kData) == 0xA3A2A1A0u);

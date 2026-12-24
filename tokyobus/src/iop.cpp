@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <system_error>
 #include <tuple>
 
 #include "cdvd.hpp"
@@ -549,18 +550,30 @@ void Iop::unwatch_dma(uint32_t iop_begin) {
 // ---- The host thread ----
 
 void Iop::submit(const std::shared_ptr<HostTask>& task) {
-    if (!config_.host_thread) {
-        const auto t0 = std::chrono::steady_clock::now();
-        task->run();
-        host_times_note(task->what, task->server, task->fn,
-                        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
-        return;
+    if (config_.host_thread) {
+        const std::lock_guard lock(host_lock_);
+        if (!host_thread_.joinable()) {
+            // A system that won't give the thread (out of threads or memory): the work is done in the calls, as with
+            // TOKYOBUS_IOP_HOST_THREAD=0, rather than the exception ending the program from inside an RPC.
+            try {
+                host_thread_ = std::thread([this] { host_main(); });
+            } catch (const std::system_error& e) {
+                rt::log("IOP: the host thread can't be started (%s): disc reads and saves are done inside the calls", e.what());
+                config_.host_thread = false;
+            }
+        }
+        if (config_.host_thread) {
+            host_queue_.push_back(task);
+            ++host_busy_;
+            ++host_submitted_;
+            host_cv_.notify_one();
+            return;
+        }
     }
-    const std::lock_guard lock(host_lock_);
-    if (!host_thread_.joinable()) host_thread_ = std::thread([this] { host_main(); });
-    host_queue_.push_back(task);
-    ++host_busy_;
-    host_cv_.notify_one();
+    const auto t0 = std::chrono::steady_clock::now();
+    task->run();
+    host_times_note(task->what, task->server, task->fn,
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
 }
 
 void Iop::host_main() {
@@ -577,6 +590,7 @@ void Iop::host_main() {
                         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         lock.lock();
         --host_busy_;
+        ++host_finished_;
         host_idle_cv_.notify_all();
     }
 }
@@ -584,6 +598,14 @@ void Iop::host_main() {
 void Iop::wait_host_idle() {
     std::unique_lock lock(host_lock_);
     host_idle_cv_.wait(lock, [this] { return host_busy_ == 0; });
+}
+
+bool Iop::wait_host_done(std::chrono::milliseconds limit) {
+    std::unique_lock lock(host_lock_);
+    // (On the host thread itself, a fatal stop in its own work: nothing to wait for that could finish.)
+    if (host_thread_.joinable() && host_thread_.get_id() == std::this_thread::get_id()) return host_busy_ == 0;
+    const uint64_t want = host_submitted_;
+    return host_idle_cv_.wait_for(lock, limit, [&] { return host_finished_ >= want; });
 }
 
 size_t Iop::host_tasks_pending() const {

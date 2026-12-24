@@ -229,7 +229,10 @@ queue; `poll()` delivers it once its time has come and its work is done. So the 
 order, at the same times while the host keeps up, and a slow host (a cold disc, a card on a busy drive) puts the
 answer off in the guest's time instead of stopping the guest, its other threads and the clock thread's interrupts.
 `next_due()` asks again in half a millisecond for such an answer. A reboot, the sound modules' end and `~Iop` wait for
-the thread; a read that fails stops the game at delivery with the same message as before.
+the thread; a read that fails stops the game at delivery with the same message as before. The program's end, which
+doesn't destroy the Iop (`_Exit`), waits for the work handed over so far (`wait_host_done`: 10 s at the exit, 2 s at
+a fatal stop), so a save just made is written whole. If the system won't start the thread, the work is done inside
+the calls (as `TOKYOBUS_IOP_HOST_THREAD=0`).
 
 Measured on Tokyo Bus Guide 2's Options save (run_smoke.ps1 -Mode Tbg2Card, TOKYOBUS_SPEED=2, a disc image copied
 just before without the system's cache, 2026-12-24): LIBSTM's scatter reads (fn 0xd0) held the guest's thread 3.9 s
@@ -241,7 +244,9 @@ bank load start); the tables are in the wave's report.
 Tokyo Bus Guide's title (run_smoke.ps1 -Mode Title, the same way, 2026-12-24): SSD's one bank load held the guest's
 thread 41 ms, four vertical blanks late behind it; on the host thread its call takes 0.2 ms. The directory lookups
 (sceCdSearchFile, loadfile's module paths, SSD's and LIBSTM's opens by name) cost at most 0.2 ms each the first time on
-the same cold images (each directory is read once and kept), so they stay inside the call.
+the same cold images (each directory is read once and kept), so they stay inside the call. A disc image's reads
+take its lock 64 sectors at a time (`Disc::try_read`), and the sound modules' disc is locked only to open it, so a
+lookup doesn't wait for the whole of another thread's long read.
 
 ## For the sound part (H)
 

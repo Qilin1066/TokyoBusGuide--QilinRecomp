@@ -527,6 +527,14 @@ private:
 };
 
 GsThread* g_gs_thread = nullptr;  // null: TOKYOBUS_GS_SYNC=1 (or not made yet)
+// The IOP, for the end (the exit and a fatal stop wait for a save its host thread is making durable): null before it's made.
+std::atomic<iop::Iop*> g_exit_iop{nullptr};
+// Every host task handed to the IOP's host thread so far done (a memory card save written and renamed into place), for
+// at most `limit`: the process ending cut a save the player had just made off part way, and the card kept the old one.
+void wait_for_iop_saves(std::chrono::milliseconds limit) {
+    iop::Iop* const io = g_exit_iop.load(std::memory_order_acquire);
+    if (io && !io->wait_host_done(limit)) qilin::rt::log("IOP: its host work (a save?) still running at the end");
+}
 
 void gs_wait() {
     if (g_gs_thread) g_gs_thread->wait();
@@ -613,7 +621,10 @@ int run(int argc, char** argv) {
     // The log's first line: which build this is.
     qilin::rt::set_build(game.title, TOKYOBUS_VERSION);
     // A fatal stop just after F3, F11 or the menu changed the settings: they are written first (for at most 2 s).
-    qilin::rt::set_before_fatal_end([] { (void)qilin::host::wait_for_file_writes(std::chrono::seconds(2)); });
+    qilin::rt::set_before_fatal_end([] {
+        (void)qilin::host::wait_for_file_writes(std::chrono::seconds(2));
+        wait_for_iop_saves(std::chrono::seconds(2));
+    });
 #if defined(TOKYOBUS_WINDOW)
     // The host layer's fatal errors (Vulkan, SDL, the sound device) go through rt::fatal: into the log too, with the
     // build's line.
@@ -860,6 +871,7 @@ int run(int argc, char** argv) {
     ih.sif0_irq = [](void*) { intc::dma_done(dmac::kSif0); };
     ih.now = [](void*) { return static_cast<uint64_t>(static_cast<double>(now_ns()) * (kEeClock / 1e9)); };
     iop::Iop iop(ic, ih);
+    g_exit_iop.store(&iop, std::memory_order_release);
     // The card copied into the saves' history before its first change in this run (a save cut short can be undone from
     // the menu). A copy that can't be made refuses the change: the game says its save failed.
     iop.memory_cards().set_before_change([&folder] {
@@ -1413,6 +1425,7 @@ int run(int argc, char** argv) {
     }
     // The settings the menu saved as it went (its destructor's, the Quit button's): on the file writer's thread.
     if (!qilin::host::wait_for_file_writes()) qilin::rt::log("settings: still being written at the exit");
+    wait_for_iop_saves(std::chrono::seconds(10));
     std::fflush(nullptr);
     // Guest threads are still parked on their host threads: end the process without unwinding them.
     std::_Exit(exit_code);

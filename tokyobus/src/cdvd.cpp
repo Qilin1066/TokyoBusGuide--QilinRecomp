@@ -121,15 +121,24 @@ void Disc::read(uint32_t lsn, uint32_t count, uint8_t* out) {
 }
 
 bool Disc::try_read(uint32_t lsn, uint32_t count, uint8_t* out) {
-    const std::lock_guard lock(io_);
-    if (!file_.is_open() || uint64_t{lsn} + count > sectors_) return false;
-    if (!count) return true;
-    if (!out) return false;
-    return qilin::disc_sectors::read_payload(layout_, uint64_t{lsn} * kSectorSize,
-                                             {out, static_cast<size_t>(count) * kSectorSize},
-                                             [&](uint64_t offset, std::span<uint8_t> bytes) {
-                                                 return qilin::disc_sectors::read_stream(file_, offset, bytes);
-                                             });
+    // In pieces of kReadPiece sectors, the lock let go between them: a long read on one thread (the IOP's host thread's
+    // LIBSTM scatter reads and sceCdRead took up to 610 ms on a cold image) held it whole, and the guest's thread looking
+    // a file up meanwhile (a directory not read yet) waited for all of it. Now it waits for one piece at most.
+    constexpr uint32_t kReadPiece = 64;  // (128 KiB)
+    for (uint32_t done = 0;;) {
+        const std::lock_guard lock(io_);
+        if (!file_.is_open() || uint64_t{lsn} + count > sectors_) return false;
+        if (done == count) return true;
+        if (!out) return false;
+        const uint32_t n = std::min(count - done, kReadPiece);
+        if (!qilin::disc_sectors::read_payload(layout_, (uint64_t{lsn} + done) * kSectorSize,
+                                               {out + size_t{done} * kSectorSize, size_t{n} * kSectorSize},
+                                               [&](uint64_t offset, std::span<uint8_t> bytes) {
+                                                   return qilin::disc_sectors::read_stream(file_, offset, bytes);
+                                               }))
+            return false;
+        done += n;
+    }
 }
 
 const std::vector<DiscFile>& Disc::list(const DiscFile& directory) {

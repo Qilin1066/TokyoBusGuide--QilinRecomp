@@ -32,8 +32,14 @@ public:
     }
     bool read(uint32_t lba, uint64_t offset, std::span<uint8_t> bytes) override {
         if (bytes.empty()) return true;
-        std::lock_guard g(m_);
-        open();
+        // The lock only to open the image: the reads are the Disc's own to order (in pieces, Disc::try_read). Held
+        // across the read, it kept a LIBSTM, LIBPCM or SSD open on the guest's thread (a file looked up, under the sound
+        // lock that the mixer needs for every block) waiting for the whole of another thread's read: LIBSTM's scatter
+        // reads on the IOP's host thread, up to 610 ms on a cold image, or a bank on the worker.
+        {
+            std::lock_guard g(m_);
+            open();
+        }
         // The sectors the bytes lie in, read in one go (a 128 KiB BGM chunk was 64 reads of one sector each), and a
         // read error or a range past the image answered false, as SoundDisc says (it ended the program instead,
         // where LIBSND2's bank load reports the error to the game).
