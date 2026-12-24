@@ -23,7 +23,9 @@
 #else
 #include <dlfcn.h>
 #include <unistd.h>
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
+#include <sys/ucontext.h>  // (<ucontext.h> there wants _XOPEN_SOURCE)
+#elif defined(__linux__)
 #include <ucontext.h>
 #endif
 #endif

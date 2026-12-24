@@ -52,12 +52,9 @@ int32_t sys(Cpu& c, int32_t n, uint32_t a0 = 0, uint32_t a1 = 0, uint32_t a2 = 0
     return c.gpr[2].sw[0];
 }
 
-void put32(uint32_t a, uint32_t v) { std::memcpy(machine().host(a, 4), &v, 4); }
-uint32_t get32(uint32_t a) {
-    uint32_t v;
-    std::memcpy(&v, machine().host(a, 4), 4);
-    return v;
-}
+// (Atomic: the spinning loop's word is written by a handler the clock thread may run alongside it.)
+void put32(uint32_t a, uint32_t v) { std::atomic_ref(*reinterpret_cast<uint32_t*>(machine().host(a, 4))).store(v, std::memory_order_relaxed); }
+uint32_t get32(uint32_t a) { return std::atomic_ref(*reinterpret_cast<uint32_t*>(machine().host(a, 4))).load(std::memory_order_relaxed); }
 
 void test_disc_path() {
     namespace fs = std::filesystem;

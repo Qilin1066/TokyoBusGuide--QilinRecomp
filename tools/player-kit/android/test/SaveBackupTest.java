@@ -15,7 +15,7 @@ import java.util.zip.ZipOutputStream;
 
 // The Android app's save backup on a desktop JVM (run.cmake): SaveBackupTest <empty folder>.
 public final class SaveBackupTest {
-    private static final List<String> GAMES = List.of("tokyobus1", "tokyobus2");  // (DeviceRecipe.GAMES)
+    private static final List<String> GAMES = Arrays.asList("tokyobus1", "tokyobus2");  // (DeviceRecipe.GAMES)
 
     private static void same(String what, Object got, Object want) {
         if (!got.equals(want)) throw new AssertionError(what + ": got [" + got + "], want [" + want + "]");
@@ -34,6 +34,10 @@ public final class SaveBackupTest {
     }
 
     private static InputStream in(byte[] bytes) { return new ByteArrayInputStream(bytes); }
+
+    // (Java 8's library: a desktop JDK that old may run this.)
+    private static void write(Path file, String text) throws IOException { Files.write(file, text.getBytes(StandardCharsets.UTF_8)); }
+    private static String read(Path file) throws IOException { return new String(Files.readAllBytes(file), StandardCharsets.UTF_8); }
 
     private interface Task { void run() throws IOException; }
     private static String refused(Task task) {
@@ -58,37 +62,37 @@ public final class SaveBackupTest {
         Path one = files.toPath().resolve("qilin/tokyobus1/memcards/card0/BISLPM-65032/save");
         Path two = files.toPath().resolve("qilin/tokyobus2/memcards/card0/BISLPM-65982/save");
         Files.createDirectories(one.getParent());
-        same("no save yet", SaveBackup.saved(files, GAMES), List.of());
+        same("no save yet", SaveBackup.saved(files, GAMES), Arrays.asList());
         Files.createDirectories(two.getParent());
-        Files.writeString(one, "one"); Files.writeString(two, "two");
+        write(one, "one"); write(two, "two");
         same("both saved", SaveBackup.saved(files, GAMES), GAMES);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         SaveBackup.write(files, GAMES, out);
         byte[] backup = out.toByteArray();
         same("its games", SaveBackup.contents(in(backup), GAMES), GAMES);
-        Files.writeString(one, "one since"); Files.writeString(two, "two since");
-        SaveBackup.restore(files, GAMES, in(backup), List.of("tokyobus2"));
-        same("the one asked for", Files.readString(two), "two");
-        same("the other left alone", Files.readString(one), "one since");
+        write(one, "one since"); write(two, "two since");
+        SaveBackup.restore(files, GAMES, in(backup), Arrays.asList("tokyobus2"));
+        same("the one asked for", read(two), "two");
+        same("the other left alone", read(one), "one since");
         Path kept = files.toPath().resolve("qilin/tokyobus2/card0.before-restore/BISLPM-65982/save");
-        same("the card before kept", Files.readString(kept), "two since");
+        same("the card before kept", read(kept), "two since");
         SaveBackup.restore(files, GAMES, in(backup), GAMES);
-        same("both", Files.readString(one) + Files.readString(two), "onetwo");
+        same("both", read(one) + read(two), "onetwo");
 
         // Refused, the saves as they were.
         same("not a zip", refused(() -> SaveBackup.contents(in("no zip".getBytes(StandardCharsets.UTF_8)), GAMES)).startsWith("There are no saves"), true);
         same("cut short", refused(() -> SaveBackup.restore(files, GAMES, in(Arrays.copyOf(backup, backup.length / 3)), GAMES)).isEmpty(), false);
-        same("a path outside", refused(() -> SaveBackup.restore(files, GAMES, in(zip("tokyobus1/memcards/card0/../../../../x")), List.of("tokyobus1"))),
+        same("a path outside", refused(() -> SaveBackup.restore(files, GAMES, in(zip("tokyobus1/memcards/card0/../../../../x")), Arrays.asList("tokyobus1"))),
             "The zip holds an invalid path.");
-        same("untouched", Files.readString(one) + Files.readString(two), "onetwo");
+        same("untouched", read(one) + read(two), "onetwo");
 
         // The app ended with a card set aside and the new one not in place yet.
         File data = SaveBackup.data(files, "tokyobus2");
-        SaveBackup.restore(files, GAMES, in(backup), List.of("tokyobus2"));
+        SaveBackup.restore(files, GAMES, in(backup), Arrays.asList("tokyobus2"));
         Files.delete(two); Files.delete(two.getParent()); Files.delete(two.getParent().getParent());
         Files.createDirectory(data.toPath().resolve("card0.restoring"));
         SaveBackup.recover(data);
-        same("put back", Files.readString(two), "two");
+        same("put back", read(two), "two");
         same("nothing left over", new File(data, "card0.restoring").exists(), false);
         System.out.println("SaveBackup: ok");
     }
