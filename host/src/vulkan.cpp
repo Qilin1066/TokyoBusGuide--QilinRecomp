@@ -245,6 +245,17 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     qci.pQueuePriorities = &priority;
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     for (const auto& r : kRequired13) f13.*r.f13 = VK_TRUE;
+    // Off unless enabled, though mandatory in 1.3: shaders built for 1.3
+    // turn a fragment shader's discard into OpDemoteToHelperInvocation, and
+    // a module declaring it without the feature is invalid
+    // (VUID-VkShaderModuleCreateInfo-pCode-08740). Asked for only where the
+    // device reports it, so a portability driver that doesn't is still used.
+    {
+        VkPhysicalDeviceVulkan13Features have13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &have13};
+        vkGetPhysicalDeviceFeatures2(g.physical, &q);
+        f13.shaderDemoteToHelperInvocation = have13.shaderDemoteToHelperInvocation;
+    }
     // Optional features: on where the device has them.
     VkPhysicalDeviceFeatures have{};
     vkGetPhysicalDeviceFeatures(g.physical, &have);

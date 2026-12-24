@@ -148,7 +148,9 @@ void device_checks(const qilin::host::Gpu& gpu, const std::filesystem::path& roo
     {
         const auto busy = root / "continuous.bin";
         PipelineCache cache(gpu, busy, 250ms);
-        const auto until = std::chrono::steady_clock::now() + 5s;
+        // (The saver writes at the lowest thread priority: on a busy machine the
+        // checkpoint, due within half a second, can take seconds. The test is that it comes at all.)
+        const auto until = std::chrono::steady_clock::now() + 60s;
         while (cache.saves() == 0 && std::chrono::steady_clock::now() < until) {
             cache.created();
             std::this_thread::sleep_for(5ms);

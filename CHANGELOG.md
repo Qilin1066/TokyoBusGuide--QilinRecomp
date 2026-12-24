@@ -38,6 +38,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- The graphics device is made with shaderDemoteToHelperInvocation on where the GPU reports it. The picture's shaders build `discard` as a demote, and without the feature their modules broke the Vulkan rules (VUID-VkShaderModuleCreateInfo-pCode-08740, ten times in gs_vk_test under the validation layer, now none).
 - With a render scale above 1, the image a texture upload is widened through was made without a usage its view needs, which the Vulkan rules forbid (the validation layers stopped on it); it is made valid.
 - Sound: Tokyo Bus Guide 2's music keeps the volume the game gives it. The game turns its music down under the
   driving sounds, and that setting was lost as soon as a song set its own channel volumes, which nearly all do, so the
