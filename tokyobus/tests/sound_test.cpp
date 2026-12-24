@@ -1453,9 +1453,16 @@ static void test_output_deadlines() {
     CHECK(settles([&] { return out.blocks() >= 8; }));
     stall = 1;
     CHECK(settles([&] { return stall == 0 && out.blocks() >= 30; }));
-    CHECK(settles([&] { return out.stats().underruns >= 1; }));
+    // (Waited for as a whole: on a busy computer an earlier, shorter underrun is counted while the 60 ms still pass.)
+    const auto counted = [](const SoundOutput::Stats& s) {
+        return s.underruns >= 1 && s.card_pulls > 0 && s.short_frames >= 512 && s.latest_ns >= 40'000'000 && s.late_wakes >= 1;
+    };
+    CHECK(settles([&] { return counted(out.stats()); }));
     const SoundOutput::Stats s = out.stats();
-    CHECK(s.card_pulls > 0 && s.short_frames >= 512 && s.latest_ns >= 40'000'000 && s.late_wakes >= 1);
+    if (!counted(s))
+        std::fprintf(stderr, "pulls %llu, underruns %llu, short %llu frames, latest %.1f ms, late wakes %llu\n", static_cast<unsigned long long>(s.card_pulls),
+                     static_cast<unsigned long long>(s.underruns), static_cast<unsigned long long>(s.short_frames), static_cast<double>(s.latest_ns) / 1e6,
+                     static_cast<unsigned long long>(s.late_wakes));
     CHECK(s.blocks >= 30 && s.blocks <= out.blocks());
 }
 
