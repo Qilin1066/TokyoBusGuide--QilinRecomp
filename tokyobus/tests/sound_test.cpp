@@ -1062,16 +1062,25 @@ static void test_snd2_notes() {
         r.render(400);
         CHECK(r.param(Spu2::kVolL, 0) == ((vols * 32 >> 14) * 0x148 >> 8) && r.param(Spu2::kVolR, 0) == r.param(Spu2::kVolL, 0));
     }
-    {  // a sequence's volume (op 8) sets every channel's volume (LIBSND2 0x4898 -> MODMIDI export 17), over its CC 7
+    {  // a sequence's volume (op 8) is MODMIDI's master (LIBSND2 0x4898 -> export 17, 0x2064): the song's CC 7 x
+       // the master >> 7 (0x1218), also for the song's CC 7s after it (they replaced it: the fader was lost)
         auto hd = make_hd();
         hd[0xf6] = 64;  // the program's volume 64: under the limit
-        Snd2Rig r(hd, events({0x00, 0xb0, 7, 127, 0x00, 0x90, 60, 127}));
+        Snd2Rig r(hd, events({0x00, 0xb0, 7, 127, 0x00, 0x90, 60, 127, 0x60, 0xb0, 7, 100}));
         r.render(400);
         const unsigned note = 64u * 127 * 127 * 127 >> 14;
         CHECK(r.on(0) && r.param(Spu2::kVolL, 0) == (note * 0x148 >> 8));
         r.send({8u << 28 | 9u << 16 | 64u});
         r.render(400);
-        CHECK(r.param(Spu2::kVolL, 0) == ((64u * 128 * note >> 14) * 0x148 >> 8));
+        // master 64 x 128 / 127 = 64: CC 7 127 x 128 x 64 >> 14 = 63, which MODHSYN takes as 63 x 128 / 127 = 63
+        CHECK(r.param(Spu2::kVolL, 0) == ((63u * 128 * note >> 14) * 0x148 >> 8));
+        r.render(4800);
+        // the song's CC 7 of 100 under the same master: 100 x 128 x 64 >> 14 = 50 (it was 100, the fader ignored)
+        CHECK(r.on(0) && r.param(Spu2::kVolL, 0) == ((50u * 128 * note >> 14) * 0x148 >> 8));
+        r.send({8u << 28 | 9u << 16 | 127u});
+        r.render(400);
+        // back at 127 (master 128, unity): the song's 100 as it is (100 x 128 / 127 = 100)
+        CHECK(r.param(Spu2::kVolL, 0) == ((100u * 128 * note >> 14) * 0x148 >> 8));
     }
     {  // two voices: channel 1's note (the oldest, held), channel 0's (released); channel 2's note takes the
        // released one (it took the oldest) and waits for it to be quiet before its key-on

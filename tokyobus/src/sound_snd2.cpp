@@ -5,7 +5,9 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -57,7 +59,11 @@ struct Snd2Server::Instance {
     int cents = 0;
     // A sequence.
     std::unique_ptr<SqPlayer> player;
+    // chvol is MODMIDI's channel volume field (+0x3c: the song's CC 7, 127 from the reset at the start, 0x1c90);
+    // master its context master (+0x32, 0x80 = unity), which LIBSND2's level sets (export 17, 0x2064). What MODHSYN
+    // gets as CC 7 is min(field x channel master (0x80) x master >> 14, 127) (0x1218), at every CC 7 and master change.
     std::array<uint8_t, 16> program{}, chvol{}, expr{}, chpan{};
+    unsigned master = 128;
     std::array<int, 16> bend{};
     // A PCM stream.
     int32_t pcm = -1;
@@ -92,7 +98,15 @@ private:
     Instance& in_;
 };
 
-Snd2Server::Snd2Server(SoundSystem& system, PcmServer* pcm) : sys_(system), pcm_(pcm) {}
+Snd2Server::Snd2Server(SoundSystem& system, PcmServer* pcm) : sys_(system), pcm_(pcm) {
+    // TOKYOBUS_SOUND_MUTE=music,se,stream (a development aid, docs/machine.md): those kinds of LIBSND2 sound written
+    // at volume 0, everything else as it is (voices, steals and caps unchanged), to measure one part of the mix alone.
+    if (const char* m = std::getenv("TOKYOBUS_SOUND_MUTE")) {
+        const std::string_view text(m);
+        mute_ = (text.find("music") != text.npos ? 1u : 0u) | (text.find("se") != text.npos ? 2u : 0u) |
+                (text.find("stream") != text.npos ? 4u : 0u);
+    }
+}
 
 Snd2Server::~Snd2Server() { wait_idle(); }
 
@@ -599,7 +613,11 @@ void Snd2Server::key_on(OwnedVoice& v) {
     };
     send(Spu2::kVmixL, v.attr & 1u), send(Spu2::kVmixR, v.attr & 2u);
     send(Spu2::kVmixEL, v.attr & 4u), send(Spu2::kVmixER, v.attr & 8u);
-    if (spu.tracing()) spu.trace("snd2 note c%u v%u note %u attr 0x%02x", v.core, v.voice, v.note, v.attr);
+    if (spu.tracing()) {
+        unsigned busy = 0, se = 0;
+        for (const OwnedVoice& o : voices_) busy += o.owner >= 0 ? 1u : 0u, se += o.owner >= 0 && o.se ? 1u : 0u;
+        spu.trace("snd2 note c%u v%u note %u attr 0x%02x busy %u se %u", v.core, v.voice, v.note, v.attr, busy, se);
+    }
     spu.set_switch(static_cast<uint16_t>(Spu2::kKon << 8 | v.core), bit);
 }
 
@@ -679,7 +697,12 @@ void Snd2Server::start_note(Instance& in, unsigned program, unsigned note, unsig
                 }
                 v = o, best_state = state, best_priority = o->priority, best_env = env;
             }
-            if (v) spu.set_switch(static_cast<uint16_t>(Spu2::kKoff << 8 | v->core), 1u << v->voice);
+            if (v) {
+                spu.set_switch(static_cast<uint16_t>(Spu2::kKoff << 8 | v->core), 1u << v->voice);
+                if (spu.tracing())
+                    spu.trace("snd2 steal c%u v%u %s for %s envelope 0x%04x %s", v->core, v->voice, v->se ? "se" : "music", se ? "se" : "music",
+                              static_cast<unsigned>(spu.envelope(v->core, v->voice)), v->released ? "released" : "held");
+            }
         }
         if (!v && !capped) {
             // 0x6f54 / 0x889c: a voice still waiting for its key-on, the lowest priority not above the new note's (a
@@ -688,7 +711,10 @@ void Snd2Server::start_note(Instance& in, unsigned program, unsigned note, unsig
             for (OwnedVoice* o : by_order(true))
                 if ((se || !o->se) && o->priority < best_priority) v = o, best_priority = o->priority;
         }
-        if (!v) continue;  // every voice is a more important note's: the module drops this one
+        if (!v) {  // every voice is a more important note's: the module drops this one
+            if (spu.tracing()) spu.trace("snd2 drop %s bank %u program %u note %u%s", se ? "se" : "music", in.bank, program, note, capped ? " (SE cap)" : "");
+            continue;
+        }
         v->owner = in.id, v->channel = ch, v->note = note, v->released = false, v->se = se;
         v->pitch = hv.pitch, v->level = hv.level, v->pan = hv.pan, v->group = hv.group, v->priority = hv.priority;
         v->volumes = hv.volumes, v->curve = hv.curve;
@@ -743,13 +769,14 @@ void Snd2Server::send_level(Instance& in) {
         // 4 and op 6's volume drop out at the first change (op 6 and op 8 multiply only until then).
         in.se_velocity = se_level(in.sent);
         break;
-    case 0: {
-        // 0x4898 -> MODMIDI export 17: every channel's volume set to the level x 128 / 127 (128 is taken as 127),
-        // over the sequence's own CC 7s until the next one.
-        const auto v = static_cast<uint8_t>(std::min(se_level(in.sent), 127u));
-        in.chvol.fill(v);
+    case 0:
+        // 0x4898 -> MODMIDI export 17 (0x2064, channel 0xff): the context master at the level x 128 / 127 (at most
+        // 128, unity), every channel's CC 7 sent again scaled by it (0x1fec). It was taken as export 18 (0x2154),
+        // the channels' CC 7 field itself: the level replaced the song's volumes until its next CC 7, after which
+        // the channel played at the song's volume with the fader ignored (tbg2's music fader of 41 lost on 206 of
+        // its 233 sequence channels, which set CC 7 before their first note).
+        in.master = se_level(in.sent);
         break;
-    }
     default: break;
     }
     apply(in);
@@ -760,7 +787,7 @@ void Snd2Server::apply(Instance& in) {
     // a sound on a second port sharing that bank followed the other port's fader), and it scales PCM streams too
     // (a port fade-out left a streamed sound at full volume).
     if (in.pcm >= 0 && pcm_) {
-        pcm_->set_volume(static_cast<uint32_t>(in.pcm), pcm_level(in.sent), 0);
+        pcm_->set_volume(static_cast<uint32_t>(in.pcm), mute_ & 4u ? 0u : pcm_level(in.sent), 0);
         return;
     }
     Spu2& spu = sys_.spu();
@@ -772,12 +799,15 @@ void Snd2Server::apply(Instance& in) {
     // The module's channel volume and expression are 0..128 (v x 128 / 127; a fresh channel is at 128, the full
     // level: it was 100 here, and 27 of tbg2's sequences start a channel without setting it).
     auto cc = [](unsigned v) { return std::min(v, 127u) * 128 / 127; };
+    const bool muted = (mute_ >> (in.type == 0 ? 0 : in.type == 4 ? 1 : 2) & 1) != 0;
     for (OwnedVoice& v : voices_) {
         if (v.owner != in.id || v.pending) continue;
+        // MODMIDI's CC 7 as it sends it (0x1218): the song's field x the channel master (0x80) x the context master.
+        const unsigned chvol = std::min(in.chvol[v.channel] * 128u * in.master >> 14, 127u);
         // Then x the port's volume >> 8 (0x47f0): LIBSND2 sets every MODHSYN port to 0x148 (0x2878; MODHSYN's own
         // default is 0x100), so its notes are 1.28 x the level they had here, still held to 0x3fff after the pan.
         const uint32_t note_level = in.type == 4 ? v.volumes * velocity_curve(se_velocity, v.curve) >> 14 : v.level;
-        const uint32_t level = (cc(in.chvol[v.channel]) * cc(in.expr[v.channel]) * note_level >> 14) * kPortVolume >> 8;  // (0x49ac)
+        const uint32_t level = muted ? 0u : (cc(chvol) * cc(in.expr[v.channel]) * note_level >> 14) * kPortVolume >> 8;  // (0x49ac)
         // The pan with the channel's as it is now (0x4c84; a pan change moved only notes started after it).
         const int chpan = std::max(int(in.chpan[v.channel]) - 64, -63) + in.pan - 64;
         const PanGains g = pan_gains(v.pan, chpan);

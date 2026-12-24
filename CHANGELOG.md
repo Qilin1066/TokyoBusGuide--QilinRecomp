@@ -19,6 +19,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - RecompLauncher: render resolution for both games, and aspect ratio for both games, can be set from the frontend.
 - Development: `TOKYOBUS_HEADLESS=gpu` (and `run_smoke.ps1 -Headless -Gpu`) runs a game on the GPU renderer with no
   window, its pictures read back for the shots, at about the window's speed.
+- Development: `TOKYOBUS_SOUND_MUTE=music,se,stream` silences those parts of Tokyo Bus Guide 2's sound, to measure the
+  rest alone; the sound trace also logs the voices in use, voice steals and dropped notes.
 - Development: `TOKYOBUS_SOUND_TRACE=<file>` writes the sound chip's key ons and offs, cuts and the sound modules'
   commands, each with its frame in `TOKYOBUS_WAV`'s file.
 - Development: `TOKYOBUS_SHOT_RAM=1` also saves the console's memory at each `TOKYOBUS_SHOT_AT` picture, beside its shot.
@@ -36,6 +38,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Sound: Tokyo Bus Guide 2's music keeps the volume the game gives it. The game turns its music down under the
+  driving sounds, and that setting was lost as soon as a song set its own channel volumes, which nearly all do, so the
+  music played about 10 dB too loud and clipped. The game's music volume now scales the songs' own volumes, as the
+  console's MIDI module does (frames at the limit in the same drive: 959 before, 27 now).
 - Sound: Tokyo Bus Guide 2's sequenced music plays. It was silent from the first version, because its sound entries'
   effect-velocity byte was taken as a volume for music too. The music's volume now sets the channels' volumes, as the
   console's sound modules do. The sound effects follow the fader the game assigns them, not their port's, so the

@@ -262,6 +262,12 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   the key on cuts), key offs, voices ended by their data's end flag, volumes or pitches written to 0 on a sounding voice,
   the data input's volume and clears, the sound modules' RPC calls (first four words) and LIBSND2's command words, each
   line led by the mixer's output frame: the frame of TOKYOBUS_WAV's file, so a click in the WAV is found in the trace.
+  LIBSND2's lines also give, at each note's key-on, the voices it owns and how many are sound effects' (`busy`, `se`),
+  each voice it steals (whose, for whom, its envelope, held or released) and each note it drops (and whether the SE
+  cap dropped it).
+- `TOKYOBUS_SOUND_MUTE=music,se,stream` (any of the three): LIBSND2's sequences, HD note sound effects or PCM streams
+  written at volume 0, with their voices, steals and caps as they are, to measure one part of tbg2's mix alone in a
+  TOKYOBUS_WAV recording.
 - `QILIN_PRIORITY=normal` (Windows): the process stays at normal priority. Otherwise it raises itself to above normal
   at the start (`fault.hpp`'s `run_above_background`, as the Dreamcast ports do), so other programs keeping every core
   busy don't take the processor from the game's threads; the texture packs' reader and the pipeline cache's writer

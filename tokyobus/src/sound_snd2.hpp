@@ -138,6 +138,7 @@ private:
     uint64_t now_ = 0;  // ticks
     uint64_t order_ = 0;  // key-ons and frees, in order
     bool mono_ = false;
+    unsigned mute_ = 0;  // TOKYOBUS_SOUND_MUTE: bit 0 sequences, 1 HD note SEs, 2 PCM streams
     struct Block {
         uint32_t address, size;
         bool used;
