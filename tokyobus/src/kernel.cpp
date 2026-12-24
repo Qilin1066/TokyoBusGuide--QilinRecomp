@@ -70,6 +70,8 @@ bool g_exited = false;
 int g_exit_code = 0;
 
 std::atomic<uint64_t> g_vblanks{0}, g_interrupts{0}, g_lent{0};
+// The handler calls in g_interrupts, by INTC cause and DMAC channel, and the alarms (Stats, the end of a run).
+std::atomic<uint64_t> g_intc_calls[intc::kCauseCount]{}, g_dmac_calls[10]{}, g_alarm_calls{0};
 // The vertical blank's period (set_vblank_hz), read by the clock thread at each blank.
 std::atomic<int64_t> g_vblank_period_ns{static_cast<int64_t>(1e9 / kVblankHz)};
 
@@ -130,7 +132,7 @@ int32_t call_guest(uint32_t fn, uint32_t gp, uint32_t a0, uint32_t a1, uint32_t 
     return c.gpr[2].sw[0];
 }
 
-void run_handlers(std::vector<Handler>& list, unsigned cause) {
+void run_handlers(std::vector<Handler>& list, unsigned cause, std::atomic<uint64_t>& calls) {
     std::vector<Handler> copy;
     {
         const std::lock_guard lk(g_kmutex);
@@ -139,6 +141,7 @@ void run_handlers(std::vector<Handler>& list, unsigned cause) {
     for (const Handler& h : copy) {
         if (!h.enabled) continue;
         g_interrupts.fetch_add(1, std::memory_order_relaxed);
+        calls.fetch_add(1, std::memory_order_relaxed);
         if (call_guest(h.fn, h.gp, cause, h.arg, 0) != 0) break;  // a handler returning other than 0 ends the chain
     }
 }
@@ -155,6 +158,7 @@ void run_due_alarms() {
             g_alarms.erase(it);
         }
         g_interrupts.fetch_add(1, std::memory_order_relaxed);
+        g_alarm_calls.fetch_add(1, std::memory_order_relaxed);
         call_guest(a.fn, a.gp, static_cast<uint32_t>(a.id), a.hsyncs & 0xFFFFu, a.arg);
     }
     g_alarm_due.store(false, std::memory_order_relaxed);
@@ -169,9 +173,9 @@ void service() {
         if (!causes && !channels && !alarms) break;
         g_pending_since.store(-1, std::memory_order_relaxed);
         for (unsigned c = 0; c < intc::kCauseCount; ++c)
-            if (causes & (1u << c)) run_handlers(g_intc[c], c);
+            if (causes & (1u << c)) run_handlers(g_intc[c], c, g_intc_calls[c]);
         for (unsigned ch = 0; ch < 10; ++ch)
-            if (channels & (1u << ch)) run_handlers(g_dmac[ch], ch);
+            if (channels & (1u << ch)) run_handlers(g_dmac[ch], ch, g_dmac_calls[ch]);
         if (alarms) run_due_alarms();
     }
     if (intc::pending()) g_pending_since.store(now_ns(), std::memory_order_relaxed);
@@ -563,6 +567,9 @@ Stats stats() {
     s.missed_vblanks = g_missed_vblanks.load();
     s.latest_vblank_ns = g_latest_vblank_ns.load();
     s.syscalls = syscall_count();
+    for (unsigned i = 0; i < intc::kCauseCount; ++i) s.intc_calls[i] = g_intc_calls[i].load(std::memory_order_relaxed);
+    for (unsigned i = 0; i < 10; ++i) s.dmac_calls[i] = g_dmac_calls[i].load(std::memory_order_relaxed);
+    s.alarm_calls = g_alarm_calls.load(std::memory_order_relaxed);
     return s;
 }
 

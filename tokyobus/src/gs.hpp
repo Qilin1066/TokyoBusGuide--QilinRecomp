@@ -147,6 +147,13 @@ public:
     };
     std::function<void(const Frame&)> on_present;
     std::function<void()> on_interrupt;  // CSR SIGNAL/FINISH/HSINT/VSINT/EDWINT raised and not masked by IMR
+    // What raised the GS interrupt, counted for the end of a run (main.cpp): each flag's 0-to-1 change with its mask
+    // clear (SIGNAL, FINISH, HSINT, VSINT, EDWINT), and IMR writes that unmasked a flag already set; flags that went
+    // to 1 while masked (no interrupt); IMR writes, and those that unmasked something.
+    struct IrqCounts {
+        uint64_t raised[5] = {}, by_imr = 0, masked_sets = 0, imr_writes = 0, imr_unmasks = 0;
+    };
+    IrqCounts irq_counts() const;
     RendererOptions options;
 
     // Statistics since the last vsync (for the F1 overlay and tests).
@@ -299,6 +306,7 @@ private:
     static constexpr unsigned kImrShift = 32;
     std::atomic<uint64_t> csr_{uint64_t{0xFF00} << kImrShift};
     std::atomic<bool> field_{false};
+    std::atomic<uint64_t> irq_raised_[5]{}, irq_by_imr_{0}, irq_masked_sets_{0}, imr_writes_{0}, imr_unmasks_{0};  // irq_counts
     // The last picture's size: with both circuits switched off (PMODE EN1 = EN2 = 0) the display shows black at it.
     uint32_t shown_w_ = 0, shown_h_ = 0;
 

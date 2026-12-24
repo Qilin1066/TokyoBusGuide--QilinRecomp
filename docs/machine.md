@@ -208,6 +208,16 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   1,210 CSR reads waited 358 ms, at most 5 pictures queued, no handler writes. Letting a CSR read wait only for the
   queued packets that can set SIGNAL or FINISH was tried and gave 329 ms, the long waits (60-77 ms at start-up)
   unchanged: tbg1's frames end in FINISH, which is what its reads wait for, so it was not kept.
+- At every run's end, after the totals line, `interrupts by cause:` gives each INTC cause and DMAC channel that came:
+  `r` times raised, `l` of them setting the status bit (the rest merged into one already pending, as the INTC's
+  latch does), `t` taken by the kernel and `h` handler calls (the `interrupts` total is the `h`s plus the alarms).
+  `gs interrupts:` splits the GS interrupt by its source: each CSR flag's rise with its IMR mask clear, IMR writes that
+  unmasked a flag already set, the flags that rose masked, and the IMR writes. tbg1's title on the GPU renderer at
+  `TOKYOBUS_SPEED=2` (2026-12-24, 1,248 blanks): 13,537 interrupts, of them 10,537 timer 0 (raised 18,826 times, 8,288
+  merged while one was pending), 1,238 each VBLANK start and end, 488 SIF0 and 36 alarms; no GS interrupt at all (its
+  FINISH rises masked, 1,209 times; 2 IMR writes, none unmasking a set flag). The run-to-run change in the total is
+  timer 0's merging, which grows as the machine runs faster than the host delivers (speed 1 on the software renderer
+  gave about 23.7k), not the GS.
 - At every run's end, `sound: N blocks mixed; the card ran short ...` (`SoundOutput::stats`): the card's underruns
   (takes that found less queued than they take: a gap in the sound) and the frames missing, the mixer's wakes 1 ms or
   more after a block was due and the latest, blocks taken before the game's sound was ready, and restarts after a

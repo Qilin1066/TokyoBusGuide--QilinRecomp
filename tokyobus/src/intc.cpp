@@ -1,6 +1,8 @@
 // The INTC and the DMAC's interrupt status (intc.hpp).
 #include "intc.hpp"
 
+#include <initializer_list>
+
 namespace tokyobus::intc {
 
 namespace {
@@ -9,6 +11,15 @@ std::atomic<uint32_t> g_stat{0}, g_mask{0}, g_dstat{0};
 std::atomic<void (*)()> g_notify{nullptr};
 
 constexpr uint32_t kCisBits = 0x3FFu;
+
+// counts(): relaxed, as only the end of a run reads them.
+std::atomic<uint64_t> g_raised[kCauseCount]{}, g_latched[kCauseCount]{}, g_taken[kCauseCount]{};
+std::atomic<uint64_t> g_dma_raised[10]{}, g_dma_latched[10]{}, g_dma_taken[10]{};
+
+void count_taken(std::atomic<uint64_t>* to, uint32_t taken, unsigned n) {
+    for (unsigned i = 0; i < n; ++i)
+        if (taken & (1u << i)) to[i].fetch_add(1, std::memory_order_relaxed);
+}
 
 bool compute() {
     const uint32_t d = g_dstat.load(std::memory_order_acquire);
@@ -32,7 +43,11 @@ const char* cause_name(unsigned cause) {
 bool pending() { return compute(); }
 
 void raise(unsigned cause) {
-    g_stat.fetch_or(1u << cause, std::memory_order_acq_rel);
+    const uint32_t old = g_stat.fetch_or(1u << cause, std::memory_order_acq_rel);
+    if (cause < kCauseCount) {
+        g_raised[cause].fetch_add(1, std::memory_order_relaxed);
+        if (!(old & (1u << cause))) g_latched[cause].fetch_add(1, std::memory_order_relaxed);
+    }
     update();
 }
 
@@ -56,7 +71,11 @@ void set_mask_bit(unsigned cause, bool on) {
 }
 
 void dma_done(unsigned channel) {
-    g_dstat.fetch_or(1u << channel, std::memory_order_acq_rel);
+    const uint32_t old = g_dstat.fetch_or(1u << channel, std::memory_order_acq_rel);
+    if (channel < 10) {
+        g_dma_raised[channel].fetch_add(1, std::memory_order_relaxed);
+        if (!(old & (1u << channel))) g_dma_latched[channel].fetch_add(1, std::memory_order_relaxed);
+    }
     update();
 }
 
@@ -87,6 +106,7 @@ uint32_t take_intc() {
         taken = old & g_mask.load(std::memory_order_acquire);
         if (!taken || g_stat.compare_exchange_weak(old, old & ~taken, std::memory_order_acq_rel)) break;
     }
+    count_taken(g_taken, taken, kCauseCount);
     return taken;
 }
 
@@ -97,15 +117,35 @@ uint32_t take_dmac() {
         taken = old & (old >> 16) & kCisBits;
         if (!taken || g_dstat.compare_exchange_weak(old, old & ~taken, std::memory_order_acq_rel)) break;
     }
+    count_taken(g_dma_taken, taken, 10);
     return taken;
 }
 
 void set_notify(void (*fn)()) { g_notify.store(fn, std::memory_order_release); }
 
+Counts counts() {
+    Counts c;
+    for (unsigned i = 0; i < kCauseCount; ++i) {
+        c.raised[i] = g_raised[i].load(std::memory_order_relaxed);
+        c.latched[i] = g_latched[i].load(std::memory_order_relaxed);
+        c.taken[i] = g_taken[i].load(std::memory_order_relaxed);
+    }
+    for (unsigned i = 0; i < 10; ++i) {
+        c.dma_raised[i] = g_dma_raised[i].load(std::memory_order_relaxed);
+        c.dma_latched[i] = g_dma_latched[i].load(std::memory_order_relaxed);
+        c.dma_taken[i] = g_dma_taken[i].load(std::memory_order_relaxed);
+    }
+    return c;
+}
+
 void reset() {
     g_stat = 0;
     g_mask = 0;
     g_dstat = 0;
+    for (auto* a : {g_raised, g_latched, g_taken})
+        for (unsigned i = 0; i < kCauseCount; ++i) a[i].store(0, std::memory_order_relaxed);
+    for (auto* a : {g_dma_raised, g_dma_latched, g_dma_taken})
+        for (unsigned i = 0; i < 10; ++i) a[i].store(0, std::memory_order_relaxed);
 }
 
 }  // namespace tokyobus::intc

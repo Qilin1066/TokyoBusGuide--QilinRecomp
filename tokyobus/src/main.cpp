@@ -186,6 +186,37 @@ void log_sound_deadlines(const sound::SoundOutput& out) {
                    static_cast<unsigned long long>(s.forced), static_cast<unsigned long long>(s.resyncs));
 }
 
+// At the run's end, after the interrupt total: the interrupts by cause. For each INTC cause and DMAC channel that
+// came at all: raised (r), of those setting the status bit rather than merging into one already set (l), taken by
+// the kernel (t) and the handler calls they made (h); the alarms; and the GS interrupt by its source (each CSR flag's
+// rise with its mask clear, and IMR writes unmasking a flag already set), with the flags that rose masked and the
+// IMR writes.
+void log_interrupt_causes(const kernel::Stats& st, const Gs::IrqCounts& g) {
+    const intc::Counts c = intc::counts();
+    std::string line;
+    char part[160];
+    const auto add = [&](const char* name, uint64_t r, uint64_t l, uint64_t t, uint64_t h) {
+        if (!r && !t && !h) return;
+        std::snprintf(part, sizeof part, "%s%s r%llu l%llu t%llu h%llu", line.empty() ? "" : "; ", name, static_cast<unsigned long long>(r),
+                      static_cast<unsigned long long>(l), static_cast<unsigned long long>(t), static_cast<unsigned long long>(h));
+        line += part;
+    };
+    for (unsigned i = 0; i < intc::kCauseCount; ++i) add(intc::cause_name(i), c.raised[i], c.latched[i], c.taken[i], st.intc_calls[i]);
+    for (unsigned i = 0; i < 10; ++i) {
+        std::snprintf(part, sizeof part, "DMA %s", dmac::channel_name(i));
+        const std::string name = part;
+        add(name.c_str(), c.dma_raised[i], c.dma_latched[i], c.dma_taken[i], st.dmac_calls[i]);
+    }
+    qilin::rt::log("interrupts by cause: %s; alarms %llu", line.empty() ? "none" : line.c_str(), static_cast<unsigned long long>(st.alarm_calls));
+    qilin::rt::log("gs interrupts: SIGNAL %llu, FINISH %llu, HSINT %llu, VSINT %llu, EDWINT %llu, IMR unmask %llu; flags risen masked %llu; "
+                   "IMR writes %llu, %llu of them unmasking a flag",
+                   static_cast<unsigned long long>(g.raised[0]), static_cast<unsigned long long>(g.raised[1]),
+                   static_cast<unsigned long long>(g.raised[2]), static_cast<unsigned long long>(g.raised[3]),
+                   static_cast<unsigned long long>(g.raised[4]), static_cast<unsigned long long>(g.by_imr),
+                   static_cast<unsigned long long>(g.masked_sets), static_cast<unsigned long long>(g.imr_writes),
+                   static_cast<unsigned long long>(g.imr_unmasks));
+}
+
 // The game's own frames: its flips (a new DISPFB1/DISPFB2 value). TOKYOBUS_CLOCK=frames (a development aid) times
 // TOKYOBUS_PRESS, TOKYOBUS_MENU and the shots by these (60 to a second) rather than by the host's clock,
 // so that a slow run (the software renderer) and a fast one (the GPU's) reach the same points at the same times.
@@ -1404,6 +1435,7 @@ int run(int argc, char** argv) {
                    game.key, exit_code, static_cast<unsigned long long>(st.vblanks), static_cast<unsigned long long>(g_frames.load()),
                    static_cast<unsigned long long>(window_presents), static_cast<unsigned long long>(st.syscalls), static_cast<unsigned long long>(st.interrupts),
                    static_cast<unsigned long long>(st.lent), static_cast<unsigned long long>(st.iop_lent));
+    log_interrupt_causes(st, gs.irq_counts());
     if (iop::host_times_on())
         qilin::rt::log("iop times: %llu vertical blanks raised 2 ms or more late, %llu of them a period or more, the latest %.2f ms (machine time)",
                        static_cast<unsigned long long>(st.late_vblanks), static_cast<unsigned long long>(st.missed_vblanks),

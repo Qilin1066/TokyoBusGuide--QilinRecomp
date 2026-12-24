@@ -59,6 +59,8 @@ struct Stats {
     // (a frame's deadline missed), and the latest (machine ns).
     uint64_t late_vblanks = 0, missed_vblanks = 0;
     int64_t latest_vblank_ns = 0;
+    // The handler calls counted in interrupts: by INTC cause (intc::Cause) and DMAC channel, and the alarms.
+    uint64_t intc_calls[15] = {}, dmac_calls[10] = {}, alarm_calls = 0;
 };
 Stats stats();
 

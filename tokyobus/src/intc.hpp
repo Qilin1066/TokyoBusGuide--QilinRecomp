@@ -43,6 +43,15 @@ uint32_t take_dmac();
 // Called (on any thread) when something becomes pending: the kernel wakes whoever delivers it.
 void set_notify(void (*fn)());
 
+// Counts since the start (the end-of-run line, main.cpp): per INTC cause and per DMAC channel, how often it was raised,
+// how often that set its status bit (raised while already set: merged into the one interrupt), and how often the
+// kernel took it to deliver.
+struct Counts {
+    uint64_t raised[kCauseCount] = {}, latched[kCauseCount] = {}, taken[kCauseCount] = {};
+    uint64_t dma_raised[10] = {}, dma_latched[10] = {}, dma_taken[10] = {};
+};
+Counts counts();
+
 void reset();  // tests
 
 }  // namespace tokyobus::intc

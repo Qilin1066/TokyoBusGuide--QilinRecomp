@@ -1,6 +1,7 @@
 #include "gs.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <vector>
 
@@ -40,7 +41,13 @@ void Gs::raise(uint32_t bit) {
     const uint64_t old = csr_.fetch_or(bit, std::memory_order_acq_rel);
     const bool was = (old & bit) != 0;
     const bool masked = ((old >> (kImrShift + 8)) & bit) != 0;
-    if (!was && !masked && on_interrupt) on_interrupt();
+    if (was) return;
+    if (masked) {
+        irq_masked_sets_.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    irq_raised_[std::countr_zero(bit) % 5].fetch_add(1, std::memory_order_relaxed);
+    if (on_interrupt) on_interrupt();
 }
 
 // IMR: the GS's interrupt line is CSR's flags not masked, so unmasking a flag that is already set raises the interrupt
@@ -53,7 +60,22 @@ void Gs::write_imr(uint64_t v) {
                                        std::memory_order_relaxed)) {
     }
     const uint64_t was_masked = old >> (kImrShift + 8), now_masked = v >> 8;
-    if ((old & was_masked & ~now_masked & 0x1F) && on_interrupt) on_interrupt();
+    imr_writes_.fetch_add(1, std::memory_order_relaxed);
+    if (was_masked & ~now_masked & 0x1F) imr_unmasks_.fetch_add(1, std::memory_order_relaxed);
+    if (old & was_masked & ~now_masked & 0x1F) {
+        irq_by_imr_.fetch_add(1, std::memory_order_relaxed);
+        if (on_interrupt) on_interrupt();
+    }
+}
+
+Gs::IrqCounts Gs::irq_counts() const {
+    IrqCounts c;
+    for (unsigned i = 0; i < 5; ++i) c.raised[i] = irq_raised_[i].load(std::memory_order_relaxed);
+    c.by_imr = irq_by_imr_.load(std::memory_order_relaxed);
+    c.masked_sets = irq_masked_sets_.load(std::memory_order_relaxed);
+    c.imr_writes = imr_writes_.load(std::memory_order_relaxed);
+    c.imr_unmasks = imr_unmasks_.load(std::memory_order_relaxed);
+    return c;
 }
 
 // ---- Privileged registers -------------------------------------------------------------------------------------

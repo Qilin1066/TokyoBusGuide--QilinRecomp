@@ -182,6 +182,7 @@ int main() {
     {
         int irq = 0;
         gs.on_interrupt = [&] { ++irq; };
+        const Gs::IrqCounts n0 = gs.irq_counts();
         gs.write_privileged(0x12001010, 0);  // IMR: nothing masked
         gs.write_register(0x61, 0);
         CHECK(irq == 1 && (gs.read_privileged(0x12001000) & 2), "FINISH");
@@ -209,6 +210,15 @@ int main() {
         gs.write_privileged(0x12001010, 0x7F00);
         gs.write_privileged(0x12001010, 0x0000);
         CHECK(irq == 5 && (gs.read_privileged(0x12001000) & 0x1F) == 0, "nothing set: unmasking raises nothing: %d", irq);
+        // The counts by source (the end of a run's "gs interrupts" line) add up to the interrupts raised.
+        Gs::IrqCounts n = gs.irq_counts();
+        for (unsigned i = 0; i < 5; ++i) n.raised[i] -= n0.raised[i];
+        n.by_imr -= n0.by_imr, n.masked_sets -= n0.masked_sets;
+        CHECK(n.raised[0] == 1 && n.raised[1] == 1 && n.raised[3] == 0 && n.by_imr == 3 && n.masked_sets == 1 &&
+                  n.raised[0] + n.raised[1] + n.raised[2] + n.raised[3] + n.raised[4] + n.by_imr == static_cast<uint64_t>(irq),
+              "irq counts: SIGNAL %llu FINISH %llu VSINT %llu IMR %llu masked %llu", static_cast<unsigned long long>(n.raised[0]),
+              static_cast<unsigned long long>(n.raised[1]), static_cast<unsigned long long>(n.raised[3]),
+              static_cast<unsigned long long>(n.by_imr), static_cast<unsigned long long>(n.masked_sets));
         gs.write_privileged(0x12001010, 0x0800);  // (as before: VSMSK)
     }
 
