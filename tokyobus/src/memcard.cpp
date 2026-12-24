@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cctype>
 #include <cstring>
+#include <memory>
 #include <ctime>
 #include <optional>
 #include <cstdio>
@@ -542,7 +543,7 @@ int32_t MemoryCards::get_dir(RpcCall& c) {
     return static_cast<int32_t>(n);
 }
 
-void MemoryCards::mcserv(RpcCall& c) {
+void MemoryCards::mcserv(RpcCall& c, std::span<const uint8_t> ee_input) {
     auto result = [&](int32_t r) { c.ret(0, static_cast<uint32_t>(r)); };
     auto handle = [&](uint32_t fd) -> Handle* {
         const auto it = handles_.find(static_cast<int32_t>(fd));
@@ -671,8 +672,8 @@ void MemoryCards::mcserv(RpcCall& c) {
         if (host.empty()) { fail_io(kMcNoEntry); return; }
         std::vector<uint8_t> data(c.send.begin() + 0x20, c.send.begin() + 0x20 + head);
         if (rest) {
-            const uint8_t* p = iop_.ee_ptr(input, rest);
-            data.insert(data.end(), p, p + rest);
+            if (ee_input.size() != rest) { result(kMcDenied); return; }
+            data.insert(data.end(), ee_input.begin(), ee_input.end());
         }
         const uint64_t saved = fs::file_size(host, ec);  // the file as the card holds it now
         if (ec) { fail_io(kMcNoEntry); return; }
@@ -736,7 +737,8 @@ void MemoryCards::mcserv(RpcCall& c) {
             if (path == "/") { result(kMcDenied); return; }
             const auto table = c.arg(0x10);
             if (!table || !Iop::ee_range(table, 64)) { result(kMcDenied); return; }
-            const uint8_t* t = iop_.ee_ptr(table, 64);
+            if (ee_input.size() != 64) { result(kMcDenied); return; }
+            const uint8_t* t = ee_input.data();
             std::string name;
             for (unsigned k = 0; k < 32 && t[0x20 + k]; ++k) name.push_back(static_cast<char>(t[0x20 + k]));
             if (!card_name(name)) { result(kMcDenied); return; }
@@ -839,7 +841,43 @@ void MemoryCards::mcserv(RpcCall& c) {
 void MemoryCards::install_mcserv() {
     reset();
     drop_stale_pending();
-    iop_.add_server({0x80000400, 0x420, [this](RpcCall& c) { mcserv(c); }, "mcserv"});
+    iop_.add_server({0x80000400, 0x420, [this](RpcCall& c) { serve(c); }, "mcserv"});
+}
+
+namespace {
+struct McJob {
+    uint32_t fn = 0;
+    std::vector<uint8_t> send, recv, input;
+};
+}  // namespace
+
+void MemoryCards::serve(RpcCall& c) {
+    auto job = std::make_shared<McJob>();
+    job->fn = c.fn;
+    job->send.assign(c.send.begin(), c.send.end());
+    const auto word = [&](uint32_t offset) { return offset + 4 <= c.send.size() ? c.arg(offset) : 0u; };
+    // The EE memory the call reads, taken now, as the EE handed it over with the call. (Out of range: none, and the
+    // call refuses it as before.)
+    uint32_t from = 0, size = 0;
+    if (c.fn == 0x06) from = word(0x18), size = word(0xC);         // sceMcWrite's data past the head
+    else if (c.fn == 0x0E && (word(8) & 0x10)) from = word(0x10), size = 64;  // sceMcSetFileInfo's entry (a rename)
+    if (from && size && Iop::ee_range(from, size)) {
+        const uint8_t* p = iop_.ee_ptr(from, size);
+        job->input.assign(p, p + size);
+    }
+    const size_t recv_size = c.recv.size();
+    c.host_then(
+        [this, job, recv_size](HostTask& t) {
+            RpcCall d{iop_, 0x80000400, job->fn, job->send, std::vector<uint8_t>(recv_size), 0, true, {}, {}, {}};
+            mcserv(d, job->input);
+            job->recv = std::move(d.recv);
+            t.late_writes = std::move(d.ee_writes);
+            return true;
+        },
+        [job](std::span<uint8_t> recv, bool) {
+            if (!recv.empty()) std::memcpy(recv.data(), job->recv.data(), std::min(recv.size(), job->recv.size()));
+        });
+    c.host_task().what = "mcserv";
 }
 
 void MemoryCards::install_mcxserv() {

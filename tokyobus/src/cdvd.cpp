@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <ctime>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 
@@ -69,6 +70,7 @@ static DiscFile record_of(const uint8_t* r, iso9660::Extent extent) {
 }
 
 bool Disc::open(const std::filesystem::path& path) {
+    const std::lock_guard lock(io_);
     if (file_.is_open()) file_.close();
     sectors_ = 0;
     root_ = {};
@@ -117,6 +119,7 @@ void Disc::read(uint32_t lsn, uint32_t count, uint8_t* out) {
 }
 
 bool Disc::try_read(uint32_t lsn, uint32_t count, uint8_t* out) {
+    const std::lock_guard lock(io_);
     if (!file_.is_open() || uint64_t{lsn} + count > sectors_) return false;
     if (!count) return true;
     if (!out) return false;
@@ -213,6 +216,25 @@ void Cdvd::read_sectors(uint32_t lsn, uint32_t count, uint8_t* out) {
     if (!image.try_read(lsn, count, out)) rt::fatal("IOP: the disc image can't be read at sector %u", lsn);
 }
 
+void Cdvd::read_for(RpcCall& c, bool to_iop, uint32_t address, uint32_t lsn, uint32_t count, uint32_t skip, uint32_t n) {
+    Disc& image = disc();
+    if (uint64_t{lsn} + count > image.sectors())
+        rt::fatal("IOP: a disc read of %u sectors at %u, past the image's %u sectors (is %s complete?)", count, lsn,
+                  image.sectors(), qilin::utf8_path(iop_.config().disc).c_str());
+    if (uint64_t{skip} + n > uint64_t{count} * kSectorSize) rt::fatal("IOP: a disc read's bytes lie outside its sectors");
+    auto read = [&image, lsn, count, skip](std::span<uint8_t> out) {
+        if (skip == 0 && out.size() == size_t{count} * kSectorSize) return image.try_read(lsn, count, out.data());
+        std::vector<uint8_t> sectors(size_t{count} * kSectorSize);
+        if (!image.try_read(lsn, count, sectors.data())) return false;
+        if (!out.empty()) std::memcpy(out.data(), sectors.data() + skip, out.size());
+        return true;
+    };
+    char failure[96];
+    std::snprintf(failure, sizeof failure, "IOP: the disc image can't be read at sector %u", lsn);
+    if (to_iop) c.iop_write_host(address, n, std::move(read), failure);
+    else c.ee_write_host(address, n, std::move(read), failure);
+}
+
 static bool is_dvd(const Disc& disc) { return disc.sectors() > 360000; }
 
 uint64_t Cdvd::read_cycles(uint64_t bytes) {
@@ -269,11 +291,7 @@ void Cdvd::ncmd(RpcCall& c) {
             error_ = kParameterError;
             return;
         }
-        if (bytes) {
-            std::vector<uint8_t> data(bytes);
-            read_sectors(lsn, count, data.data());
-            c.ee_write(buf, data);
-        }
+        if (bytes) read_for(c, false, buf, lsn, count, 0, bytes);  // (on the host thread, the answer waiting for it)
         // No head/tail fix-up is needed because the complete buffer is written at delivery.
         const uint8_t zero[8] = {};
         if (align) c.ee_write(align, zero);
@@ -319,10 +337,7 @@ void Cdvd::ncmd(RpcCall& c) {
                 error_ = kParameterError;
                 break;
             }
-            std::vector<uint8_t> data(size);
-            read_sectors(lsn, count, data.data());
-            if (to_iop) c.iop_writes.emplace_back(buf & ~1u, std::move(data));
-            else c.ee_write(buf, data);
+            read_for(c, to_iop, to_iop ? buf & ~1u : buf, lsn, count, 0, size);
             bytes += size;
         }
         if (progress) c.ee_write32(progress, bytes);

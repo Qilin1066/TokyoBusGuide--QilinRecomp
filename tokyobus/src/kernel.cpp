@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
@@ -77,6 +78,8 @@ std::atomic<int64_t> g_vblank_period_ns{static_cast<int64_t>(1e9 / kVblankHz)};
 // (its logos lasted half a minute).
 constexpr int64_t kLendAfterNs = 300'000;
 constexpr int64_t kIopLendAfterNs = 1'000'000;  // IOP work overdue this long while a guest thread runs: done alongside
+std::atomic<uint64_t> g_late_vblanks{0}, g_missed_vblanks{0};
+std::atomic<int64_t> g_latest_vblank_ns{0};
 std::atomic<uint64_t> g_iop_lent{0};  // a running thread that delivers nothing for 4 ms has them delivered alongside
 
 void poke_clock() {
@@ -190,6 +193,22 @@ void clock_main() {
     for (;;) {
         int64_t now = now_ns();
         if (now >= next_start) {
+            if (const int64_t late = now - next_start; late >= 2'000'000) {
+                g_late_vblanks.fetch_add(1, std::memory_order_relaxed);
+                if (late >= period) {
+                    g_missed_vblanks.fetch_add(1, std::memory_order_relaxed);
+                    // (TOKYOBUS_IOP_TIMES: when, beside the IOP's long calls in the log)
+                    static const bool say = [] {
+                        const char* e = std::getenv("TOKYOBUS_IOP_TIMES");
+                        return e && *e && *e != '0';
+                    }();
+                    if (say)
+                        qilin::rt::log("kernel: vertical blank %.2f ms late at %.3f s (machine time)",
+                                       static_cast<double>(late) / 1e6, static_cast<double>(now) / 1e9);
+                }
+                if (late > g_latest_vblank_ns.load(std::memory_order_relaxed))
+                    g_latest_vblank_ns.store(late, std::memory_order_relaxed);
+            }
             vblank_start();
             next_end = next_start + blank;
             period = g_vblank_period_ns.load(std::memory_order_relaxed);  // (a new pace from this blank on)
@@ -473,6 +492,9 @@ Stats stats() {
     s.interrupts = g_interrupts.load();
     s.lent = g_lent.load();
     s.iop_lent = g_iop_lent.load();
+    s.late_vblanks = g_late_vblanks.load();
+    s.missed_vblanks = g_missed_vblanks.load();
+    s.latest_vblank_ns = g_latest_vblank_ns.load();
     s.syscalls = syscall_count();
     return s;
 }

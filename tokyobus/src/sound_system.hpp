@@ -44,6 +44,12 @@ public:
     virtual void iop_write(uint32_t iop_address, std::span<const uint8_t> bytes) = 0;
     virtual uint32_t iop_alloc(uint32_t bytes) = 0;  // 0 when full
     virtual void iop_free(uint32_t address) = 0;
+    // Inside an RPC call (the guest's thread): `size` bytes `read` fills from the disc, written to EE memory at
+    // `ee_address` with the call's answer. Part G's IOP reads them on its host thread while the guest runs on, and the
+    // call's later ee_writes go with the answer after them (a status saying the read is done never lands first); false
+    // from `read` stops the program with `failure`. This default reads at once and writes as ee_write does.
+    virtual void ee_write_read(uint32_t ee_address, uint32_t size, std::function<bool(std::span<uint8_t>)> read,
+                               const std::string& failure);
 };
 
 // A native SIF RPC server as part G's IOP registry (iop.hpp: IopServer) takes it: the id the EE binds to, and the

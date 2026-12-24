@@ -10,7 +10,8 @@
 // existing file, which empties it) works on a copy beside the card (Config::memory_cards / ".qilin-mc-pending-*"),
 // flushed and renamed over the file when the game closes the handle or flushes it (sceMcClose, sceMcFlush). A crash,
 // a full disk or the window closed in the middle of a save leaves the previous save whole; the game's own reads
-// through any handle see the copy meanwhile.
+// through any handle see the copy meanwhile. Every mcserv call is served on the IOP's host thread (serve), in order,
+// its answer delivered when it is done: the host's disk never holds up the guest.
 //
 // Runtime code: no std::format here.
 #pragma once
@@ -21,6 +22,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -67,7 +69,12 @@ private:
         std::filesystem::file_time_type time;
     };
 
-    void mcserv(RpcCall& c);
+    // The guest's call, handed whole to the IOP's host thread (the card's state is only that thread's while it runs):
+    // its answer waits for it, the guest runs on (a save's copy, writes and flushes took up to 130 ms of it).
+    void serve(RpcCall& c);
+    // One call, on the host thread. `ee_input`: the EE memory it reads, taken when it was made (sceMcWrite's data,
+    // sceMcSetFileInfo's entry).
+    void mcserv(RpcCall& c, std::span<const uint8_t> ee_input);
     // "/A/b" (absolute) or relative to the port's current directory -> the card path, normalised ("/A/b"); false
     // if it climbs above the root.
     bool resolve(unsigned port, const std::string& name, std::string& out) const;

@@ -7,6 +7,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
+#include <tuple>
 
 #include "cdvd.hpp"
 #include "fileio.hpp"
@@ -54,6 +56,36 @@ void RpcCall::ee_write32(uint32_t ee_address, uint32_t value) {
     uint8_t b[4];
     wr32(b, value);
     ee_write(ee_address, b);
+}
+
+HostTask& RpcCall::host_task() {
+    if (!task) {
+        task = std::make_shared<HostTask>();
+        task->server = server;
+        task->fn = fn;
+    }
+    return *task;
+}
+
+void RpcCall::ee_write_host(uint32_t ee_address, uint32_t size, std::function<bool(std::span<uint8_t>)> read,
+                            std::string failure) {
+    iop.ee_ptr(ee_address, size);  // checks the range now, not at delivery
+    host_task().fills.push_back({false, ee_writes.size(), size, std::move(read), std::move(failure), {}});
+    ee_writes.emplace_back(ee_address, std::vector<uint8_t>());  // (its bytes come with the task)
+}
+
+void RpcCall::iop_write_host(uint32_t iop_address, uint32_t size, std::function<bool(std::span<uint8_t>)> read,
+                             std::string failure) {
+    iop.iop_ptr(iop_address, size);
+    host_task().fills.push_back({true, iop_writes.size(), size, std::move(read), std::move(failure), {}});
+    iop_writes.emplace_back(iop_address, std::vector<uint8_t>());
+}
+
+void RpcCall::host_then(std::function<bool(HostTask&)> work, std::function<void(std::span<uint8_t> recv, bool ok)> after) {
+    HostTask& t = host_task();
+    if (t.work || t.after) rt::fatal("IOP: RPC server 0x%08x function 0x%x gave the host two pieces of work", server, fn);
+    t.work = std::move(work);
+    t.after = std::move(after);
 }
 
 // ---- The console's clock ----
@@ -118,7 +150,14 @@ Iop::Iop(Config config, Host host) : config_(std::move(config)), host_(host), ra
     boot_services();
 }
 
-Iop::~Iop() = default;
+Iop::~Iop() {
+    {
+        const std::lock_guard lock(host_lock_);
+        host_stop_ = true;
+        host_cv_.notify_all();
+    }
+    if (host_thread_.joinable()) host_thread_.join();  // (a save in progress finishes: the card stays whole)
+}
 
 uint64_t Iop::now() const { return host_.now(host_.user); }
 
@@ -269,6 +308,52 @@ static bool trace_rpc() {
     return on;
 }
 
+// ---- TOKYOBUS_IOP_TIMES ----
+
+bool host_times_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("TOKYOBUS_IOP_TIMES");
+        return e && *e && *e != '0';
+    }();
+    return on;
+}
+
+namespace {
+struct HostTime {
+    uint64_t calls = 0, over_ms = 0;
+    int64_t total_ns = 0, max_ns = 0;
+};
+std::mutex g_times_lock;
+std::map<std::tuple<std::string, uint32_t, uint32_t>, HostTime>& host_times() {
+    static std::map<std::tuple<std::string, uint32_t, uint32_t>, HostTime> times;
+    return times;
+}
+}  // namespace
+
+void host_times_note(const char* kind, uint32_t server, uint32_t fn, int64_t host_ns) {
+    if (!host_times_on()) return;
+    {
+        const std::lock_guard lock(g_times_lock);
+        HostTime& t = host_times()[{kind, server, fn}];
+        ++t.calls;
+        t.total_ns += host_ns;
+        t.max_ns = std::max(t.max_ns, host_ns);
+        if (host_ns >= 1'000'000) ++t.over_ms;
+    }
+    if (host_ns >= 1'000'000)
+        rt::log("iop times: %s server %08x fn %x: %.2f ms", kind, server, fn, static_cast<double>(host_ns) / 1e6);
+}
+
+void host_times_report() {
+    if (!host_times_on()) return;
+    const std::lock_guard lock(g_times_lock);
+    rt::log("iop times: %zu kinds of work (calls, of them 1 ms or more, total ms, longest ms):", host_times().size());
+    for (const auto& [key, t] : host_times())
+        rt::log("iop times:   %-14s %08x fn %-5x %7llu %5llu %9.2f %8.2f", std::get<0>(key).c_str(), std::get<1>(key),
+                std::get<2>(key), static_cast<unsigned long long>(t.calls), static_cast<unsigned long long>(t.over_ms),
+                static_cast<double>(t.total_ns) / 1e6, static_cast<double>(t.max_ns) / 1e6);
+}
+
 int32_t Iop::sif_set_dma(uint32_t list, uint32_t count) {
     if (count == 0 || count > 32) rt::fatal("IOP: sceSifSetDma with %u transfers", count);
     const uint8_t* l = ee_ptr(list, count * 16);
@@ -328,6 +413,16 @@ void Iop::poll() {
     const uint64_t t = now();
     while (!sif_.replies.empty() && sif_.replies.front().due <= t) {
         SifReply& r = sif_.replies.front();
+        if (r.task) {
+            // Its time has come: delivered once the host's part is done (later in the guest's time if the host is
+            // slower than the drive; at once with host_wait, which waits for it here).
+            if (!r.task->done.load(std::memory_order_acquire)) {
+                if (!config_.host_wait) return;
+                std::unique_lock lock(host_lock_);
+                host_idle_cv_.wait(lock, [&] { return r.task->done.load(std::memory_order_acquire); });
+            }
+            land(r);
+        }
         if (r.size != 0 && (!sif_.sif0_armed || sif_.ee_rx == 0)) return;
         for (const auto& [address, bytes] : r.iop_writes) iop_write_async(address, bytes);
         for (const auto& [address, bytes] : r.writes)
@@ -347,7 +442,14 @@ void Iop::poll() {
 
 std::optional<uint64_t> Iop::next_due() const {
     std::optional<uint64_t> due;
-    if (!sif_.replies.empty()) due = sif_.replies.front().due;
+    if (!sif_.replies.empty()) {
+        const SifReply& r = sif_.replies.front();
+        due = r.due;
+        // Due, its host work not done: asked again in half a millisecond (not "overdue", which would have a running
+        // guest thread lend it the clock thread at once).
+        if (r.task && !config_.host_wait && !r.task->done.load(std::memory_order_acquire))
+            due = std::max(r.due, now() + kEeHz / 2000);
+    }
     for (const Timed& t : timed_)
         if (!due || t.due < *due) due = t.due;
     return due;
@@ -409,7 +511,8 @@ void Iop::ee_write_later(uint32_t ee_address, std::span<const uint8_t> bytes, ui
 }
 
 void Iop::send_command(uint32_t cid, std::span<const uint8_t> payload, uint32_t opt,
-                       std::vector<std::pair<uint32_t, std::vector<uint8_t>>> writes, uint64_t delay_cycles) {
+                       std::vector<std::pair<uint32_t, std::vector<uint8_t>>> writes, uint64_t delay_cycles,
+                       std::shared_ptr<HostTask> task) {
     if (payload.size() > kMaxPacket - 16)
         rt::fatal("IOP: SIF command 0x%08x to the EE with %zu bytes (at most %u)", cid, payload.size(), kMaxPacket - 16);
     for (const auto& [address, bytes] : writes) ee_ptr(address, static_cast<uint32_t>(bytes.size()));
@@ -419,6 +522,11 @@ void Iop::send_command(uint32_t cid, std::span<const uint8_t> payload, uint32_t 
     wr32(r.packet.data() + 12, opt);
     if (!payload.empty()) std::memcpy(r.packet.data() + 16, payload.data(), payload.size());
     r.writes = std::move(writes);
+    if (task) {
+        if (task->after) rt::fatal("IOP: SIF command 0x%08x carries host work that wants a receive buffer", cid);
+        submit(task);
+        r.task = std::move(task);
+    }
     r.due = now() + delay_cycles;
     if (!sif_.replies.empty()) r.due = std::max(r.due, sif_.replies.back().due);
     queue(std::move(r));
@@ -436,6 +544,76 @@ void Iop::watch_dma(uint32_t iop_begin, uint32_t iop_end, DmaWatch on_dma) {
 void Iop::unwatch_dma(uint32_t iop_begin) {
     iop_begin &= 0x1FFFFF;
     std::erase_if(watches_, [&](const Watch& w) { return w.begin == iop_begin; });
+}
+
+// ---- The host thread ----
+
+void Iop::submit(const std::shared_ptr<HostTask>& task) {
+    if (!config_.host_thread) {
+        const auto t0 = std::chrono::steady_clock::now();
+        task->run();
+        host_times_note(task->what, task->server, task->fn,
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        return;
+    }
+    const std::lock_guard lock(host_lock_);
+    if (!host_thread_.joinable()) host_thread_ = std::thread([this] { host_main(); });
+    host_queue_.push_back(task);
+    ++host_busy_;
+    host_cv_.notify_one();
+}
+
+void Iop::host_main() {
+    std::unique_lock lock(host_lock_);
+    for (;;) {
+        host_cv_.wait(lock, [this] { return host_stop_ || !host_queue_.empty(); });
+        if (host_queue_.empty()) return;  // (stopping, and nothing left: every task given is run)
+        const std::shared_ptr<HostTask> task = std::move(host_queue_.front());
+        host_queue_.pop_front();
+        lock.unlock();
+        const auto t0 = std::chrono::steady_clock::now();
+        task->run();
+        host_times_note(task->what, task->server, task->fn,
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        lock.lock();
+        --host_busy_;
+        host_idle_cv_.notify_all();
+    }
+}
+
+void Iop::wait_host_idle() {
+    std::unique_lock lock(host_lock_);
+    host_idle_cv_.wait(lock, [this] { return host_busy_ == 0; });
+}
+
+size_t Iop::host_tasks_pending() const {
+    const std::lock_guard lock(host_lock_);
+    return host_busy_;
+}
+
+void Iop::land(SifReply& r) {
+    const std::shared_ptr<HostTask> task = std::move(r.task);
+    for (HostTask::Fill& f : task->fills) {
+        if (task->failed_fill != SIZE_MAX && &f == &task->fills[task->failed_fill])
+            rt::fatal("%s", f.failure.c_str());
+        auto& writes = f.iop ? r.iop_writes : r.writes;
+        if (f.index >= writes.size()) rt::fatal("IOP: a host read's place among its answer's writes is gone");
+        writes[f.index].second = std::move(f.bytes);
+    }
+    if (!task->late_writes.empty()) {
+        const bool has_recv = r.recv_write < r.writes.size();
+        const size_t at = has_recv ? r.recv_write : r.writes.size(), n = task->late_writes.size();
+        for (const auto& [address, bytes] : task->late_writes) ee_ptr(address, static_cast<uint32_t>(bytes.size()));
+        r.writes.insert(r.writes.begin() + static_cast<std::ptrdiff_t>(at), std::make_move_iterator(task->late_writes.begin()),
+                        std::make_move_iterator(task->late_writes.end()));
+        task->late_writes.clear();
+        if (has_recv) r.recv_write += n;
+    }
+    if (task->after) {
+        std::span<uint8_t> recv;
+        if (r.recv_write < r.writes.size()) recv = r.writes[r.recv_write].second;
+        task->after(recv, task->ok);
+    }
 }
 
 // ---- Commands ----
@@ -510,7 +688,7 @@ void Iop::handle_packet(const uint8_t* p) {
             rt::fatal("IOP: RPC call to server 0x%08x function 0x%x answers into EE 0x%08x (+%u bytes), outside the EE's "
                       "32 MiB", s.server.id, rd32(p + 0x20), receive, recv_size);
         RpcCall call{*this, s.server.id, rd32(p + 0x20), std::span<const uint8_t>(iop_ptr(s.buff, send_size), send_size),
-                     std::vector<uint8_t>(recv_size), 0, true, {}, {}};
+                     std::vector<uint8_t>(recv_size), 0, true, {}, {}, {}};
         if (trace_rpc()) {
             uint32_t w[4] = {0, 0, 0, 0};
             std::memcpy(w, call.send.data(), std::min<size_t>(call.send.size(), sizeof w));
@@ -519,14 +697,26 @@ void Iop::handle_packet(const uint8_t* p) {
             rt::log("rpc: %8.3f s: server %08x fn %x, %u bytes: %08x %08x %08x %08x", t, s.server.id, call.fn, send_size, w[0],
                     w[1], w[2], w[3]);
         }
-        s.server.handler(call);
+        if (host_times_on()) {
+            const auto t0 = std::chrono::steady_clock::now();
+            s.server.handler(call);
+            host_times_note("rpc", s.server.id, call.fn,
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        } else {
+            s.server.handler(call);
+        }
         if (!call.reply) return;
         SifReply reply;
         reply.writes = std::move(call.ee_writes);
         reply.iop_writes = std::move(call.iop_writes);
         if (recv_size != 0 && receive != 0) {
             ee_ptr(receive, recv_size);
+            reply.recv_write = reply.writes.size();
             reply.writes.emplace_back(receive, std::move(call.recv));
+        }
+        if (call.task) {
+            submit(call.task);
+            reply.task = std::move(call.task);
         }
         reply.due = now() + call.delay;
         // Queued in order: a delayed answer holds back later ones, as the IOP's single RPC thread would.
@@ -562,6 +752,7 @@ void Iop::reset(std::string_view args) {
             rt::fatal("IOP: reboot with image %s; this game's disc has %s", image.c_str(), expected);
     }
     rt::log("IOP: reboot%s%s", image.empty() ? "" : " with ", image.c_str());
+    wait_host_idle();  // (the answers it would have filled are dropped below; a save in progress is finished)
     ioprp_ = image;
     for (auto& hook : reset_hooks_) hook();
     {
@@ -619,8 +810,23 @@ void Iop::rpc_call(uint32_t id, uint32_t fn, std::span<const uint8_t> send, std:
     uint8_t* buff = iop_ptr(s.buff, static_cast<uint32_t>(send.size()));
     if (!send.empty()) std::memcpy(buff, send.data(), send.size());
     RpcCall call{*this, id, fn, std::span<const uint8_t>(buff, send.size()), std::vector<uint8_t>(recv.size()), 0, true,
-                 {}, {}};
+                 {}, {}, {}};
     s.server.handler(call);
+    if (call.task) {
+        // No SIF, no delay: the host's part done here and now.
+        SifReply r;
+        call.task->run();
+        r.task = std::move(call.task);
+        r.writes = std::move(call.ee_writes);
+        r.iop_writes = std::move(call.iop_writes);
+        r.recv_write = r.writes.size();
+        r.writes.emplace_back(0, std::move(call.recv));
+        land(r);
+        call.recv = std::move(r.writes.back().second);
+        r.writes.pop_back();
+        call.ee_writes = std::move(r.writes);
+        call.iop_writes = std::move(r.iop_writes);
+    }
     for (const auto& [address, bytes] : call.iop_writes) iop_write_async(address, bytes);
     for (const auto& [address, bytes] : call.ee_writes)
         if (!bytes.empty()) std::memcpy(ee_ptr(address, static_cast<uint32_t>(bytes.size())), bytes.data(), bytes.size());

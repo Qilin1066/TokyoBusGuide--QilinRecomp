@@ -7,10 +7,14 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <functional>
+#include <memory>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace tokyobus::iop {
@@ -62,12 +66,52 @@ struct SifDmaTransfer {
 
 // One packet for the EE, and the EE memory the IOP writes before it (RPC receive data, file data, ...): what
 // SIF0 carries. Delivered whole, in order, one per DMAC channel 5 interrupt.
+// The host's part of an RPC answer (iop.hpp, RpcCall::ee_write_host and host_then): a disc read or a save made
+// durable, done on the IOP's host thread while the guest runs on. The answer is delivered once its time has come and
+// this is done. Only `run` (once, on the host thread) touches it until `done` is set; the guest's thread then reads it.
+struct HostTask {
+    struct Fill {
+        bool iop = false;       // into IOP memory (the answer's iop_writes), else EE memory (its writes)
+        size_t index = 0;       // which of those writes it fills
+        uint32_t size = 0;
+        std::function<bool(std::span<uint8_t>)> read;  // fills the bytes; false: failed
+        std::string failure;    // the fatal message if it does
+        std::vector<uint8_t> bytes;
+    };
+    std::vector<Fill> fills;
+    std::function<bool(HostTask&)> work;  // after the fills (none: nothing); false: it failed (`after` is told)
+    // EE memory `work` wrote (in order): landed after the fills' places, before the receive buffer.
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> late_writes;
+    // On the guest's thread at delivery, with the answer's receive buffer and whether `work` succeeded.
+    std::function<void(std::span<uint8_t> recv, bool ok)> after;
+    const char* what = "host";  // for TOKYOBUS_IOP_TIMES
+    uint32_t server = 0, fn = 0;
+    size_t failed_fill = SIZE_MAX;  // set by run: the fill that failed
+    bool ok = true;
+    std::atomic<bool> done{false};
+
+    void run() {
+        for (size_t i = 0; i < fills.size(); ++i) {
+            Fill& f = fills[i];
+            f.bytes.assign(f.size, 0);
+            if (!f.read(f.bytes)) {
+                failed_fill = i;
+                break;
+            }
+        }
+        if (failed_fill == SIZE_MAX && work) ok = work(*this);
+        done.store(true, std::memory_order_release);
+    }
+};
+
 struct SifReply {
     uint64_t due = 0;  // EE cycle (Iop::poll's clock) from which it may be delivered
     std::vector<std::pair<uint32_t, std::vector<uint8_t>>> writes;      // (EE address, bytes), before the packet
     std::vector<std::pair<uint32_t, std::vector<uint8_t>>> iop_writes;  // (IOP address, bytes), before the packet
     std::array<uint8_t, kMaxPacket> packet{};
     uint32_t size = 0;  // the packet's bytes (16-byte multiple); 0: writes only, no packet, no interrupt
+    std::shared_ptr<HostTask> task;  // host work to be done before delivery (null: none)
+    size_t recv_write = SIZE_MAX;    // which of `writes` is the RPC's receive buffer (SIZE_MAX: none)
 };
 
 // The registers and the queue of packets going to the EE. The command processing is Iop's (iop.cpp).

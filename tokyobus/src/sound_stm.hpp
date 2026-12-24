@@ -1,8 +1,8 @@
 // tbg2's LIBSTM.IRX ("Stream driver"), natively: SIF RPC server 0x00020005, the command in fn & ~0xf, arguments as
 // u32 words of the send buffer, the result in word 0 of a 0x40-byte answer (docs/sound.md, "tbg2: LIBSTM").
 //
-// Streams are read from the disc at once (the native disc is fast and the call's answer is delivered with the data),
-// so there is no IOP ring and nothing pending: abort and flush have nothing to do. The game also uses fn 0x20 as an
+// A read's data comes with the call's answer (read on part G's host thread while the guest runs on: SoundIop::
+// ee_write_read), so there is no IOP ring and nothing pending: abort and flush have nothing to do. The game also uses fn 0x20 as an
 // IOP heap allocator (EE 0x1bbb90): served from the IOP heap (SoundIop).
 //
 // Read from LIBSTM.IRX (its RPC switch at 0x3fe8, the status writer 0x6040/0x5e94) and the EE library (0x1bb8a8..

@@ -6,6 +6,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- Development: `TOKYOBUS_IOP_TIMES=1` logs how long the IOP's work holds the game and when a vertical blank comes a
+  frame late; `TOKYOBUS_IOP_HOST_THREAD=0` and `TOKYOBUS_IOP_HOST_WAIT=1` put the disc and card work back inside the
+  calls, or keep each answer at its own time, for comparisons and deterministic runs.
 - Texture packs work: with "Save the textures drawn" on, textures are saved to `textures/dump`; PNGs of the same name
   in `textures/load` replace them, with mipmaps. Both ticks apply at once from the Picture page, and Reload reads
   `textures/load` again.
@@ -38,6 +41,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Both games no longer stall while the disc or the memory card is slow (a disc image read for the first time, a save
+  on a busy drive): Tokyo Bus Guide 2's streamed reads held the whole game up to a quarter of a second at a time, and
+  its memory card checks and saves up to a tenth. The disc and the card are now read and written beside the game, and
+  the game gets each answer when it is ready, as the console's IOP gives it.
 - The graphics device is made with shaderDemoteToHelperInvocation on where the GPU reports it. The picture's shaders build `discard` as a demote, and without the feature their modules broke the Vulkan rules (VUID-VkShaderModuleCreateInfo-pCode-08740, ten times in gs_vk_test under the validation layer, now none).
 - With a render scale above 1, the image a texture upload is widened through was made without a usage its view needs, which the Vulkan rules forbid (the validation layers stopped on it); it is made valid.
 - Sound: Tokyo Bus Guide 2's music keeps the volume the game gives it. The game turns its music down under the

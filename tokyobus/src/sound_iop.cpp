@@ -71,12 +71,24 @@ private:
     iop::Disc disc_;
 };
 
+// The RPC call the guest's thread is in (null elsewhere: the mixer's timers).
+thread_local iop::RpcCall* t_call = nullptr;
+
 class IopSide final : public SoundIop {
 public:
     explicit IopSide(iop::Iop& iop) : iop_(iop) {}
     // Called from the mixer thread's timers too: EE writes are queued and land at the IOP's next poll (as SIF0's
     // DMA lands between the EE's instructions); IOP memory is read and written under the lock sif_set_dma takes.
-    void ee_write(uint32_t ee, std::span<const uint8_t> b) override { iop_.ee_write_async(ee, b); }
+    // Inside an RPC call that has handed the host thread a read (ee_write_read), with the answer after that read.
+    void ee_write(uint32_t ee, std::span<const uint8_t> b) override {
+        if (t_call && t_call->task) t_call->ee_write(ee, b);
+        else iop_.ee_write_async(ee, b);
+    }
+    void ee_write_read(uint32_t ee, uint32_t size, std::function<bool(std::span<uint8_t>)> read,
+                       const std::string& failure) override {
+        if (!t_call) return SoundIop::ee_write_read(ee, size, std::move(read), failure);
+        t_call->ee_write_host(ee, size, std::move(read), failure);
+    }
     void iop_read(uint32_t a, std::span<uint8_t> b) override { iop_.iop_read_async(a, b); }
     void iop_write(uint32_t a, std::span<const uint8_t> b) override { iop_.iop_write_async(a, b); }
     uint32_t iop_alloc(uint32_t bytes) override { return iop_.heap_alloc(bytes); }
@@ -91,7 +103,11 @@ private:
 struct SoundModules::Impl {
     explicit Impl(iop::Iop& i) : iop(i), disc(i.config().disc), side(i), system(disc) { system.set_iop(&side); }
     // The stream worker's jobs (bank loads, read-ahead) run on the servers: they finish before the servers go.
-    ~Impl() { system.stop_worker(); }
+    // So do the IOP's host thread's reads of this disc (LIBSTM's).
+    ~Impl() {
+        iop.wait_host_idle();
+        system.stop_worker();
+    }
     Impl(const Impl&) = delete;
     Impl& operator=(const Impl&) = delete;
     iop::Iop& iop;
@@ -112,7 +128,11 @@ struct SoundModules::Impl {
             iop::IopServer server;
             server.id = s.id;
             server.module = s.name;
-            server.handler = [this, id = s.id](iop::RpcCall& c) { system.call(id, c.fn, c.send, c.recv); };
+            server.handler = [this, id = s.id](iop::RpcCall& c) {
+                t_call = &c;
+                system.call(id, c.fn, c.send, c.recv);
+                t_call = nullptr;
+            };
             iop.add_server(std::move(server));
         }
     }

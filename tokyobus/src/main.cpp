@@ -156,6 +156,17 @@ std::atomic<bool> g_iop_vsync{false};
 // The IOP is not thread-safe: the guest's kernel calls, the clock thread's polls (while a guest thread spins on memory
 // the IOP is to write) and the window's input all go through this.
 std::recursive_mutex g_iop_mutex;
+// g_iop_mutex taken, and with TOKYOBUS_IOP_TIMES the time spent waiting for it noted under `kind` (more than 0.1 ms).
+std::unique_lock<std::recursive_mutex> lock_iop(const char* kind) {
+    if (!iop::host_times_on()) return std::unique_lock(g_iop_mutex);
+    std::unique_lock lk(g_iop_mutex, std::try_to_lock);
+    if (lk.owns_lock()) return lk;
+    const auto t0 = std::chrono::steady_clock::now();
+    lk.lock();
+    const int64_t waited = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    if (waited > 100'000) iop::host_times_note(kind, 0, 0, waited);
+    return lk;
+}
 
 // The game's own frames: its flips (a new DISPFB1/DISPFB2 value). TOKYOBUS_CLOCK=frames (a development aid) times
 // TOKYOBUS_PRESS, TOKYOBUS_MENU and the shots by these (60 to a second) rather than by the host's clock,
@@ -739,6 +750,17 @@ int run(int argc, char** argv) {
     ic.disc = qilin::native_path(disc);
     ic.memory_cards = folder / "memcards";
     ic.time_zone = settings.time_zone;  // the console's clock ([console] time_zone)
+    // The IOP's host thread (iop.hpp, Config): TOKYOBUS_IOP_HOST_THREAD=0 does the disc reads and the card's work
+    // inside the call again; TOKYOBUS_IOP_HOST_WAIT=1 keeps the thread but has every answer wait for it at its time.
+    const auto env_flag = [](const char* name, bool otherwise) {
+        const char* e = std::getenv(name);
+        if (!e || !*e) return otherwise;
+        if (std::strcmp(e, "0") == 0) return false;
+        if (std::strcmp(e, "1") == 0) return true;
+        qilin::rt::fatal("%s=%s: 0 or 1", name, e);
+    };
+    ic.host_thread = env_flag("TOKYOBUS_IOP_HOST_THREAD", true);
+    ic.host_wait = env_flag("TOKYOBUS_IOP_HOST_WAIT", false);
     iop::Host ih;
     ih.ee_ram = m.ram();
     ih.sif0_irq = [](void*) { intc::dma_done(dmac::kSif0); };
@@ -761,7 +783,7 @@ int run(int argc, char** argv) {
         iop.sif_reg_write(a, v);
     };
     p.sif_set_dma = [&iop](uint32_t list, uint32_t count) {
-        const std::lock_guard lk(g_iop_mutex);
+        const std::unique_lock lk = lock_iop("guest SIF wait");
         return static_cast<uint32_t>(iop.sif_set_dma(list, count));
     };
     p.sif_dma_stat = [&iop](uint32_t id) {
@@ -785,7 +807,7 @@ int run(int argc, char** argv) {
     sound::SoundModules sound_modules(iop);
     sound_modules.install();
     p.iop_poll = [&iop] {
-        const std::lock_guard lk(g_iop_mutex);
+        const std::unique_lock lk = lock_iop("poll wait");
         if (g_iop_vsync.exchange(false, std::memory_order_acq_rel)) iop.vsync();
         iop.poll();
     };
@@ -1272,6 +1294,11 @@ int run(int argc, char** argv) {
                    game.key, exit_code, static_cast<unsigned long long>(st.vblanks), static_cast<unsigned long long>(g_frames.load()),
                    static_cast<unsigned long long>(window_presents), static_cast<unsigned long long>(st.syscalls), static_cast<unsigned long long>(st.interrupts),
                    static_cast<unsigned long long>(st.lent), static_cast<unsigned long long>(st.iop_lent));
+    if (iop::host_times_on())
+        qilin::rt::log("iop times: %llu vertical blanks raised 2 ms or more late, %llu of them a period or more, the latest %.2f ms (machine time)",
+                       static_cast<unsigned long long>(st.late_vblanks), static_cast<unsigned long long>(st.missed_vblanks),
+                       static_cast<double>(st.latest_vblank_ns) / 1e6);
+    iop::host_times_report();
     host_profile_report();
     finish_shot_writes();
     trace::write();  // (a run that ended before TOKYOBUS_TRACE's last blank: what was recorded)

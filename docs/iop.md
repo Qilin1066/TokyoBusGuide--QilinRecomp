@@ -216,6 +216,27 @@ tokyobus::iop::Iop iop(config, {ee_ram, sif0_irq_latch, ee_cycles_now, user});
 "running" after `sceSifSetDChain` (libkernel tests bit 0x100 at init). The IOP is not thread-safe: one guest thread
 at a time, as the machine runs them.
 
+## The host thread
+
+What an answer needs of the host's disks runs on the IOP's host thread (`Config::host_thread`), not inside the call:
+sceCdRead's and sceCdReadChain's sectors, fileio's cdrom0: reads (both protocols), LIBSTM's reads and scatter reads,
+and every mcserv call whole (the card's state is the host thread's: open, read, write, close's flush and rename,
+GetInfo's free space). A handler hands the bytes over with `RpcCall::ee_write_host`/`iop_write_host` (a placeholder in
+its place among the answer's writes) or the whole work with `host_then` (its EE writes in `HostTask::late_writes`, its
+receive buffer filled by `after`). The answer keeps its time (the drive's `read_cycles`, or none) and its place in the
+queue; `poll()` delivers it once its time has come and its work is done. So the EE sees the same answers in the same
+order, at the same times while the host keeps up, and a slow host (a cold disc, a card on a busy drive) puts the
+answer off in the guest's time instead of stopping the guest, its other threads and the clock thread's interrupts.
+`next_due()` asks again in half a millisecond for such an answer. A reboot, the sound modules' end and `~Iop` wait for
+the thread; a read that fails stops the game at delivery with the same message as before.
+
+Measured on Tokyo Bus Guide 2's Options save (run_smoke.ps1 -Mode Tbg2Card, TOKYOBUS_SPEED=2, a disc image copied
+just before without the system's cache, 2026-12-24): LIBSTM's scatter reads (fn 0xd0) held the guest's thread 3.9 s
+in all (69 calls, up to 228 ms each), mcserv 1.4 s (1039 GetInfo polls up to 37 ms, the save's write and close up to
+110 and 131 ms), sceCdRead up to 13 ms; the clock thread waited for the IOP's lock up to 224 ms (2.1 s in all) and
+the vertical blanks came up to 433 ms late. With the host thread the guest's longest RPC call was 3.9 ms (LIBSND2's
+bank load start); the tables are in the wave's report.
+
 ## For the sound part (H)
 
 `iop.register_module("SDRDRV", "sdr_driver", start)` for each module (name as the file, `iopmod` as its .iopmod

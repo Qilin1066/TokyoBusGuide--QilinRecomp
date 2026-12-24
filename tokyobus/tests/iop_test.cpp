@@ -10,6 +10,8 @@
 #include <fstream>
 #include <iterator>
 #include <cmath>
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -58,7 +60,10 @@ struct FakeEe {
 
     std::vector<std::vector<uint8_t>> got;  // packets received
 
-    explicit FakeEe(Config config) {
+    // The host thread's work is waited for at each answer's time (Config::host_wait), so the tests' answers come when
+    // they would whatever the host's speed; test_host_thread runs it without.
+    explicit FakeEe(Config config, bool host_wait = true) {
+        config.host_wait = host_wait;
         Host h;
         h.ee_ram = ram.data();
         h.user = this;
@@ -1344,6 +1349,156 @@ int fatal_case(const fs::path& work, std::string_view name) {
     return 1;
 }
 
+// The IOP's host thread (Config::host_thread, RpcCall::ee_write_host and host_then): a slow host read puts its answer
+// off in the guest's time instead of holding the guest, answers stay in order, host_wait and the switch-off keep the
+// old timing, and sceCdRead's sectors land as before.
+void test_host_thread(const fs::path& iso) {
+    struct Gate {
+        std::mutex m;
+        std::condition_variable cv;
+        bool open = false;
+        std::thread::id reader;
+        void wait() {
+            std::unique_lock lock(m);
+            reader = std::this_thread::get_id();
+            cv.wait(lock, [&] { return open; });
+        }
+        void release() {
+            const std::lock_guard lock(m);
+            open = true;
+            cv.notify_all();
+        }
+    };
+    static constexpr uint32_t kSlow = 0x0BAD0001, kQuick = 0x0BAD0002, kData = 0x00150000, kAfter = 0x00150100;
+    const auto install = [](Iop& iop, Gate& gate) {
+        iop.add_server({kSlow, 0x40, [&gate](RpcCall& c) {
+                            c.ee_write_host(kData, 8, [&gate](std::span<uint8_t> out) {
+                                gate.wait();
+                                for (size_t i = 0; i < out.size(); ++i) out[i] = static_cast<uint8_t>(0xA0 + i);
+                                return true;
+                            }, "slow read failed");
+                            c.ee_write32(kAfter, 0x600D);  // after the read, as a status saying it is done
+                            c.ret(0, 7);
+                            c.delay = 1000;
+                        }, "test"});
+        iop.add_server({kQuick, 0x40, [](RpcCall& c) { c.ret(0, 9); }, "test"});
+    };
+    const auto pump_for = [](FakeEe& ee, int ms) {
+        for (int i = 0; i < ms; ++i) {
+            if (ee.pump()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    {
+        // A slow host: the answer's time passes, the guest's poll returns at once, nothing is delivered, and the quick
+        // call made after it waits behind it. Released, both come, the slow one first, its data before its status.
+        Config cfg;
+        cfg.disc = iso;
+        FakeEe ee(cfg, false);
+        Gate gate;
+        install(*ee.iop, gate);
+        ee.boot();
+        const auto slow = ee.bind(kSlow), quick = ee.bind(kQuick);
+        ee.send_call(slow, 0, {}, 4);
+        ee.send_call(quick, 0, {}, 4);
+        ee.clock += 1'000'000;
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(!ee.pump() && !ee.pump());
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(500));  // the poll doesn't wait
+        CHECK(ee.r32(kAfter) == 0 && ee.r32(kData) == 0);
+        const auto due = ee.iop->next_due();
+        CHECK(due && *due > ee.clock);  // asked again a little later, not overdue
+        CHECK(ee.iop->host_tasks_pending() == 1);
+        gate.release();
+        CHECK(pump_for(ee, 2000));
+        CHECK(!ee.got.empty() && rd32(ee.got.back().data() + 0x24) == slow.server);
+        CHECK(ee.r32(FakeEe::kRecv) == 7 && ee.r32(kAfter) == 0x600D && ee.r32(kData) == 0xA3A2A1A0u);
+        CHECK(gate.reader != std::this_thread::get_id());  // read on the host thread
+        CHECK(pump_for(ee, 100) && rd32(ee.got.back().data() + 0x24) == quick.server && ee.r32(FakeEe::kRecv) == 9);
+        CHECK(ee.iop->host_tasks_pending() == 0);
+    }
+    {
+        // host_wait: the answer comes at its own time; the poll waits there for the read.
+        Config cfg;
+        cfg.disc = iso;
+        FakeEe ee(cfg, true);
+        Gate gate;
+        install(*ee.iop, gate);
+        ee.boot();
+        const auto slow = ee.bind(kSlow);
+        ee.send_call(slow, 0, {}, 4);
+        std::thread later([&gate] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            gate.release();
+        });
+        CHECK(!ee.pump());  // not yet its time
+        ee.clock += 1000;
+        CHECK(ee.pump() && ee.r32(FakeEe::kRecv) == 7 && ee.r32(kData) == 0xA3A2A1A0u);
+        later.join();
+    }
+    {
+        // Switched off: the read is done inside the call, on the guest's thread.
+        Config cfg;
+        cfg.disc = iso;
+        cfg.host_thread = false;
+        FakeEe ee(cfg, false);
+        Gate gate;
+        gate.open = true;
+        install(*ee.iop, gate);
+        ee.boot();
+        const auto slow = ee.bind(kSlow);
+        ee.send_call(slow, 0, {}, 4);
+        CHECK(gate.reader == std::this_thread::get_id() && ee.iop->host_tasks_pending() == 0);
+        ee.clock += 1000;
+        CHECK(ee.pump() && ee.r32(kData) == 0xA3A2A1A0u && ee.r32(kAfter) == 0x600D);
+    }
+    {
+        // A direct call (no SIF): the host's part done there and then.
+        Config cfg;
+        FakeEe ee(cfg, false);
+        Gate gate;
+        gate.open = true;
+        install(*ee.iop, gate);
+        std::vector<uint8_t> recv(4);
+        ee.iop->rpc_call(kSlow, 0, {}, recv);
+        CHECK(rd32(recv.data()) == 7 && ee.r32(kData) == 0xA3A2A1A0u && ee.r32(kAfter) == 0x600D);
+    }
+    {
+        // host_then: the work's EE writes land before the receive buffer, `after` fills that buffer.
+        Config cfg;
+        FakeEe ee(cfg, false);
+        ee.iop->add_server({kQuick, 0x40, [](RpcCall& c) {
+                                c.host_then([](HostTask& t) {
+                                    t.late_writes.emplace_back(kData, std::vector<uint8_t>{1, 2, 3, 4});
+                                    return false;
+                                }, [](std::span<uint8_t> recv, bool ok) { wr32(recv.data(), ok ? 1u : 0xFAu); });
+                            }, "test"});
+        ee.boot();
+        const auto quick = ee.bind(kQuick);
+        ee.send_call(quick, 0, {}, 4);
+        CHECK(pump_for(ee, 2000) && ee.r32(FakeEe::kRecv) == 0xFAu && ee.r32(kData) == 0x04030201u);
+    }
+    {
+        // sceCdRead through the host thread: the sectors land, the progress word with them, at the drive's time.
+        Config cfg;
+        cfg.disc = iso;
+        FakeEe ee(cfg, false);
+        ee.boot();
+        const auto ncmd = ee.bind(0x80000595);
+        std::memset(ee.ram.data() + 0x00140000, 0xEE, 2 * kSectorSize);
+        ee.send_call(ncmd, 1, words({22, 1, 0x00140000, 0, 0, 0x00148000}, 0x18), 0);
+        CHECK(!ee.pump());  // the drive's time hasn't passed
+        ee.clock += kEeHz;
+        CHECK(pump_for(ee, 2000));
+        Disc disc;
+        std::vector<uint8_t> want(kSectorSize);
+        CHECK(disc.open(iso) && disc.try_read(22, 1, want.data()));
+        CHECK(std::memcmp(ee.ram.data() + 0x00140000, want.data(), kSectorSize) == 0 && ee.r32(0x00148000) == kSectorSize);
+        CHECK(ee.ram[0x00140000 + kSectorSize] == 0xEE);
+    }
+}
+
 // For the sound modules: SIF DMA watches, EE writes from another thread, later and with a command.
 void test_sound_hooks() {
     FakeEe ee(Config{});
@@ -1471,6 +1626,7 @@ int main(int argc, char** argv) {
     test_late_media(iso);
     test_loadfile_arguments();
     test_sound_hooks();
+    test_host_thread(iso);
     test_wheel_pad();
     if (failures) {
         std::fprintf(stderr, "iop_test: %d failure(s)\n", failures);

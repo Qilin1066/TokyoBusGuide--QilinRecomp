@@ -16,8 +16,10 @@
 // Runtime code: no std::format here.
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
 #include <ctime>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -27,6 +29,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "sif.hpp"
@@ -53,6 +56,13 @@ struct Config {
     // The console's clock, in minutes from UTC (settings' [console] time_zone; 540: Japan, as these games' consoles
     // keep it): sceCdReadClock's time and the memory cards' file dates.
     int time_zone = 540;
+    // The host's part of the answers (disc reads, saves made durable: HostTask) on the IOP's host thread while the
+    // guest runs on, each answer delivered at its time or, if the host is slower than the drive, when its work is done
+    // (TOKYOBUS_IOP_HOST_THREAD=0: false, the work done inside the call on the guest's thread, as before).
+    bool host_thread = true;
+    // An answer whose time has come waits for its host work there and then (TOKYOBUS_IOP_HOST_WAIT=1, and the tests):
+    // every answer at its own time, whatever the host's speed.
+    bool host_wait = false;
 };
 
 // `t` (seconds since 1970, UTC) as the console's clock shows it, `zone_minutes` from UTC. False if the host can't say.
@@ -79,12 +89,25 @@ struct RpcCall {
     bool reply = true;              // false: no end packet, the call stays pending on the EE
     std::vector<std::pair<uint32_t, std::vector<uint8_t>>> ee_writes;  // EE memory written with the answer, before recv
     std::vector<std::pair<uint32_t, std::vector<uint8_t>>> iop_writes;  // IOP memory written at the same completion
+    std::shared_ptr<HostTask> task;  // the host's part (ee_write_host, iop_write_host, host_then), if any
 
     uint32_t arg(uint32_t offset) const;               // a word of `send` (fatal past its end)
     std::string str(uint32_t offset, uint32_t max) const;  // a NUL-terminated string in `send`
     void ret(uint32_t offset, uint32_t value);         // a word of `recv` (fatal past its end)
     void ee_write(uint32_t ee_address, std::span<const uint8_t> bytes);
     void ee_write32(uint32_t ee_address, uint32_t value);
+    // `size` bytes the host reads (a disc's sectors): `read` fills them on the IOP's host thread (false: the program
+    // stops with `failure`, on the guest's thread), and they are written to EE memory at `ee_address` (IOP memory at
+    // `iop_address`) in this place among the answer's writes. `read` touches only what it captures, never the Iop.
+    void ee_write_host(uint32_t ee_address, uint32_t size, std::function<bool(std::span<uint8_t>)> read,
+                       std::string failure);
+    void iop_write_host(uint32_t iop_address, uint32_t size, std::function<bool(std::span<uint8_t>)> read,
+                        std::string failure);
+    // `work` on the host thread after the reads (a save made durable; false: it failed; EE memory it writes goes in
+    // HostTask::late_writes), then `after` on the guest's thread as the answer is delivered, with its receive buffer
+    // and work's result. One per call.
+    void host_then(std::function<bool(HostTask&)> work, std::function<void(std::span<uint8_t> recv, bool ok)> after);
+    HostTask& host_task();  // made at first use
 };
 using RpcHandler = std::function<void(RpcCall&)>;
 
@@ -140,6 +163,10 @@ public:
     int load_module_buffer(uint32_t iop_address, std::string_view args);
     bool module_loaded(std::string_view name) const;
     void add_reset_hook(std::function<void()> hook);
+    // Every host task handed to the host thread so far done (their answers may still wait for their time).
+    void wait_host_idle();
+    // Host tasks not yet done.
+    size_t host_tasks_pending() const;
 
     // ---- Memory ----
     uint8_t* ram() { return ram_.get(); }
@@ -168,9 +195,12 @@ public:
     void ee_write_later(uint32_t ee_address, std::span<const uint8_t> bytes, uint64_t delay_cycles);
     // A SIF command packet to the EE (to a handler its libraries registered with sceSifAddCmdHandler): `payload`
     // follows the 16-byte header (at most 0x60 bytes), `writes` land in EE memory before it, `opt` is the header's
-    // word 3. Queued in order with the RPC answers, one packet per channel 5 interrupt.
+    // word 3. Queued in order with the RPC answers, one packet per channel 5 interrupt. `task`: a call's host work
+    // whose fills are among `writes` (an RPC's ee_writes moved here whole, RpcCall::task with them): it is handed to
+    // the host thread and the packet waits for it.
     void send_command(uint32_t cid, std::span<const uint8_t> payload, uint32_t opt = 0,
-                      std::vector<std::pair<uint32_t, std::vector<uint8_t>>> writes = {}, uint64_t delay_cycles = 0);
+                      std::vector<std::pair<uint32_t, std::vector<uint8_t>>> writes = {}, uint64_t delay_cycles = 0,
+                      std::shared_ptr<HostTask> task = {});
     // Told of every SIF DMA (sceSifSetDma) that lands in [iop_begin, iop_end): the data is already in IOP memory
     // (iop_ptr) when `on_dma(iop_address, size)` runs. One watch per range owner; dropped at a reboot.
     using DmaWatch = std::function<void(uint32_t iop_address, uint32_t size)>;
@@ -244,6 +274,17 @@ private:
     std::vector<std::pair<uint32_t, std::vector<uint8_t>>> async_writes_;
     std::mutex memory_lock_;  // IOP memory against SIF DMA, for the *_async readers
 
+    // The host thread (Config::host_thread): its tasks in the order given.
+    void submit(const std::shared_ptr<HostTask>& task);
+    void host_main();
+    void land(SifReply& reply);  // a done task's bytes into the answer, its `after` run
+    std::thread host_thread_;
+    mutable std::mutex host_lock_;
+    std::condition_variable host_cv_, host_idle_cv_;
+    std::deque<std::shared_ptr<HostTask>> host_queue_;
+    size_t host_busy_ = 0;  // queued or running
+    bool host_stop_ = false;
+
     std::unique_ptr<Cdvd> cdvd_;
     std::unique_ptr<FileIo> fileio_;
     std::unique_ptr<Pads> pads_;
@@ -253,5 +294,13 @@ private:
 
 // "cdrom0:\MODULES\PADMAN.IRX;1" -> "PADMAN"
 std::string module_name_of(std::string_view path);
+
+// TOKYOBUS_IOP_TIMES=1 (a development aid, docs/machine.md): how long the IOP's work holds the thread it runs on.
+// Every RPC handler is timed on the guest's thread; one of 1 ms or more is logged as it happens, and the report (in
+// the log at the end) gives each server function's calls, total and longest time. `kind` names other waits (the
+// guest's SIF calls and the clock thread's polls waiting for the IOP's lock, the host worker's reads and saves).
+bool host_times_on();
+void host_times_note(const char* kind, uint32_t server, uint32_t fn, int64_t host_ns);
+void host_times_report();
 
 }  // namespace tokyobus::iop

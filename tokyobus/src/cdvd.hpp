@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -40,7 +41,8 @@ public:
     bool open(const std::filesystem::path& path);
     bool is_open() const { return file_.is_open(); }
     uint32_t sectors() const { return sectors_; }
-    // `count` sectors from `lsn` into `out` (count * 2048 bytes); fatal past the end of the image.
+    // `count` sectors from `lsn` into `out` (count * 2048 bytes); fatal past the end of the image. try_read may be
+    // called from the IOP's host thread while the guest's thread looks files up (the image's reads are locked).
     void read(uint32_t lsn, uint32_t count, uint8_t* out);
     bool try_read(uint32_t lsn, uint32_t count, uint8_t* out);
     // "\SOUND\BGM\A.INF;1", "cdrom0:\MODULES\X.IRX", "/a/b": case-insensitive, ";1" optional.
@@ -50,6 +52,7 @@ public:
     const std::vector<DiscFile>& list(const DiscFile& directory);
 
 private:
+    std::mutex io_;  // file_'s reads
     std::ifstream file_;
     qilin::disc_sectors::Layout layout_;
     uint32_t sectors_ = 0;
@@ -66,6 +69,10 @@ public:
     void read_sectors(uint32_t lsn, uint32_t count, uint8_t* out);
     // EE cycles a read of `bytes` takes at the drive's speed (0 with instant_cd).
     uint64_t read_cycles(uint64_t bytes);
+    // `n` bytes from byte `skip` of `count` sectors at `lsn`, read on the IOP's host thread into the answer's EE
+    // memory at `address` (IOP memory with `to_iop`): fatal at once past the image's end, at delivery if the image
+    // can't be read (RpcCall::ee_write_host).
+    void read_for(RpcCall& c, bool to_iop, uint32_t address, uint32_t lsn, uint32_t count, uint32_t skip, uint32_t n);
 
 private:
     void ncmd(RpcCall& c);

@@ -52,6 +52,10 @@ void stop_clock();
 // Counts for the report and the tests.
 struct Stats {
     uint64_t vblanks = 0, interrupts = 0, lent = 0, syscalls = 0, iop_lent = 0;
+    // Vertical blanks raised 2 ms or more after their time (the clock thread held up), of them a whole period or more
+    // (a frame's deadline missed), and the latest (machine ns).
+    uint64_t late_vblanks = 0, missed_vblanks = 0;
+    int64_t latest_vblank_ns = 0;
 };
 Stats stats();
 

@@ -110,10 +110,9 @@ int32_t FileIo::read(Open& f, uint32_t buf, uint32_t size, RpcCall& c, uint32_t 
         f.pos += n;
     } else if (n != 0) {
         const uint32_t first = f.pos / kSectorSize, last = (f.pos + n - 1) / kSectorSize;
-        std::vector<uint8_t> sectors(uint64_t{last - first + 1} * kSectorSize);
-        iop_.cdvd().read_sectors(f.file.lsn + first, last - first + 1, sectors.data());
-        c.ee_write(buf, std::span<const uint8_t>(sectors.data() + f.pos % kSectorSize, n));
-        c.delay = iop_.cdvd().read_cycles(sectors.size());
+        // Read on the IOP's host thread; the answer waits for it (Cdvd::read_for).
+        iop_.cdvd().read_for(c, false, buf, f.file.lsn + first, last - first + 1, f.pos % kSectorSize, n);
+        c.delay = iop_.cdvd().read_cycles(uint64_t{last - first + 1} * kSectorSize);
         f.pos += n;
     }
     return static_cast<int32_t>(n);
@@ -208,7 +207,9 @@ void FileIo::complete(RpcCall& c, int32_t result) {
     auto writes = std::move(c.ee_writes);
     c.ee_writes.clear();
     writes.emplace_back(completion_area_, std::vector<uint8_t>(block, block + sizeof block));
-    iop_.send_command(0x80000011, {}, 0, std::move(writes), c.delay);
+    // (A read's sectors, read on the host thread, are among those writes: the completion waits for them.)
+    iop_.send_command(0x80000011, {}, 0, std::move(writes), c.delay, std::move(c.task));
+    c.task = nullptr;
 }
 
 void FileIo::new_protocol(RpcCall& c) {

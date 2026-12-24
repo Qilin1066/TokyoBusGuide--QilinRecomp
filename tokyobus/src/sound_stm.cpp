@@ -2,6 +2,7 @@
 #include "sound_stm.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <vector>
 
 #include "qilin/rt/report.hpp"
@@ -62,15 +63,19 @@ int32_t StmServer::read_to_ee(std::unique_lock<std::mutex>& lock, Stream& s, uin
     const uint64_t left = s.pos < s.size ? s.size - s.pos : 0;
     const auto n = static_cast<uint32_t>(std::min<uint64_t>(size, left));
     if (n) {
-        std::vector<uint8_t> buf(n);
-        // The disc is read without the sound lock (as the stream worker reads it): the mixer takes the lock for each
-        // block it mixes, and a read held under it (a stream's chunk, a scatter read's many) left it waiting, the
-        // sound card's queue running dry. The stream itself is only this RPC caller's.
+        // Read on part G's host thread, without holding up the guest (a scatter read of a cold disc took up to 230 ms
+        // here, every vertical blank late meanwhile): the answer, and the status after it, wait for the bytes. Never
+        // under the sound lock either (the mixer takes it for each block; a SoundIop that reads at once reads here).
+        SoundDisc& disc = sys_.disc();
+        const uint32_t lba = s.lba;
+        const uint64_t pos = s.pos;
+        char failure[96];
+        std::snprintf(failure, sizeof failure, "LIBSTM: reading %u bytes at %llu of LBA %u failed", n,
+                      static_cast<unsigned long long>(pos), lba);
         lock.unlock();
-        const bool ok = sys_.disc().read(s.lba, s.pos, buf);
+        sys_.iop().ee_write_read(ee, n, [&disc, lba, pos](std::span<uint8_t> out) { return disc.read(lba, pos, out); },
+                                 failure);
         lock.lock();
-        if (!ok) qilin::rt::fatal("LIBSTM: reading %u bytes at %llu of LBA %u failed", n, static_cast<unsigned long long>(s.pos), s.lba);
-        sys_.iop().ee_write(ee, buf);
         s.pos += n;
     }
     return static_cast<int32_t>(n);

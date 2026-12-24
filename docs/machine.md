@@ -192,6 +192,15 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
 - `TOKYOBUS_TRACE_SYSCALL=1`: every kernel call logged with its arguments, pc, ra and thread.
 - `TOKYOBUS_TRACE_HW=1`: every hardware register access.
 - `TOKYOBUS_TRACE_RPC=1`: every SIF transfer from the EE and every RPC call (server, function, first words, time).
+- `TOKYOBUS_IOP_TIMES=1`: how long the IOP's work holds each thread. Every RPC handler is timed on the guest's thread
+  (`rpc`), every host task on the IOP's host thread (`host`, `mcserv`), and the waits for the IOP's lock by the guest's
+  SIF calls and the clock thread's polls; one of 1 ms or more is logged as it happens, a vertical blank raised a whole
+  period late too (`kernel: vertical blank ... late`), and the end of the run gives a table per server function (calls,
+  calls of 1 ms or more, total and longest ms) and the late vertical blanks.
+- `TOKYOBUS_IOP_HOST_THREAD=0`: the disc reads (sceCdRead, sceCdReadChain, fileio's cdrom0:, LIBSTM's) and the memory
+  card's calls are done inside the RPC call on the guest's thread, as before the host thread (docs/iop.md, "The host
+  thread"). `TOKYOBUS_IOP_HOST_WAIT=1`: they stay on the host thread, but an answer whose time has come waits for its
+  work there, so every answer lands at its own time whatever the host's speed (the tests run so).
 - `TOKYOBUS_TRACE_GIF=1`: every transfer to the GS (path, size, first quadword).
 - `TOKYOBUS_TRACE=<first blank>-<last blank>` (`trace.hpp`): from the first vertical blank to the last, each guest
   thread's kernel calls (Enter/Leave with the call's number and a0), its waits on SleepThread and WaitSema, the threads'

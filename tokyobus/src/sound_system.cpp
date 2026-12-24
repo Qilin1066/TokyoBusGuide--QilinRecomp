@@ -6,6 +6,13 @@
 
 namespace tokyobus::sound {
 
+void SoundIop::ee_write_read(uint32_t ee_address, uint32_t size, std::function<bool(std::span<uint8_t>)> read,
+                             const std::string& failure) {
+    std::vector<uint8_t> bytes(size);
+    if (!read(bytes)) qilin::rt::fatal("%s", failure.c_str());
+    ee_write(ee_address, bytes);
+}
+
 std::string rd_string(std::span<const uint8_t> b, size_t off) {
     std::string s;
     for (size_t i = off; i < b.size() && b[i]; ++i) s.push_back(static_cast<char>(b[i]));
