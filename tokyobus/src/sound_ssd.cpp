@@ -196,7 +196,7 @@ void SsdServer::load_vac(const std::string& name, uint32_t lba_in, uint32_t size
         return true;
     };
     auto after = [handle, failure](std::span<uint8_t> answer, bool ok) {
-        if (!ok) qilin::rt::fatal("%s", failure->c_str());
+        if (!ok) qilin::rt::fatal("%s", failure->empty() ? "SSD: a sound bank's load failed (an exception in it, logged above)" : failure->c_str());
         wr32(answer, 0, handle);
     };
     if (sys_.has_iop()) sys_.iop().host_then(receive, std::move(work), std::move(after));

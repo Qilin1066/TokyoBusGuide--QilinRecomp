@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- Development: every run ends with its interrupts by cause (raised, merged, delivered and handler calls for each INTC
+  cause and DMA channel) and the GS interrupt by source (docs/machine.md).
 - Development: every run ends with a line on the sound's deadlines (the card running short, the mixer waking late), as
   it does for the frames; with `TOKYOBUS_IOP_TIMES=1` each late wake or gap is logged when it happens.
 
@@ -44,6 +46,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- A memory card call whose work fails on the host (out of memory) now answers the game with an I/O error instead of a
+  0 the game took for success, and the IOP's host thread goes on serving calls instead of the program ending.
+- A system that briefly refuses a thread no longer ends the program from inside: the sound mixer's start is tried again
+  (and still refused, the run stops saying why, its saves waited for), a shot is written on the thread that took it,
+  and the trace is written at the run's end.
 - Quitting just after a save no longer loses it: the end (and a fatal stop) waits for the memory card's write to finish
   (up to 10 s, 2 s on a fatal stop) instead of cutting it off, which left the card with the save before it.
 - The GS raises its interrupt when the game unmasks a flag that is already set (IMR), as the console does; it was lost.

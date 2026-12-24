@@ -12,6 +12,8 @@
 #include <cmath>
 #include <condition_variable>
 #include <mutex>
+#include <new>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -1508,6 +1510,38 @@ void test_host_thread(const fs::path& iso) {
         const auto quick = ee.bind(kQuick);
         ee.send_call(quick, 0, {}, 4);
         CHECK(pump_for(ee, 2000) && ee.r32(FakeEe::kRecv) == 0xFAu && ee.r32(kData) == 0x04030201u);
+    }
+    {
+        // Work that throws (out of memory): the host thread goes on, `after` is told it failed (the guest gets the
+        // call's error, not 0), and a later call is still served.
+        Config cfg;
+        FakeEe ee(cfg, false);
+        ee.iop->add_server({kQuick, 0x40, [](RpcCall& c) {
+                                c.host_then([fn = c.fn](HostTask&) -> bool {
+                                    if (fn == 1) throw std::bad_alloc();
+                                    return true;
+                                }, [](std::span<uint8_t> recv, bool ok) { wr32(recv.data(), ok ? 1u : 0xFBu); });
+                            }, "test"});
+        ee.boot();
+        const auto quick = ee.bind(kQuick);
+        ee.send_call(quick, 1, {}, 4);
+        CHECK(pump_for(ee, 2000) && ee.r32(FakeEe::kRecv) == 0xFBu);
+        ee.send_call(quick, 2, {}, 4);
+        CHECK(pump_for(ee, 2000) && ee.r32(FakeEe::kRecv) == 1u);
+    }
+    {
+        // A HostTask on its own: a fill that throws is that fill failed (its message gets the reason), the work isn't
+        // run; work that throws leaves ok false; either way it is done.
+        HostTask t;
+        bool worked = false;
+        t.fills.push_back({false, 0, 8, [](std::span<uint8_t>) -> bool { throw std::runtime_error("disc gone"); }, "read failed", {}});
+        t.work = [&](HostTask&) { return worked = true; };
+        t.run();
+        CHECK(t.done.load() && t.failed_fill == 0 && !worked && std::strcmp(t.error, "disc gone") == 0);
+        HostTask w;
+        w.work = [](HostTask&) -> bool { throw std::bad_alloc(); };
+        w.run();
+        CHECK(w.done.load() && !w.ok && w.failed_fill == SIZE_MAX && w.error[0]);
     }
     {
         // sceCdRead through the host thread: the sectors land, the progress word with them, at the drive's time.

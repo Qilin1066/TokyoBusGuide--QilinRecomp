@@ -333,13 +333,15 @@ std::map<std::tuple<std::string, uint32_t, uint32_t>, HostTime>& host_times() {
 
 void host_times_note(const char* kind, uint32_t server, uint32_t fn, int64_t host_ns) {
     if (!host_times_on()) return;
-    {
+    try {  // (on the host thread after a task: a count that can't be stored is dropped, not the program)
         const std::lock_guard lock(g_times_lock);
         HostTime& t = host_times()[{kind, server, fn}];
         ++t.calls;
         t.total_ns += host_ns;
         t.max_ns = std::max(t.max_ns, host_ns);
         if (host_ns >= 1'000'000) ++t.over_ms;
+    } catch (const std::exception&) {
+        return;
     }
     if (host_ns >= 1'000'000)
         rt::log("iop times: %s server %08x fn %x: %.2f ms", kind, server, fn, static_cast<double>(host_ns) / 1e6);
@@ -617,7 +619,7 @@ void Iop::land(SifReply& r) {
     const std::shared_ptr<HostTask> task = std::move(r.task);
     for (HostTask::Fill& f : task->fills) {
         if (task->failed_fill != SIZE_MAX && &f == &task->fills[task->failed_fill])
-            rt::fatal("%s", f.failure.c_str());
+            rt::fatal("%s%s%s", f.failure.c_str(), task->error[0] ? ": " : "", task->error);
         auto& writes = f.iop ? r.iop_writes : r.writes;
         if (f.index >= writes.size()) rt::fatal("IOP: a host read's place among its answer's writes is gone");
         writes[f.index].second = std::move(f.bytes);
@@ -631,6 +633,9 @@ void Iop::land(SifReply& r) {
         task->late_writes.clear();
         if (has_recv) r.recv_write += n;
     }
+    if (task->error[0])
+        rt::log("IOP: the host's work for server %08x function 0x%x (%s) failed: %s; the call answers with its error",
+                task->server, task->fn, task->what, task->error);
     if (task->after) {
         std::span<uint8_t> recv;
         if (r.recv_write < r.writes.size()) recv = r.writes[r.recv_write].second;

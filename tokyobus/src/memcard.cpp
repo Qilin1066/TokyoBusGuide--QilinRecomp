@@ -874,7 +874,13 @@ void MemoryCards::serve(RpcCall& c) {
             t.late_writes = std::move(d.ee_writes);
             return true;
         },
-        [job](std::span<uint8_t> recv, bool) {
+        [job](std::span<uint8_t> recv, bool ok) {
+            // (The work failed, an exception in it: the call fails as an I/O error does, not with a 0 the game would
+            // take for success.)
+            if (!ok) {
+                if (recv.size() >= 4) wr32(recv.data(), static_cast<uint32_t>(kMcDenied));
+                return;
+            }
             if (!recv.empty()) std::memcpy(recv.data(), job->recv.data(), std::min(recv.size(), job->recv.size()));
         });
     c.host_task().what = "mcserv";

@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -289,10 +290,24 @@ std::filesystem::path shot_path(uint64_t n, const char* extension) {
     return path;
 }
 void write_shot_later(std::filesystem::path path, std::string data) {
-    const std::lock_guard lk(g_shot_writes_mutex);
-    g_shot_writes.emplace_back([file = std::move(path), bytes = std::move(data)] {
-        if (!qilin::host::atomic_write(file, bytes)) qilin::rt::fatal("TOKYOBUS_SHOTS: can't write %s", qilin::utf8_path(file).c_str());
-    });
+    struct Shot {
+        std::filesystem::path file;
+        std::string bytes;
+        void write() const {
+            if (!qilin::host::atomic_write(file, bytes)) qilin::rt::fatal("TOKYOBUS_SHOTS: can't write %s", qilin::utf8_path(file).c_str());
+        }
+    };
+    const auto shot = std::make_shared<Shot>(Shot{std::move(path), std::move(data)});
+    try {
+        const std::lock_guard lk(g_shot_writes_mutex);
+        g_shot_writes.emplace_back([shot] { shot->write(); });
+        return;
+    } catch (const std::exception& e) {
+        // A thread (or the list's room) refused: written here instead, slower but not lost, and not an exception
+        // ending the GS's thread.
+        qilin::rt::log("TOKYOBUS_SHOTS: a writer thread can't be started (%s); %s written here", e.what(), qilin::utf8_path(shot->file).c_str());
+    }
+    shot->write();
 }
 void finish_shot_writes() {
     std::vector<std::thread> writes;
