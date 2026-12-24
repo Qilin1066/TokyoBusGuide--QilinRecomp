@@ -13,7 +13,9 @@ Files: `tokyobus/src/gif.{hpp,cpp}`, `gs.{hpp,cpp}`, `gs_draw.cpp`, `gs_mem.{hpp
 - `write_register(reg, v)`: a general register, as A+D writes it.
 - `vsync()` composes the picture (see Display), calls `on_present`, toggles FIELD and sets VSINT. `hsync()` sets HSINT.
 - `on_interrupt` is called when a CSR flag (SIGNAL, FINISH, HSINT, VSINT) goes from 0 to 1 and IMR doesn't mask
-  it. The machine raises the INTC's GS line from it.
+  it, and when an IMR write unmasks a flag that is set (the GS's line is CSR's flags and not IMR's masks). CSR's flags
+  and IMR are one atomic word, so a flag set on one thread and an IMR write on another raise it once. The machine
+  raises the INTC's GS line from it.
 - Local to host: TRXDIR=1 fills a buffer. The EE reads it through the GIF FIFO with `read_transfer`;
   `readback_pending` gives the qwords still waiting.
 - `local_memory()` is the 4 MiB.

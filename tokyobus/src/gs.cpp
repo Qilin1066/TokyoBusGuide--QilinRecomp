@@ -37,9 +37,23 @@ constexpr uint32_t kSignal = 1u << 0, kFinish = 1u << 1, kHsint = 1u << 2, kVsin
 // The constructor and destructor are in gs_draw.cpp, where Texture is complete.
 
 void Gs::raise(uint32_t bit) {
-    const bool was = (csr_.fetch_or(bit, std::memory_order_acq_rel) & bit) != 0;
-    const bool masked = (imr_.load(std::memory_order_relaxed) >> 8) & bit;
+    const uint64_t old = csr_.fetch_or(bit, std::memory_order_acq_rel);
+    const bool was = (old & bit) != 0;
+    const bool masked = ((old >> (kImrShift + 8)) & bit) != 0;
     if (!was && !masked && on_interrupt) on_interrupt();
+}
+
+// IMR: the GS's interrupt line is CSR's flags not masked, so unmasking a flag that is already set raises the interrupt
+// then, as the console's GS does (a game that masks FINISH or VSINT across a section and unmasks it after gets the
+// interrupt it held back; it was lost).
+void Gs::write_imr(uint64_t v) {
+    const uint64_t mask = (v & 0x7F00) << kImrShift;
+    uint64_t old = csr_.load(std::memory_order_relaxed);
+    while (!csr_.compare_exchange_weak(old, (old & ((uint64_t{1} << kImrShift) - 1)) | mask, std::memory_order_acq_rel,
+                                       std::memory_order_relaxed)) {
+    }
+    const uint64_t was_masked = old >> (kImrShift + 8), now_masked = v >> 8;
+    if ((old & was_masked & ~now_masked & 0x1F) && on_interrupt) on_interrupt();
 }
 
 // ---- Privileged registers -------------------------------------------------------------------------------------
@@ -71,7 +85,7 @@ void Gs::write_privileged(uint32_t addr, uint64_t v) {
             xfer_active_ = xfer_started_ = false;
         }
         return;
-    case 0x1010: imr_.store(v & 0x7F00, std::memory_order_relaxed); return;
+    case 0x1010: write_imr(v); return;
     case 0x1040: busdir_ = v & 1; return;
     case 0x1080: siglblid_ = v; return;
     default: qilin::rt::fatal("GS: write of 0x%016llx to unknown privileged register 0x%08x",
@@ -83,7 +97,7 @@ uint64_t Gs::read_privileged(uint32_t addr) {
     uint32_t off = addr & 0x1FF0;
     switch (off) {
     case 0x1000: return csr();
-    case 0x1010: return imr_.load(std::memory_order_relaxed);
+    case 0x1010: return csr_.load(std::memory_order_relaxed) >> kImrShift;
     case 0x1040: return busdir_;
     case 0x1080: return siglblid_;
     // The rest are write-only on the hardware; reading them gives back the last value written, which no correct

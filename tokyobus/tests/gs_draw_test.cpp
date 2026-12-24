@@ -192,6 +192,24 @@ int main() {
         gs.write_privileged(0x12001010, 0x0800);  // VSMSK
         gs.vsync();
         CHECK(irq == 2 && (gs.read_privileged(0x12001000) & 8), "VSINT masked");
+        // Unmasking a flag that is set raises the interrupt it held back (the line is CSR & ~IMR); masking it again
+        // and unmasking raises again; unmasking a flag that isn't set, or masking, raises nothing.
+        gs.write_privileged(0x12001010, 0x0100);  // SIGMSK only: VSINT unmasked while set
+        CHECK(irq == 3 && gs.read_privileged(0x12001010) == 0x0100, "VSINT unmasked while set: %d", irq);
+        gs.write_privileged(0x12001010, 0x0100);  // (no change)
+        CHECK(irq == 3, "an IMR write that unmasks nothing new: %d", irq);
+        gs.write_privileged(0x12001010, 0x0900);
+        gs.write_privileged(0x12001010, 0x0100);
+        CHECK(irq == 4, "masked and unmasked again: %d", irq);
+        gs.write_privileged(0x12001000, 8);
+        gs.write_privileged(0x12001010, 0x0900);
+        gs.write_privileged(0x12001010, 0x0000);  // SIGNAL (set by the write of 0x60 above, never cleared) unmasked
+        CHECK(irq == 5, "SIGNAL, still set from before, unmasked: %d", irq);
+        gs.write_privileged(0x12001000, 1);
+        gs.write_privileged(0x12001010, 0x7F00);
+        gs.write_privileged(0x12001010, 0x0000);
+        CHECK(irq == 5 && (gs.read_privileged(0x12001000) & 0x1F) == 0, "nothing set: unmasking raises nothing: %d", irq);
+        gs.write_privileged(0x12001010, 0x0800);  // (as before: VSMSK)
     }
 
     // The vertical blank in its two parts (main.cpp's GS thread): vblank_signal turns the field and raises VSINT at
