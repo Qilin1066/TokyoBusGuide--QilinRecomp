@@ -202,6 +202,12 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   the clock thread's round that took 8 ms or more of machine time is named (`kernel: the clock thread spent ... in the
   GS's vertical blank`, `... the interrupts' handlers`, ...), and a GS register access that waited 8 ms or more for
   the GS thread's queue (`gs: a read of 12001000 waited ...`): what held a late vertical blank.
+  At the end, `gs times:` gives the game threads' CSR reads and the machine time they waited for the GS thread in
+  all, the most vertical blanks' pictures queued at once, and the GS register writes the interrupts' handlers made
+  (with their waits, which a CSR acknowledgement there would show). tbg1's title at `TOKYOBUS_SPEED=2` (2026-12-24):
+  1,210 CSR reads waited 358 ms, at most 5 pictures queued, no handler writes. Letting a CSR read wait only for the
+  queued packets that can set SIGNAL or FINISH was tried and gave 329 ms, the long waits (60-77 ms at start-up)
+  unchanged: tbg1's frames end in FINISH, which is what its reads wait for, so it was not kept.
 - At every run's end, `sound: N blocks mixed; the card ran short ...` (`SoundOutput::stats`): the card's underruns
   (takes that found less queued than they take: a gap in the sound) and the frames missing, the mixer's wakes 1 ms or
   more after a block was due and the latest, blocks taken before the game's sound was ready, and restarts after a

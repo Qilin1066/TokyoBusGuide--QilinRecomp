@@ -4,9 +4,14 @@
 // switched off), a packed ST's Q (tbg2's caption), and the widescreen placement of 2D (strips and fans as one piece, a
 // dimming in fans, a menu's backdrop in pieces under its 3D floor).
 #include <algorithm>
+#include <atomic>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -212,6 +217,65 @@ int main() {
         CHECK(!(g->csr() & 8) && g->csr() == g->read_privileged(0x12001000), "VSINT cleared, seen by csr()");
         g->vsync();
         CHECK(irq == 2 && (g->csr() & 8) && ((g->csr() ^ after) & (1u << 13)) && pictures == 2, "vsync: both parts");
+    }
+
+    // The blank's VSINT from the clock thread (no lock) against FINISH from the GS's thread and a handler's
+    // acknowledgements (write 1 to clear, both under the GS's lock as main.cpp has them): no bit lost, no interrupt lost
+    // or doubled. Every interrupt is one bit going from 0 to 1; only the acknowledging thread clears, and only a bit it
+    // saw set, so the interrupts are its clears plus the bits left set. The field turns once a blank.
+    {
+        auto g = std::make_unique<Gs>();
+        std::atomic<uint64_t> irq{0};
+        g->on_interrupt = [&] { irq.fetch_add(1, std::memory_order_relaxed); };
+        g->write_privileged(0x12001010, 0);  // IMR: nothing masked
+        std::mutex gs_lock;  // (g_gs_mutex)
+        constexpr int kBlanks = 20001, kFinishes = 20000;
+        std::atomic<int> running{2};
+        uint64_t clears = 0;
+        const U128 finish[2] = {[] {
+                                    U128 t{};
+                                    t.d[0] = 1 | uint64_t(1) << 15 | uint64_t(1) << 60;  // NLOOP 1, EOP, PACKED, 1 register
+                                    t.d[1] = 0xE;                                        // A+D
+                                    return t;
+                                }(),
+                                [] {
+                                    U128 a{};
+                                    a.d[1] = 0x61;  // FINISH
+                                    return a;
+                                }()};
+        std::thread blanks([&] {
+            for (int i = 0; i < kBlanks; ++i) g->vblank_signal();
+            running.fetch_sub(1);
+        });
+        std::thread drawer([&] {
+            for (int i = 0; i < kFinishes; ++i) {
+                const std::lock_guard lk(gs_lock);
+                g->gif_path(3, finish);
+            }
+            running.fetch_sub(1);
+        });
+        while (running.load() > 0) {
+            const uint64_t c = g->csr() & 0xA;
+            if (!c) continue;
+            const std::lock_guard lk(gs_lock);
+            g->write_privileged(0x12001000, c);  // the bits seen set, cleared
+            clears += static_cast<uint64_t>(std::popcount(c));
+        }
+        blanks.join();
+        drawer.join();
+        const uint64_t left = static_cast<uint64_t>(std::popcount(g->csr() & 0xA));
+        CHECK(irq.load() == clears + left && clears > 0, "VSINT/FINISH against acknowledgements: %llu interrupts, %llu cleared, %llu left",
+              static_cast<unsigned long long>(irq.load()), static_cast<unsigned long long>(clears), static_cast<unsigned long long>(left));
+        CHECK((g->csr() & (1u << 13)) != 0, "the field turned once a blank (odd count: set)");
+        // A bit acknowledged while still set raises nothing; the next one to come raises one interrupt.
+        g->write_privileged(0x12001000, 0xA);
+        const uint64_t before = irq.load();
+        g->vblank_signal();
+        g->vblank_signal();  // (VSINT still set: no second interrupt)
+        CHECK(irq.load() == before + 1 && (g->csr() & 8), "a set VSINT raises no second interrupt");
+        g->write_privileged(0x12001000, 8);
+        g->vblank_signal();
+        CHECK(irq.load() == before + 2, "acknowledged, the next blank raises again");
     }
 
     // Display: circuit 1 shows the frame buffer.

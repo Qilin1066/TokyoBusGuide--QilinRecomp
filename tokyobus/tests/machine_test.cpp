@@ -190,6 +190,14 @@ void note(char ch) {
 }
 int32_t g_sema = 0, g_sema2 = 0;
 std::atomic<int> g_irq_count{0}, g_alarm_count{0};
+// kernel::at_interrupt_level() as each kind of code saw it: false once on a thread makes `bad`.
+std::atomic<int> g_level_bad{0}, g_level_seen{0};
+void level_is(bool want) {
+    g_level_seen.fetch_add(1);
+    if (kernel::at_interrupt_level() != want) g_level_bad.fetch_add(1);
+}
+// SetVSyncFlag's CSR copy at the blank: the GS port's read, and whether it came at the interrupt's level.
+std::atomic<int> g_csr_reads_irq{0}, g_csr_reads_other{0};
 
 constexpr uint32_t kParam = 0x00090000;  // parameter blocks
 constexpr uint32_t kStacks = 0x000A0000;
@@ -239,8 +247,13 @@ void thread_d(Cpu& c) {  // priority 20: sleeps, is woken
     note('X');     // never
 }
 
+// A lifted function a handler calls (the game's own code under it): still at the interrupt's level.
+void handler_callee(Cpu&) { level_is(true); }
+
 int32_t irq_handler_signal(Cpu& c) {
     g_irq_count.fetch_add(1);
+    level_is(true);
+    handler_callee(c);
     sys(c, -0x43, static_cast<uint32_t>(g_sema2));  // iSignalSema
     return 0;
 }
@@ -248,6 +261,7 @@ void irq_handler(Cpu& c) { c.gpr[2].d[0] = static_cast<uint64_t>(irq_handler_sig
 
 void alarm_handler(Cpu& c) {
     g_alarm_count.fetch_add(1);
+    level_is(true);
     sys(c, -0x43, static_cast<uint32_t>(g_sema2));
     c.gpr[2].d[0] = 0;
 }
@@ -325,12 +339,22 @@ void main_thread(Cpu& c) {
     CHECK(sys(c, 0x30, static_cast<uint32_t>(d), 0) == kThsDormant);
     sys(c, 0x29, 0, 10);
 
-    // An interrupt handler (VBLANK start) signals a semaphore main waits on.
+    // An interrupt handler (VBLANK start) signals a semaphore main waits on. SetVSyncFlag's flag and CSR are written
+    // at the blank, the CSR read at the interrupt's level (main.cpp's port then doesn't wait for the GS's queue).
+    level_is(false);
+    put32(kParam + 0x400, 0);
+    put32(kParam + 0x408, 0);
+    sys(c, 0x73, kParam + 0x400, kParam + 0x408);  // SetVSyncFlag
     const int32_t h = sys(c, 0x10, intc::kVblankStart, 0x00300300, 0, 0);  // AddIntcHandler
     CHECK(h > 0);
     sys(c, 0x14, intc::kVblankStart);  // EnableIntc
     for (int i = 0; i < 3; ++i) sys(c, 0x44, static_cast<uint32_t>(g_sema2));
+    level_is(false);
     CHECK(g_irq_count.load() >= 3);
+    CHECK(get32(kParam + 0x400) == 1 && get32(kParam + 0x408) == 0x551B4008u);
+    CHECK(g_csr_reads_irq.load() >= 1 && g_csr_reads_other.load() == 0);
+    sys(c, 0x73, 0, 0);  // SetVSyncFlag off
+    CHECK(g_level_bad.load() == 0 && g_level_seen.load() >= 2 + 3 * 2 + 1);
     sys(c, 0x15, intc::kVblankStart);  // DisableIntc
     sys(c, 0x11, intc::kVblankStart, static_cast<uint32_t>(h));
 
@@ -359,6 +383,10 @@ const FunctionEntry kFunctions[] = {
 void test_scheduler() {
     Machine& m = machine();
     m.set_functions(kFunctions, std::size(kFunctions));
+    m.ports().gs_read = [](uint32_t a) -> uint64_t {
+        if ((a & 0x1FF0) == 0x1000) (kernel::at_interrupt_level() ? g_csr_reads_irq : g_csr_reads_other).fetch_add(1);
+        return 0x551B4008u;  // (CSR: VSINT, the FIFO empty, the GS's id)
+    };
     BootImage img;
     img.entry = 0x00100000;
     img.gp = 0x00123450;

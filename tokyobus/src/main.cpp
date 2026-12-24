@@ -433,6 +433,10 @@ public:
         v.assign(q.begin(), q.end());
         items_.push_back({path, path1_2d, std::move(v)});
         ++posted_;
+        if (path == kVsyncItem) {
+            ++vsyncs_posted_;
+            backlog_max_ = std::max(backlog_max_, vsyncs_posted_ - vsyncs_done_.load(std::memory_order_relaxed));
+        }
         if (idle_) {
             lk.unlock();
             work_.notify_one();
@@ -448,6 +452,11 @@ public:
         ++waiters_;
         done_cv_.wait(lk, [&] { return done_ >= want; });
         --waiters_;
+    }
+    // The most vertical blanks' pictures queued and not yet made at once (TOKYOBUS_IOP_TIMES' line at the end).
+    uint64_t backlog_max() {
+        const std::lock_guard lk(m_);
+        return backlog_max_;
     }
 
 private:
@@ -480,6 +489,7 @@ private:
                         const std::lock_guard g(g_gs_mutex);
                         gs_.vblank_picture();
                     }
+                    vsyncs_done_.fetch_add(1, std::memory_order_relaxed);
                     item_done();
                     continue;
                 }
@@ -509,6 +519,8 @@ private:
     std::vector<Item> items_;
     std::vector<std::vector<U128>> free_;
     uint64_t posted_ = 0, done_ = 0;
+    uint64_t vsyncs_posted_ = 0, backlog_max_ = 0;
+    std::atomic<uint64_t> vsyncs_done_{0};
     unsigned waiters_ = 0;
     bool idle_ = false;
 };
@@ -519,15 +531,24 @@ void gs_wait() {
     if (g_gs_thread) g_gs_thread->wait();
 }
 
-// gs_wait for a register access, and with TOKYOBUS_IOP_TIMES a wait of 8 ms or more logged with what waited.
-void gs_wait_for(const char* what, uint32_t address) {
-    if (!g_gs_thread) return;
-    if (!iop::host_times_on()) return g_gs_thread->wait();
-    const int64_t t0 = now_ns();
+// TOKYOBUS_IOP_TIMES: a guest thread's CSR reads, and the machine time they spent waiting for the GS thread.
+std::atomic<uint64_t> g_csr_reads{0}, g_csr_wait_ns{0};
+// ... and the GS register writes the interrupts' handlers made, and their waits.
+std::atomic<uint64_t> g_irq_gs_writes{0}, g_irq_gs_write_wait_ns{0};
+
+// gs_wait for a register access, and with TOKYOBUS_IOP_TIMES a wait of 8 ms or more logged with what waited. Returns
+// the machine time waited (0 without TOKYOBUS_IOP_TIMES).
+int64_t gs_wait_for(const char* what, uint32_t address) {
+    if (!g_gs_thread) return 0;
+    const bool timed = iop::host_times_on();
+    const int64_t t0 = timed ? now_ns() : 0;
     g_gs_thread->wait();
-    if (const int64_t waited = now_ns() - t0; waited >= 8'000'000)
+    if (!timed) return 0;
+    const int64_t waited = now_ns() - t0;
+    if (waited >= 8'000'000)
         qilin::rt::log("gs: a %s of %08x waited %.2f ms for the GS thread at %.3f s (machine time)", what, address,
                        static_cast<double>(waited) / 1e6, static_cast<double>(now_ns()) / 1e9);
+    return waited;
 }
 
 // A GIF transfer: queued for the GS thread, or done here. `path1_2d`: Gs::gif_path's.
@@ -722,7 +743,11 @@ int run(int argc, char** argv) {
     };
     if (!env_on("TOKYOBUS_GS_SYNC")) g_gs_thread = new GsThread(gs);  // never freed: it runs until the end
     p.gs_write = [&gs](uint32_t a, uint64_t v) {
-        gs_wait_for("write", a);
+        const int64_t waited = gs_wait_for("write", a);
+        if (kernel::at_interrupt_level()) {
+            g_irq_gs_writes.fetch_add(1, std::memory_order_relaxed);
+            g_irq_gs_write_wait_ns.fetch_add(static_cast<uint64_t>(waited), std::memory_order_relaxed);
+        }
         const std::lock_guard lk(g_gs_mutex);
         if (const uint32_t r = a & 0x1FF0; r == 0x70 || r == 0x90) {  // DISPFB1/2: a flip when it changes
             uint64_t& was = g_dispfb[r == 0x90];
@@ -741,9 +766,15 @@ int run(int argc, char** argv) {
         // GS's lock. At the interrupt's level without waiting for the packets queued either, as the console's GS
         // answers at once: the handler held the clock thread behind the GS's backlog (the software picture's 20-40 ms
         // a blank, 86-91 ms at the first GPU frames) and the next blanks came that late. A guest thread's read still
-        // sees the packets before it done (SIGNAL, FINISH), as without the GS thread.
+        // sees the packets before it done (SIGNAL, FINISH), as without the GS thread. (Waiting only for the packets
+        // that set SIGNAL or FINISH was measured on tbg1's title, 2026-12-24: 358 -> 329 ms of the game thread's CSR
+        // waits, the long ones unchanged, as its frames end in FINISH: its waits are for that, so it isn't done.)
         if ((a & 0x1FF0) == 0x1000) {
-            if (!kernel::at_interrupt_level()) gs_wait_for("read", a);
+            if (!kernel::at_interrupt_level()) {
+                const int64_t waited = gs_wait_for("read", a);
+                g_csr_reads.fetch_add(1, std::memory_order_relaxed);
+                g_csr_wait_ns.fetch_add(static_cast<uint64_t>(waited), std::memory_order_relaxed);
+            }
             return gs.csr();
         }
         gs_wait_for("read", a);
@@ -1362,6 +1393,12 @@ int run(int argc, char** argv) {
         qilin::rt::log("iop times: %llu vertical blanks raised 2 ms or more late, %llu of them a period or more, the latest %.2f ms (machine time)",
                        static_cast<unsigned long long>(st.late_vblanks), static_cast<unsigned long long>(st.missed_vblanks),
                        static_cast<double>(st.latest_vblank_ns) / 1e6);
+    if (iop::host_times_on() && g_gs_thread)
+        qilin::rt::log("gs times: %llu CSR reads on the game's threads waited %.1f ms in all for the GS thread; at most %llu "
+                       "vertical blanks' pictures were queued at once; the handlers wrote GS registers %llu times, waiting %.1f ms",
+                       static_cast<unsigned long long>(g_csr_reads.load()), static_cast<double>(g_csr_wait_ns.load()) / 1e6,
+                       static_cast<unsigned long long>(g_gs_thread->backlog_max()),
+                       static_cast<unsigned long long>(g_irq_gs_writes.load()), static_cast<double>(g_irq_gs_write_wait_ns.load()) / 1e6);
     iop::host_times_report();
     host_profile_report();
     finish_shot_writes();
