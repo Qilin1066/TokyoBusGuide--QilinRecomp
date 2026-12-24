@@ -486,6 +486,10 @@ uint64_t gs_imr() { return g_gs_imr.load(std::memory_order_relaxed); }
 void start_clock() {
     if (g_clock_running) return;
     intc::set_notify(on_pending);
+    // A timer pass merging only because the host delivered late is owed while the guest takes interrupts (intc.hpp);
+    // TOKYOBUS_TIMER_OWED=0 merges them, as before.
+    intc::set_accepting([] { return g_enabled.load(std::memory_order_relaxed); });
+    if (const char* e = std::getenv("TOKYOBUS_TIMER_OWED"); e && *e == '0') intc::set_owing(false);
     g_scheduler_idle_hook = poke_clock;
     {
         const std::lock_guard lk(g_clock_mutex);

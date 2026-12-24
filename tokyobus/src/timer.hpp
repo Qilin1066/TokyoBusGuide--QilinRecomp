@@ -4,7 +4,8 @@
 // The counters are not stepped: a counter's value is computed from the host's clock when it is read (BUSCLK
 // 147.456 MHz, /16, /256, or the NTSC HBLANK at 15734.26 Hz). Compare and overflow interrupts are found by the clock
 // thread (kernel.cpp), which asks for the time of the next one (next_event_ns) and has the events since the last
-// look raised (poll). Gating (MODE bits 2-5 with GATE on) is not used by the games and stops the game.
+// look raised (poll), every pass counted with the first one's time (intc::raise_events). Gating (MODE bits 2-5
+// with GATE on) is not used by the games and stops the game.
 //
 // Runtime code: no std::format.
 #pragma once
@@ -31,6 +32,13 @@ bool handles(uint32_t address);            // a timer register
 int64_t next_event_ns();
 // Raises (intc) the timers' events up to `now`.
 void poll(int64_t now);
+
+// A timer's MODE, COMP and counting rate (Hz), for the run's end line.
+struct State {
+    uint32_t mode = 0, comp = 0;
+    double rate = 0;
+};
+State state(unsigned n);
 
 void reset();
 

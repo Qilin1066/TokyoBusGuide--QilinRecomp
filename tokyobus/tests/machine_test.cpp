@@ -454,6 +454,66 @@ void test_narrow_register_writes() {
     intc::reset();
 }
 
+// A timer's passes merging into one still pending: owed while the cause is unmasked and the guest takes interrupts,
+// each take latching the next; merged as the console's latch does with the cause masked or interrupts off.
+bool g_test_accepting = true;
+void test_timer_owed() {
+    constexpr uint32_t t0 = 1u << intc::kTimer0;
+    intc::reset();
+    intc::set_accepting([] { return g_test_accepting; });
+    intc::write_i_mask(t0);
+    intc::raise_events(intc::kTimer0, 3, now_ns());  // a look three periods late
+    CHECK(intc::i_stat() == t0 && intc::owed(intc::kTimer0) == 2);
+    intc::raise_events(intc::kTimer0, 1, now_ns());  // one more while the first is pending
+    CHECK(intc::owed(intc::kTimer0) == 3);
+    unsigned takes = 0;
+    while (intc::take_intc() == t0 && takes < 10) ++takes;
+    CHECK(takes == 4 && intc::i_stat() == 0 && !intc::pending());
+    intc::Counts c = intc::counts();
+    CHECK(c.raised[intc::kTimer0] == 4 && c.latched[intc::kTimer0] == 1 && c.taken[intc::kTimer0] == 4 && c.owed[intc::kTimer0] == 3);
+    CHECK(c.late_n[intc::kTimer0] == 1);  // the latched pass's lateness, not the owed ones'
+    // Masked, or the guest's interrupts off: merged.
+    intc::write_i_mask(t0);
+    intc::raise_events(intc::kTimer0, 5, now_ns());
+    CHECK(intc::owed(intc::kTimer0) == 0);
+    intc::write_i_stat(t0);
+    intc::write_i_mask(t0);
+    g_test_accepting = false;
+    intc::raise_events(intc::kTimer0, 5, now_ns());
+    CHECK(intc::owed(intc::kTimer0) == 0 && intc::take_intc() == t0 && intc::take_intc() == 0);
+    g_test_accepting = true;
+    // A long stall owes at most kMaxOwed; switched off, none.
+    intc::raise_events(intc::kTimer0, 1000, now_ns());
+    CHECK(intc::owed(intc::kTimer0) == intc::kMaxOwed);
+    intc::reset();
+    intc::write_i_mask(t0);
+    intc::set_owing(false);
+    intc::raise_events(intc::kTimer0, 3, now_ns());
+    CHECK(intc::owed(intc::kTimer0) == 0 && intc::take_intc() == t0 && intc::take_intc() == 0);
+    // The timer counts every pass a late look sees (a 16-cycle period, 2 ms late) and gives the first one's time.
+    intc::reset();
+    timer::reset();
+    intc::write_i_mask(t0);
+    Cpu cpu{};
+    machine().init_cpu(cpu, nullptr);
+    const auto write = [&](uint32_t a, uint32_t v) { cpu.bus->write(cpu, a, &v, 4); };
+    write(0x10000020, 15);                                 // T0_COMP
+    write(0x10000010, 0x80u | 0x40u | (1u << 8));          // CUE, ZRET, CMPE, the bus clock
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    timer::poll(now_ns());
+    c = intc::counts();
+    CHECK(c.raised[intc::kTimer0] > 1000 && c.latched[intc::kTimer0] == 1 && intc::owed(intc::kTimer0) == intc::kMaxOwed);
+    CHECK(intc::take_intc() == t0);
+    c = intc::counts();
+    CHECK(c.late_n[intc::kTimer0] == 1 && c.late_max_ns[intc::kTimer0] >= 1'000'000);  // the first pass, ~2 ms before
+    const timer::State ts = timer::state(0);
+    CHECK(ts.comp == 15 && (ts.mode & 0x1C0u) == 0x1C0u && ts.rate == kBusClock);
+    write(0x10000010, 0);
+    timer::reset();
+    intc::set_accepting(nullptr);
+    intc::reset();
+}
+
 // --- the vertical blank's rate ([performance] frame_rate) ---------------------------------------------------------------
 
 void test_vblank_rate() {
@@ -1138,6 +1198,7 @@ int main() {
     test_gif_masked_fifo();
     test_timer_flags();
     test_narrow_register_writes();
+    test_timer_owed();
     test_vblank_rate();
     test_scheduler();
     kernel::stop_clock();

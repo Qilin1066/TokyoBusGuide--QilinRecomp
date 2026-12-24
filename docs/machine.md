@@ -218,6 +218,21 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   FINISH rises masked, 1,209 times; 2 IMR writes, none unmasking a set flag). The run-to-run change in the total is
   timer 0's merging, which grows as the machine runs faster than the host delivers (speed 1 on the software renderer
   gave about 23.7k), not the GS.
+- Timer passes merging into one still pending (`intc::raise_events`). tbg1 programs timer 0 as `MODE 0x1C2`
+  (BUSCLK/256, zero return, compare interrupt; no gate) with COMP 585: 982.9 Hz. Its handler (`0x15ec90`, the SDK's
+  performance meter) adds a step to a 64-bit tick count at every interrupt and samples the VIF1, GIF and VU busy bits,
+  so each pass it misses is a tick lost. On the console the handler runs microseconds after the compare and every pass
+  is taken; here the clock thread raises the pass and a guest thread with no delivery point gets it only when the
+  clock thread lends it (300 us pending), so at speed 1 on the GPU renderer (tbg1's title, 30 s, 2026-12-24) a latched
+  pass was taken 0.82 ms late on average, 2.07 ms at most, 8,134 of 24,921 by a millisecond or more, and **15.0% of
+  the 29,334 passes came while the one before was still pending** (44% at `TOKYOBUS_SPEED=2`). A late look also saw
+  several passes and raised them as one (they weren't counted before). Now every pass is counted, and a pass that
+  merges while the cause is unmasked and the guest takes interrupts (Status.IE, `kernel::interrupts_enabled`) is
+  owed: each take of the cause latches the next one owed, so the kernel's next round calls the handler again (at most
+  16 owed at once, so a host stall gives no long burst). With the cause masked or the guest's interrupts off the passes
+  merge as the console's latch does. That run: 4,412 owed, 0 merged, 29,333 handler calls for 29,334 passes (one
+  pending at the end). The run's end gives `timer N: MODE, COMP, rate; passes, latched, owed, merged; taken late`.
+  `TOKYOBUS_TIMER_OWED=0` merges them as before.
 - At every run's end, `sound: N blocks mixed; the card ran short ...` (`SoundOutput::stats`): the card's underruns
   (takes that found less queued than they take: a gap in the sound) and the frames missing, the mixer's wakes 1 ms or
   more after a block was due and the latest, blocks taken before the game's sound was ready, and restarts after a

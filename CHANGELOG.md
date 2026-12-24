@@ -6,6 +6,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- Development: every run ends with a line for each timer that interrupted (its mode, compare value and rate; the
+  passes, those latched, owed and merged; how late they were taken). `TOKYOBUS_TIMER_OWED=0` merges late passes as
+  before (docs/machine.md).
 - Development: every run ends with its interrupts by cause (raised, merged, delivered and handler calls for each INTC
   cause and DMA channel) and the GS interrupt by source (docs/machine.md).
 - Development: every run ends with a line on the sound's deadlines (the card running short, the mixer waking late), as
@@ -46,6 +49,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Timer interrupts the host delivered late are no longer lost: Tokyo Bus Guide's 1 kHz timer handler missed 15% of
+  its ticks at normal speed (about 44% at double speed) because a tick that came while the one before was still waiting merged
+  into it. Each such tick is now delivered, as the console's handler would have taken it; ticks the game itself holds
+  off (interrupts disabled or masked) still merge, as on the console.
 - A memory card call whose work fails on the host (out of memory) now answers the game with an I/O error instead of a
   0 the game took for success, and the IOP's host thread goes on serving calls instead of the program ending.
 - A system that briefly refuses a thread no longer ends the program from inside: the sound mixer's start is tried again

@@ -209,6 +209,25 @@ void log_interrupt_causes(const kernel::Stats& st, const Gs::IrqCounts& g) {
         add(name.c_str(), c.dma_raised[i], c.dma_latched[i], c.dma_taken[i], st.dmac_calls[i]);
     }
     qilin::rt::log("interrupts by cause: %s; alarms %llu", line.empty() ? "none" : line.c_str(), static_cast<unsigned long long>(st.alarm_calls));
+    // The timers that interrupted: MODE, COMP, their rate; passes (r), owed and delivered again (o: merged only by the
+    // host's lateness), merged as the console's latch does (m: the cause masked or the guest's interrupts off), and how
+    // late a latched pass was taken (mean, latest, a millisecond or more).
+    for (unsigned n = 0; n < 4; ++n) {
+        const unsigned i = intc::kTimer0 + n;
+        if (!c.raised[i]) continue;
+        const timer::State ts = timer::state(n);
+        const uint64_t merged = c.raised[i] - c.latched[i];
+        qilin::rt::log("timer %u: MODE %04x COMP %u (%.1f Hz a period); passes %llu, latched %llu, owed %llu, merged %llu (%.1f%% of the "
+                       "passes, %.1f%% before owing); taken late %.3f ms on average, %.3f ms at most, %llu of %llu by 1 ms or more",
+                       n, ts.mode, ts.comp, ts.rate / ((ts.mode & 0x40u) && ts.comp ? ts.comp + 1.0 : 65536.0),
+                       static_cast<unsigned long long>(c.raised[i]), static_cast<unsigned long long>(c.latched[i]),
+                       static_cast<unsigned long long>(c.owed[i]), static_cast<unsigned long long>(merged - std::min(merged, c.owed[i])),
+                       100.0 * static_cast<double>(merged - std::min(merged, c.owed[i])) / static_cast<double>(c.raised[i]),
+                       100.0 * static_cast<double>(merged) / static_cast<double>(c.raised[i]),
+                       c.late_n[i] ? static_cast<double>(c.late_sum_ns[i]) / static_cast<double>(c.late_n[i]) / 1e6 : 0.0,
+                       static_cast<double>(c.late_max_ns[i]) / 1e6, static_cast<unsigned long long>(c.late_ms[i]),
+                       static_cast<unsigned long long>(c.late_n[i]));
+    }
     qilin::rt::log("gs interrupts: SIGNAL %llu, FINISH %llu, HSINT %llu, VSINT %llu, EDWINT %llu, IMR unmask %llu; flags risen masked %llu; "
                    "IMR writes %llu, %llu of them unmasking a flag",
                    static_cast<unsigned long long>(g.raised[0]), static_cast<unsigned long long>(g.raised[1]),
