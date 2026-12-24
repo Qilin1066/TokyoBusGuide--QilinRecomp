@@ -98,6 +98,25 @@ std::vector<VkExtensionProperties> device_extensions(VkPhysicalDevice device) {
     return extensions;
 }
 
+// Why a device below 1.3 can't be used, for the message: its version, and which of what the
+// renderer takes from 1.3 the driver doesn't offer as an extension either.
+std::string older_than_1_3(VkPhysicalDevice device, uint32_t version) {
+    std::string why = "its driver has Vulkan " + std::to_string(VK_API_VERSION_MAJOR(version)) + "." +
+                      std::to_string(VK_API_VERSION_MINOR(version)) + "." + std::to_string(VK_API_VERSION_PATCH(version)) +
+                      ", older than 1.3";
+    std::vector<VkExtensionProperties> extensions;
+    if (detail::enumerate(extensions, [&](uint32_t* count, VkExtensionProperties* entries) {
+            return vkEnumerateDeviceExtensionProperties(device, nullptr, count, entries);
+        }) != VK_SUCCESS)
+        return why;
+    std::string missing;
+    for (const char* name : {VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
+                             VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME})
+        if (!has_extension(extensions, name)) missing += (missing.empty() ? "" : ", ") + std::string(name);
+    if (!missing.empty()) why += " and without " + missing;
+    return why;
+}
+
 // What the renderer requires beyond 1.3's mandatory features: each is in
 // v3dv's set on a Pi 4. Missing one names it.
 struct Requirement {
@@ -181,7 +200,7 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
             rejected += std::string("\n  ") + p.deviceName + ": " + why;
         };
         if (p.apiVersion < VK_API_VERSION_1_3) {
-            reject("Vulkan older than 1.3");
+            reject(older_than_1_3(pd, p.apiVersion).c_str());
             continue;
         }
         VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
