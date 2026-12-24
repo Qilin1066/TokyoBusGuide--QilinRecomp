@@ -44,6 +44,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Settings and captures: the settings saved by F3 and by closing the menu, and F9's capture for a report, are written
+  on a thread of their own. They were written, with a sync to the disk, on the thread that presents the picture, which
+  stopped while the disk worked. The newest settings are the ones written; a failure is still said in the menu and the
+  log; quitting, a restart for a restore and a fatal stop wait for what is being written.
+
 - The vertical blanks keep time while the picture is drawn: the clock that raises them no longer composes or presents
   the picture, or waits for the GS, at each blank (Tokyo Bus Guide's first second had blanks 18 to 164 ms late), and
   on Windows its waits end on a fine timer, not up to 2 ms late.

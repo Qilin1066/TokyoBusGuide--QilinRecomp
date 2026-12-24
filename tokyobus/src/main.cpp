@@ -58,6 +58,7 @@
 #include "qilin/command_line.hpp"
 #include "qilin/disc_image_path.hpp"
 #include "qilin/host/file_store.hpp"
+#include "qilin/host/file_writer.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 #include "qilin/rt/vu.hpp"
@@ -611,6 +612,8 @@ int run(int argc, char** argv) {
     const GameInfo& game = this_game();
     // The log's first line: which build this is.
     qilin::rt::set_build(game.title, TOKYOBUS_VERSION);
+    // A fatal stop just after F3, F11 or the menu changed the settings: they are written first (for at most 2 s).
+    qilin::rt::set_before_fatal_end([] { (void)qilin::host::wait_for_file_writes(std::chrono::seconds(2)); });
 #if defined(TOKYOBUS_WINDOW)
     // The host layer's fatal errors (Vulkan, SDL, the sound device) go through rt::fatal: into the log too, with the
     // build's line.
@@ -1278,7 +1281,7 @@ int run(int argc, char** argv) {
             if (seconds > 0 && wall > seconds) kernel::request_exit(0);  // (the host's seconds, whatever the clock)
             if (end_reached(wall)) kernel::request_exit(0);
         }
-        menu.finish_pending_capture();
+        menu.finish_pending_capture();  // (and waits for the settings the menu was writing: written before this one)
         // Full screen switched (F11, Alt+Enter) since the menu last saved: kept for the next start, as the menu keeps it
         // (Menu::save). It was lost when the game was closed without the menu being opened.
         if (display.fullscreen() != settings.fullscreen) {
@@ -1408,6 +1411,8 @@ int run(int argc, char** argv) {
         if (!qilin::host::atomic_write(path, ram))
             qilin::rt::fatal("TOKYOBUS_RAM_AT_EXIT: can't write %s", qilin::utf8_path(path).c_str());
     }
+    // The settings the menu saved as it went (its destructor's, the Quit button's): on the file writer's thread.
+    if (!qilin::host::wait_for_file_writes()) qilin::rt::log("settings: still being written at the exit");
     std::fflush(nullptr);
     // Guest threads are still parked on their host threads: end the process without unwinding them.
     std::_Exit(exit_code);

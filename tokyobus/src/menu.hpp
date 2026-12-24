@@ -20,11 +20,14 @@
 #include "qilin/host/menu_preview_input.hpp"
 
 #include "pad_wheel_sdl.hpp"
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <vector>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 #include "qilin/host/display.hpp"
@@ -102,7 +105,8 @@ private:
     bool handle(const void* sdl_event);
     void toggle();
     void close();
-    void save();
+    void save();                 // on the file writer's thread (qilin/host/file_writer.hpp)
+    void take_written_files();   // what the writer said since: a failed settings save, where F9's capture went
     void draw_menu();
     void picture_page();
     void performance_page();
@@ -152,6 +156,13 @@ private:
     bool history_loaded_ = false;
     bool restore_pending_ = false;
     std::string restore_note_;
+    // Set by the file writer's thread (it may outlive the menu): a settings save failed; F9's banner.
+    std::shared_ptr<std::atomic<bool>> settings_failed_ = std::make_shared<std::atomic<bool>>(false);
+    struct Written {
+        std::mutex m;
+        std::optional<std::string> capture_banner;
+    };
+    std::shared_ptr<Written> written_ = std::make_shared<Written>();
 };
 
 }  // namespace tokyobus

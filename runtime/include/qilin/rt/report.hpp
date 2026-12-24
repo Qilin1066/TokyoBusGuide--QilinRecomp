@@ -40,6 +40,9 @@ void crash_line(const char* format, ...) QILIN_PRINTF(1, 2);
 
 // The build's line and one line, then the end: exit code 70.
 [[noreturn]] void fatal(const char* format, ...) QILIN_PRINTF(1, 2);
+// Run once by fatal, after its message and before the end: what must still reach the disk (the settings changed a
+// moment before, on the file writer's thread). It mustn't call fatal or wait for the thread that stopped.
+void set_before_fatal_end(void (*before_end)());
 
 #if defined(QILIN_IOS)
 // iPadOS and iOS: nobody sees an app's stderr, so `show` is given fatal's message before the process ends (a message box).

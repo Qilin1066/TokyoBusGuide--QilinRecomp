@@ -27,6 +27,7 @@
 #include "menu_wheel.hpp"
 #include "pause.hpp"
 #include "qilin/host/capture.hpp"
+#include "qilin/host/file_writer.hpp"
 #include "qilin/host/audio.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
@@ -184,7 +185,11 @@ Menu::Menu(host::Display& display, Settings& settings, std::filesystem::path fol
 Menu::~Menu() {
     // The game ended with the menu open (the window closed, Alt+F4, the system's quit): its changes are saved as
     // closing it would have (the Quit button's were already). They were lost before.
-    if (open_ && !quit_) save();
+    if (open_ && !quit_) {
+        save();
+        (void)qilin::host::wait_for_file_writes();  // (and a failure said in the log, as before)
+        take_written_files();
+    }
     display_.set_overlay(nullptr);
     display_.set_event_hook(nullptr);
     if (vulkan_backend_) {
@@ -232,11 +237,31 @@ bool Menu::take_controls_changed() {
     return was;
 }
 
+// Written on the file writer's thread: this one draws and presents, and the write's sync to the disk (F3, closing
+// the menu) stopped the picture. A newer one asked before it begins is written in its place; a failure is said at the
+// next tick, as before. The way out waits for it (main.cpp).
 void Menu::save() {
     s_.fullscreen = display_.fullscreen();
-    if (!save_settings(folder_, s_)) {
+    const std::filesystem::path file = settings_file(folder_);
+    qilin::host::file_writer().post([folder = folder_, settings = s_, failed = settings_failed_] {
+        if (!save_settings(folder, settings)) failed->store(true);
+    }, "settings " + qilin::utf8_path(file));
+}
+
+void Menu::take_written_files() {
+    if (settings_failed_->exchange(false)) {
         qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
         notify("Settings changes couldn't be saved.");
+    }
+    std::optional<std::string> banner;
+    {
+        const std::lock_guard hold(written_->m);
+        banner.swap(written_->capture_banner);
+    }
+    if (banner) {
+        banner_ = *banner;
+        banner_until_ = SDL_GetTicks() + kBannerMs;
+        qilin::rt::log("%s", banner_.c_str());
     }
 }
 
@@ -424,6 +449,7 @@ void Menu::bind(const Binding& b) {
 
 void Menu::tick() {
     if (!ok_) return;
+    take_written_files();
     if (opening_) {
         const bool stopped = frames_held();
         if (stopped || SDL_GetTicks() - opening_since_ >= kPauseWaitMs) {
@@ -634,23 +660,20 @@ bool Menu::take_capture_frame() {
 // captures/capture-<date>-<time>.tar in the data folder: the pictures, the log so far, the settings, and what the
 // program knows of the machine.
 void Menu::finish_pending_capture() {
-    if (!frames_wanted_) return;
-    finish_capture(true);
+    if (frames_wanted_) finish_capture(true);
+    // The way out: a capture still being written is waited for, and where it went said.
+    if (qilin::host::file_writer().busy()) (void)qilin::host::wait_for_file_writes();
+    take_written_files();
 }
 
+// What's in it is gathered here; the tar (megabytes, synced to the disk) is written on the file writer's thread, and
+// where it went said at a later tick (or at the way out: finish_pending_capture).
 void Menu::finish_capture(bool exiting) {
     frames_wanted_ = 0;
     std::fflush(nullptr);  // (the log, as far as it has got)
     const std::filesystem::path dir = folder_ / "captures";
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
     const std::string name = qilin::host::capture_archive_name();
     const std::filesystem::path file = dir / (name + ".tar");
-    qilin::host::TarWriter tar(file);
-    for (size_t i = 0; i < frames_.size(); ++i) tar.add(name + "/frame_" + std::to_string(i + 1) + ".png", frames_[i].data(), frames_[i].size());
-    const std::string settings = settings_text(s_);
-    tar.add_text(name + "/tokyobus.ini", settings);
-    tar.add_text_file(name + "/tokyobus.log", folder_ / "tokyobus.log");
     std::string info = title_ + " (Tokyo Bus Guide QilinRecomp " + TOKYOBUS_VERSION + ")\n";
     info += "graphics device: " + display_.device_name() + "\n";
     info += "render resolution: " + (s_.render_resolution ? std::to_string(s_.render_resolution) + "x" : std::string("the window's")) +
@@ -667,12 +690,22 @@ void Menu::finish_capture(bool exiting) {
              : capture_stuck_ ? " (the game stopped drawing before capture completed)\n"
                               : "\n");
     info += "frames shown so far: " + std::to_string(frames_shown_) + "\n";
-    tar.add_text(name + "/info.txt", info);
-    const bool ok = tar.close();
+    qilin::host::file_writer().post([dir, name, file, game_log = folder_ / "tokyobus.log", details = std::move(info),
+                                     pictures = std::move(frames_), settings = settings_text(s_), mailbox = written_] {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        qilin::host::TarWriter tar(file);
+        for (size_t i = 0; i < pictures.size(); ++i)
+            tar.add(name + "/frame_" + std::to_string(i + 1) + ".png", pictures[i].data(), pictures[i].size());
+        tar.add_text(name + "/tokyobus.ini", settings);
+        tar.add_text_file(name + "/tokyobus.log", game_log);
+        tar.add_text(name + "/info.txt", details);
+        const bool ok = tar.close();
+        const std::lock_guard hold(mailbox->m);
+        mailbox->capture_banner =
+            ok ? "Captured for a report: " + qilin::utf8_path(file) : "The capture couldn't be written to " + qilin::utf8_path(file);
+    });
     frames_.clear();
-    banner_ = ok ? "Captured for a report: " + qilin::utf8_path(file) : "The capture couldn't be written to " + qilin::utf8_path(file);
-    banner_until_ = SDL_GetTicks() + kBannerMs;
-    qilin::rt::log("%s", banner_.c_str());
 }
 
 // Where F9's capture went, bottom left, for a few seconds.
@@ -1074,6 +1107,7 @@ void Menu::play_page() {
             ImGui::SameLine();
             if (ImGui::Button("Restore and restart")) {
                 s_.fullscreen = display_.fullscreen();
+                qilin::host::file_writer().wait();  // (an earlier save can't land after this one)
                 if (!save_settings(folder_, s_)) restore_note_ = "The settings couldn't be saved: the restore wasn't asked for.";
                 else if (request_save_restore(folder_, save_history_[i].dir, restore_note_)) {
                     restore_pending_ = true;

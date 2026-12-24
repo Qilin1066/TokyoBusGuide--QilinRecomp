@@ -1,5 +1,6 @@
 #include "qilin/rt/report.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -73,6 +74,11 @@ void write_line(const char* prefix, const char* format, std::va_list arguments) 
 void set_fatal_hook(void (*show)(const char* message)) { g_fatal_hook = show; }
 #endif
 
+namespace {
+std::atomic<void (*)()> g_before_fatal_end{nullptr};
+}
+void set_before_fatal_end(void (*before_end)()) { g_before_fatal_end = before_end; }
+
 void set_build(const char* title, const char* version) {
     {
         const std::lock_guard lock(g_mutex);
@@ -131,6 +137,7 @@ void fatal(const char* format, ...) {
 #if defined(QILIN_IOS)
     if (g_fatal_hook) g_fatal_hook(text);
 #endif
+    if (void (*before_end)() = g_before_fatal_end.exchange(nullptr)) before_end();
     // At once: other threads may be running, and the objects they use must not be torn down under them.
     std::_Exit(70);
 }

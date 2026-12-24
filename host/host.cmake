@@ -24,12 +24,17 @@ set(QILIN_HOST_DIR ${CMAKE_CURRENT_LIST_DIR})
 
 # ---- Checked file storage: whole files through a temporary, read with their size checked ----
 # Independent of SDL and Vulkan: the settings, the saves' history, flash memory.
-add_library(qilin_file_store STATIC ${QILIN_HOST_DIR}/src/file_store.cpp)
+# With them, the file writer: the files written during play (settings, F9's capture) on a thread of their own.
+find_package(Threads REQUIRED)
+add_library(qilin_file_store STATIC ${QILIN_HOST_DIR}/src/file_store.cpp ${QILIN_HOST_DIR}/src/file_writer.cpp)
 target_include_directories(qilin_file_store PUBLIC ${QILIN_HOST_DIR}/include)
-target_link_libraries(qilin_file_store PRIVATE qilin_warnings)
+target_link_libraries(qilin_file_store PRIVATE qilin_warnings PUBLIC Threads::Threads)
 add_executable(qilin_file_store_test ${QILIN_HOST_DIR}/tests/file_store_test.cpp)
 target_link_libraries(qilin_file_store_test PRIVATE qilin_file_store qilin_warnings)
 add_test(NAME qilin_file_store_test COMMAND qilin_file_store_test)
+add_executable(qilin_file_writer_test ${QILIN_HOST_DIR}/tests/file_writer_test.cpp)
+target_link_libraries(qilin_file_writer_test PRIVATE qilin_file_store qilin_warnings)
+add_test(NAME qilin_file_writer_test COMMAND qilin_file_writer_test)
 
 # ---- The host platform: window, input and audio (SDL3), Vulkan ----
 # The sister projects' host layer (PunchOutWii--QilinRecomp's host/). Fetched at
