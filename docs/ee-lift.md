@@ -97,7 +97,17 @@ branch, and only when the machine has set it (an interrupt waiting, the running 
 `Bus::attend` with the branch's address. So a thread spinning on memory an interrupt handler writes, or on COP0's
 performance counter, takes the interrupt in the loop, as the console would, instead of waiting for a kernel call or the
 clock thread's lending (docs/machine.md). Nothing is written back first: the machine never looks at the thread's
-registers there (handlers run on the kernel's own Cpu). tbg1 has 1,431 such branches.
+registers there (handlers run on the kernel's own Cpu). tbg1 has 1,431 such branches, tbg2 4,357.
+
+**Short counted loops go without it.** The check costs a cycle or two an iteration when nothing is pending: in a
+micro-benchmark of three of tbg1's lifted loops (Clang -O2, three rounds), the 16-word copy at 0x249510 ran about 10%
+slower with it and the byte walk at 0x125f00 about 15% (MSVC: the same direction, within the machine's noise). A loop
+whose end depends only on a counter it steps itself, from a constant put in it just before, to a constant bound,
+within 4,096 guest instructions, can't be waiting for an interrupt and can't hold one back for long; its back-edge is a
+plain `goto` (`prove_short_loop`, which lists what it proves: one run with no call, system, COP0 or COP2 instruction
+and no branch but forward exits, entered only by falling into its head, the counter written once by addiu/daddiu and
+tested by slti/sltiu and bnez, or bgtz, or bnez on the counter itself). The lift says how many: tbg1 1,374 checked and
+57 left unchecked, tbg2 4,287 and 70. `qilin_ee_test`'s `test_short_loops` holds the shapes it takes and refuses.
 
 ### Registers in locals
 
