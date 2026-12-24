@@ -824,7 +824,10 @@ struct GsVk::Impl {
             total += VkDeviceSize(r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1) * s * s * 4;
         }
         if (scale > 1 && !t.depth && !t.stage.image)
-            t.stage = new_image(t.w, t.h, kColor, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            // (Sampled too, though only blitted: every Image gets a view, and a view of a transfer-only image is
+            // invalid, VUID-VkImageViewCreateInfo-image-04441.)
+            t.stage = new_image(t.w, t.h, kColor,
+                                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
         VkDeviceSize base = alloc(total), off = base;
         std::vector<VkBufferImageCopy> regions;
         std::vector<VkImageBlit> blits;
