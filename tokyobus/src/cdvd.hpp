@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -39,7 +40,9 @@ class Disc {
 public:
     // Opens an ISO 9660 image (false: no file, or no primary volume descriptor).
     bool open(const std::filesystem::path& path);
-    bool is_open() const { return file_.is_open(); }
+    // (A flag of its own: the guest's thread asks while the host thread reads the file, and the stream isn't to be
+    // asked from two threads at once.)
+    bool is_open() const { return open_.load(std::memory_order_acquire); }
     uint32_t sectors() const { return sectors_; }
     // `count` sectors from `lsn` into `out` (count * 2048 bytes); fatal past the end of the image. try_read may be
     // called from the IOP's host thread while the guest's thread looks files up (the image's reads are locked).
@@ -54,6 +57,7 @@ public:
 private:
     std::mutex io_;  // file_'s reads
     std::ifstream file_;
+    std::atomic<bool> open_{false};  // file_ open and the image read (set last by open())
     qilin::disc_sectors::Layout layout_;
     uint32_t sectors_ = 0;
     DiscFile root_;

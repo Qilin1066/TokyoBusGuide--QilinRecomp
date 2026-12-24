@@ -196,7 +196,18 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   (`rpc`), every host task on the IOP's host thread (`host`, `mcserv`), and the waits for the IOP's lock by the guest's
   SIF calls and the clock thread's polls; one of 1 ms or more is logged as it happens, a vertical blank raised a whole
   period late too (`kernel: vertical blank ... late`), and the end of the run gives a table per server function (calls,
-  calls of 1 ms or more, total and longest ms) and the late vertical blanks.
+  calls of 1 ms or more, total and longest ms) and the late vertical blanks. The sound mixer's late wakes of 5 ms or
+  more and the card running short are logged too (`sound: ... into the mixer's run`, from `sound: the mixer's run
+  starts at`).
+- At every run's end, `sound: N blocks mixed; the card ran short ...` (`SoundOutput::stats`): the card's underruns
+  (takes that found less queued than they take: a gap in the sound) and the frames missing, the mixer's wakes 1 ms or
+  more after a block was due and the latest, blocks taken before the game's sound was ready, and restarts after a
+  stall: the sound's deadlines, as the late vertical blanks are the frames'. (Headless, the null card's mixer sleeps by
+  the standard clock, which wakes about a millisecond late as a rule: there the underruns are the measure.)
+- `TOKYOBUS_FINE_TIMER=0` (Windows): the system's timer left at its usual 15.6 ms tick instead of 1 ms for the run
+  (`use_fine_timers`). With the tick, until something else in the process raised it (about 0.7 s in, as the
+  graphics device was made), the clock thread's waits woke a tick late: tbg1's first 0.7 s had 19 vertical blanks a
+  whole period late (17 to 31 ms), and the null card ran short 4 times in the run.
 - `TOKYOBUS_IOP_HOST_THREAD=0`: the disc reads (sceCdRead, sceCdReadChain, fileio's cdrom0:, LIBSTM's) and the memory
   card's calls are done inside the RPC call on the guest's thread, as before the host thread (docs/iop.md, "The host
   thread"). `TOKYOBUS_IOP_HOST_WAIT=1`: they stay on the host thread, but an answer whose time has come waits for its

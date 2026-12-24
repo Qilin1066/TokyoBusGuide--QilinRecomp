@@ -43,6 +43,10 @@ void report_uncaught();
 // lower themselves (the pipeline cache's writer, the texture packs' reader) stay below the game's. Nothing elsewhere:
 // raising a priority there needs privileges.
 void run_above_background();
+// Windows: the system's timer at 1 ms for the run (timeBeginPeriod), so that the clock thread's and the other threads'
+// waits wake when asked, not at the default tick's next 15.6 ms (before anything else raised it, every vertical blank
+// of the first 0.6 s came 17 to 30 ms late). TOKYOBUS_FINE_TIMER=0 leaves the tick as it is. Nothing elsewhere.
+void use_fine_timers();
 // Once guest memory and the lifted functions are known: the fault handlers installed. TOKYOBUS_DUMP=<address>[,...]
 // (hex; a development aid) prints 96 bytes of guest memory at each address with a report.
 void report_faults(const FaultContext& context);

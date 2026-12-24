@@ -6,6 +6,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- Development: every run ends with a line on the sound's deadlines (the card running short, the mixer waking late), as
+  it does for the frames; with `TOKYOBUS_IOP_TIMES=1` each late wake or gap is logged when it happens.
+
 - Development: `TOKYOBUS_IOP_TIMES=1` logs how long the IOP's work holds the game and when a vertical blank comes a
   frame late; `TOKYOBUS_IOP_HOST_THREAD=0` and `TOKYOBUS_IOP_HOST_WAIT=1` put the disc and card work back inside the
   calls, or keep each answer at its own time, for comparisons and deterministic runs.
@@ -41,6 +44,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Tokyo Bus Guide no longer stops for its sound bank at the title (41 ms on a disc image read for the first time, four
+  frames late): the bank is read beside the game, as its other disc reads now are.
+- On Windows the game's clock keeps time from the start: until something else happened to change the system's timer,
+  every wait woke up to 16 ms late, so the first frames came 17 to 31 ms late and the sound could run short.
 - Both games no longer stall while the disc or the memory card is slow (a disc image read for the first time, a save
   on a busy drive): Tokyo Bus Guide 2's streamed reads held the whole game up to a quarter of a second at a time, and
   its memory card checks and saves up to a tenth. The disc and the card are now read and written beside the game, and

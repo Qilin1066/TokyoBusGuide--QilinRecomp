@@ -71,6 +71,7 @@ static DiscFile record_of(const uint8_t* r, iso9660::Extent extent) {
 
 bool Disc::open(const std::filesystem::path& path) {
     const std::lock_guard lock(io_);
+    open_.store(false, std::memory_order_release);
     if (file_.is_open()) file_.close();
     sectors_ = 0;
     root_ = {};
@@ -110,6 +111,7 @@ bool Disc::open(const std::filesystem::path& path) {
     root_ = std::move(root);
     layout_ = *layout;
     sectors_ = static_cast<uint32_t>(sectors);
+    open_.store(true, std::memory_order_release);
     return true;
 }
 
@@ -156,7 +158,7 @@ const std::vector<DiscFile>& Disc::list(const DiscFile& directory) {
 }
 
 std::optional<DiscFile> Disc::find(std::string_view path) {
-    if (!file_.is_open()) rt::fatal("IOP: disc lookup of \"%.*s\" with no disc image", static_cast<int>(path.size()),
+    if (!is_open()) rt::fatal("IOP: disc lookup of \"%.*s\" with no disc image", static_cast<int>(path.size()),
                                     path.data());
     if (const size_t colon = path.find(':'); colon != std::string_view::npos) path.remove_prefix(colon + 1);
     const bool trailing_separator = !path.empty() && (path.back() == '/' || path.back() == '\\');

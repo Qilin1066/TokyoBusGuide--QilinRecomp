@@ -37,6 +37,13 @@ public:
     virtual size_t pull_frames() const = 0;
     virtual void fade_out() = 0;
     virtual void set_volume(unsigned percent, bool muted) = 0;
+    // Since the last call (the mixer's thread): the card's takes, how many found less queued than they take (an
+    // underrun: the card played silence or a gap there), and the frames they were short by.
+    struct Shortfalls {
+        uint32_t pulls = 0, underruns = 0;
+        uint64_t short_frames = 0;
+    };
+    virtual Shortfalls take_shortfalls() { return {}; }
     // The mixer thread's own setup (its priority) and its precise sleep.
     virtual void on_mixer_thread() {}
     virtual void sleep_until(std::chrono::steady_clock::time_point when) { std::this_thread::sleep_until(when); }
@@ -81,6 +88,17 @@ public:
 
     uint64_t blocks() const { return blocks_.load(std::memory_order_relaxed); }
 
+    // How the mixer kept its deadlines since it started, as kernel::stats() counts the vertical blanks (any thread):
+    // the card running short (an underrun: a gap in the sound), the mixer waking a millisecond or more after a block
+    // was due and the latest, a block taken before the game's sound was ready (forced), and the schedule started again
+    // after falling more than 100 ms behind.
+    struct Stats {
+        uint64_t blocks = 0, card_pulls = 0, underruns = 0, short_frames = 0;
+        uint64_t late_wakes = 0, forced = 0, resyncs = 0;
+        int64_t latest_ns = 0;
+    };
+    Stats stats() const;
+
 private:
     void run();
 
@@ -89,6 +107,8 @@ private:
     std::atomic<unsigned> volume_;
     std::atomic<bool> stereo_, mute_unfocused_, focused_{true}, stop_{false};
     std::atomic<uint64_t> blocks_{0};
+    std::atomic<uint64_t> card_pulls_{0}, underruns_{0}, short_frames_{0}, late_wakes_{0}, forced_{0}, resyncs_{0};
+    std::atomic<int64_t> latest_ns_{0};
     std::thread thread_;
 };
 

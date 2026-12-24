@@ -21,6 +21,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <timeapi.h>
 #else
 #include <csignal>
 #include <ctime>
@@ -358,6 +359,23 @@ void run_above_background() {
     if (e && std::strcmp(e, "normal") == 0) return;
     if (!SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
         qilin::rt::log("tokyobus: the process's priority stays normal (error %lu)", static_cast<unsigned long>(GetLastError()));
+#endif
+}
+
+void use_fine_timers() {
+#if defined(_WIN32)
+    const char* e = std::getenv("TOKYOBUS_FINE_TIMER");
+    if (e && std::strcmp(e, "0") == 0) return;
+    // (Windows 11 lets a process with no window in sight keep the coarse tick despite the request, unless told not to.)
+#if defined(PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION)
+    PROCESS_POWER_THROTTLING_STATE state{};
+    state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    state.ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    state.StateMask = 0;
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof state);  // (older systems: no matter)
+#endif
+    if (timeBeginPeriod(1) != TIMERR_NOERROR)
+        qilin::rt::log("tokyobus: the system kept its timer at its usual tick (about 16 ms): waits may wake late");
 #endif
 }
 

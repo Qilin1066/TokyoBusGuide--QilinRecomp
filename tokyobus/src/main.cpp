@@ -168,6 +168,23 @@ std::unique_lock<std::recursive_mutex> lock_iop(const char* kind) {
     return lk;
 }
 
+// (TOKYOBUS_IOP_TIMES: the mixer's own times, in its late-wake lines, start here.)
+void log_mixer_start() {
+    if (iop::host_times_on()) qilin::rt::log("sound: the mixer's run starts at %.3f s (machine time)", static_cast<double>(now_ns()) / 1e9);
+}
+
+// At the run's end, beside its frames and vertical blanks: how the sound kept its deadlines (SoundOutput::stats).
+void log_sound_deadlines(const sound::SoundOutput& out) {
+    const sound::SoundOutput::Stats s = out.stats();
+    qilin::rt::log("sound: %llu blocks mixed; the card ran short %llu times in %llu takes (%llu frames, %.1f ms); the mixer "
+                   "woke 1 ms or more late %llu times, the latest %.2f ms; %llu blocks taken unready, %llu restarts after a stall",
+                   static_cast<unsigned long long>(s.blocks), static_cast<unsigned long long>(s.underruns),
+                   static_cast<unsigned long long>(s.card_pulls), static_cast<unsigned long long>(s.short_frames),
+                   static_cast<double>(s.short_frames) * 1000.0 / sound::SoundOutput::kRate,
+                   static_cast<unsigned long long>(s.late_wakes), static_cast<double>(s.latest_ns) / 1e6,
+                   static_cast<unsigned long long>(s.forced), static_cast<unsigned long long>(s.resyncs));
+}
+
 // The game's own frames: its flips (a new DISPFB1/DISPFB2 value). TOKYOBUS_CLOCK=frames (a development aid) times
 // TOKYOBUS_PRESS, TOKYOBUS_MENU and the shots by these (60 to a second) rather than by the host's clock,
 // so that a slow run (the software renderer) and a fast one (the GPU's) reach the same points at the same times.
@@ -577,6 +594,7 @@ int run(int argc, char** argv) {
         qilin::rt::log("the log %s can't be written (%s): messages go to the console only",
                        qilin::utf8_path(folder / "tokyobus.log").c_str(), std::strerror(log_error));
     run_above_background();  // (before the game's threads start: they take the process's priority)
+    use_fine_timers();
     // TOKYOBUS_TRACE=<first blank>-<last blank> (trace.hpp, a development aid): the kernel's calls, the threads' waits,
     // the DMA transfers and the pictures to trace.bin. (Nothing called this: the switch recorded nothing.)
     trace::start();
@@ -938,6 +956,7 @@ int run(int argc, char** argv) {
             wav.write(lr, frames);
         },
                                      sound::make_host_sink(settings.sound_device), sound::output_settings(settings));
+        log_mixer_start();
         Menu::Hooks hooks;
         hooks.render_changed = [&gs, &wide, &configure_packs](const RenderSettings& r) {
             configure_packs(r);  // (taken up by the renderer at its next vsync)
@@ -1201,6 +1220,7 @@ int run(int argc, char** argv) {
             const std::lock_guard lk(g_gs_mutex);
             gs.renderer = nullptr;
         }
+        log_sound_deadlines(*sound_out);
         sound_out.reset();
         request_pause(true);
         wav.close();
@@ -1249,6 +1269,7 @@ int run(int argc, char** argv) {
             wav.write(lr, frames);
         },
                           sound::make_null_sink(std::make_shared<sound::NullSinkState>()), sound::output_settings(settings));
+        log_mixer_start();
         while (!stop.load()) {
             const double t = clock_seconds(start);
             const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -1281,6 +1302,7 @@ int run(int argc, char** argv) {
             headless_gpu->destroy();
         }
 #endif
+        log_sound_deadlines(*sound_out);
         sound_out.reset();
         wav.close();
         close_sound_trace();

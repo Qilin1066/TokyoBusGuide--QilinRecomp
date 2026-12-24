@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -1368,6 +1369,96 @@ static bool settles(Done done) {
     return done();
 }
 
+// SSD's bank load handed to the IOP's host thread (SoundIop::host_then): the handle is taken at the call, in order with
+// a stream opened meanwhile; the bank is in sound memory and the handle in the answer only once the work has run.
+struct HeldIop : FakeIop {
+    std::function<bool()> work;
+    std::function<void(std::span<uint8_t>, bool)> after;
+    void host_then(std::span<uint8_t>, std::function<bool()> w, std::function<void(std::span<uint8_t>, bool)> a) override {
+        work = std::move(w), after = std::move(a);
+    }
+};
+
+static void test_ssd_host_load() {
+    FakeDisc disc;
+    std::vector<uint8_t> vac(16 + 0x50 + 32, 0);
+    std::memcpy(vac.data(), "VACp", 4);
+    put_le(vac, 4, 0x50), put_le(vac, 8, 32), put_le(vac, 12, 1);
+    std::memcpy(&vac[16], "VAGp", 4);
+    put_be(vac, 16 + 0x0c, 32), put_be(vac, 16 + 0x10, 48000);
+    for (int i = 0; i < 32; ++i) vac[16 + 0x50 + i] = static_cast<uint8_t>(0x40 + i);
+    disc.add("\\SOUND\\SE.VAC", vac);
+    std::vector<uint8_t> not_vac(64, 0x11);
+    disc.add("\\SOUND\\BAD.VAC", not_vac);
+    disc.add("\\SOUND\\BGM.INF", std::vector<uint8_t>(4096, 0));
+    SoundSystem sys(disc);
+    HeldIop held;
+    sys.set_iop(&held);
+    SsdServer ssd(sys);
+    ssd.start();
+    std::vector<uint8_t> send(0x80, 0), recv(16, 0);
+    auto rpc = [&](uint32_t fn) {
+        std::fill(recv.begin(), recv.end(), uint8_t{0});
+        sys.call(kSsdRpcId, fn, send, recv);
+        return get_le(recv, 0);
+    };
+    put_le(send, 0, 0xffffffff), put_le(send, 4, 0);
+    std::strcpy(reinterpret_cast<char*>(&send[8]), "cdrom0:\\SOUND\\SE.VAC;1");
+    CHECK(rpc(0x300) == 0 && held.work && held.after);  // nothing in the answer yet
+    // A stream opened before the bank is in takes the next handle.
+    std::fill(send.begin(), send.end(), uint8_t{0});
+    put_le(send, 8, 0xffffffff);
+    std::strcpy(reinterpret_cast<char*>(&send[0x10]), "\\SOUND\\BGM.INF");
+    const uint32_t stream = rpc(0x2000);
+    CHECK(stream != 0);
+    CHECK(held.work());
+    std::vector<uint8_t> answer(4, 0);
+    held.after(answer, true);
+    const uint32_t bank = get_le(answer, 0);
+    CHECK(bank != 0 && stream == bank + 0x100);
+    const auto* v = ssd.vac(bank);
+    CHECK(v && v->entries.size() == 1 && v->entries[0].pitch == 0x1000);
+    if (v) {
+        std::lock_guard g(sys.lock());
+        uint8_t first[4] = {};
+        sys.spu().read_ram(v->base, first);
+        CHECK(first[0] == 0x40 && first[3] == 0x43);
+    }
+    // A file that isn't a bank: the work says so (the answer would stop the game with its message), nothing is added.
+    held.work = {}, held.after = {};
+    std::fill(send.begin(), send.end(), uint8_t{0});
+    put_le(send, 0, 0xffffffff);
+    std::strcpy(reinterpret_cast<char*>(&send[8]), "\\SOUND\\BAD.VAC");
+    rpc(0x300);
+    CHECK(held.work && !held.work());
+    // A missing file is answered at once with 0, nothing handed over.
+    held.work = {}, held.after = {};
+    std::strcpy(reinterpret_cast<char*>(&send[8]), "\\SOUND\\NONE.VAC");
+    std::fill(recv.begin(), recv.end(), uint8_t{0xff});
+    sys.call(kSsdRpcId, 0x300, send, recv);
+    CHECK(get_le(recv, 0) == 0 && !held.work);
+    ssd.wait_idle();
+}
+
+// The mixer's deadlines (SoundOutput::stats): a block the game's sound took 60 ms to make leaves the null card short
+// (an underrun, frames missing) and shows as a late wake of about that much.
+static void test_output_deadlines() {
+    using namespace std::chrono_literals;
+    auto state = std::make_shared<NullSinkState>();
+    std::atomic<int> stall{0};
+    SoundOutput out([&](int16_t* lr, size_t n) {
+        for (size_t i = 0; i < n; ++i) lr[2 * i] = lr[2 * i + 1] = 0;
+        if (stall.exchange(0) == 1) std::this_thread::sleep_for(60ms);
+    }, make_null_sink(state, 512), OutputSettings{});
+    CHECK(settles([&] { return out.blocks() >= 8; }));
+    stall = 1;
+    CHECK(settles([&] { return stall == 0 && out.blocks() >= 30; }));
+    CHECK(settles([&] { return out.stats().underruns >= 1; }));
+    const SoundOutput::Stats s = out.stats();
+    CHECK(s.card_pulls > 0 && s.short_frames >= 512 && s.latest_ns >= 40'000'000 && s.late_wakes >= 1);
+    CHECK(s.blocks >= 30 && s.blocks <= out.blocks());
+}
+
 static void test_output() {
     using namespace std::chrono_literals;
     auto state = std::make_shared<NullSinkState>();
@@ -1460,7 +1551,9 @@ int main(int argc, char** argv) {
     std::printf("%s\n", "libstm"), std::fflush(stdout), test_stm();
     std::printf("%s\n", "libstm unlocked reads"), std::fflush(stdout), test_stm_unlocked_reads();
     std::printf("%s\n", "worker"), std::fflush(stdout), test_worker();
+    std::printf("%s\n", "ssd host load"), std::fflush(stdout), test_ssd_host_load();
     std::printf("%s\n", "output"), std::fflush(stdout), test_output();
+    std::printf("%s\n", "output deadlines"), std::fflush(stdout), test_output_deadlines();
     std::printf(failures ? "%d failures\n" : "sound tests passed\n", failures);
     return failures ? 1 : 0;
 }

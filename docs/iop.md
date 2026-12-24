@@ -220,8 +220,9 @@ at a time, as the machine runs them.
 
 What an answer needs of the host's disks runs on the IOP's host thread (`Config::host_thread`), not inside the call:
 sceCdRead's and sceCdReadChain's sectors, fileio's cdrom0: reads (both protocols), LIBSTM's reads and scatter reads,
-and every mcserv call whole (the card's state is the host thread's: open, read, write, close's flush and rename,
-GetInfo's free space). A handler hands the bytes over with `RpcCall::ee_write_host`/`iop_write_host` (a placeholder in
+every mcserv call whole (the card's state is the host thread's: open, read, write, close's flush and rename,
+GetInfo's free space), and tbg1's SSD bank loads (command 0x300 through `SoundIop::host_then`: the handle taken at the
+call, the bank read and put in sound memory on the host thread, the handle in the answer). A handler hands the bytes over with `RpcCall::ee_write_host`/`iop_write_host` (a placeholder in
 its place among the answer's writes) or the whole work with `host_then` (its EE writes in `HostTask::late_writes`, its
 receive buffer filled by `after`). The answer keeps its time (the drive's `read_cycles`, or none) and its place in the
 queue; `poll()` delivers it once its time has come and its work is done. So the EE sees the same answers in the same
@@ -236,6 +237,11 @@ in all (69 calls, up to 228 ms each), mcserv 1.4 s (1039 GetInfo polls up to 37 
 110 and 131 ms), sceCdRead up to 13 ms; the clock thread waited for the IOP's lock up to 224 ms (2.1 s in all) and
 the vertical blanks came up to 433 ms late. With the host thread the guest's longest RPC call was 3.9 ms (LIBSND2's
 bank load start); the tables are in the wave's report.
+
+Tokyo Bus Guide's title (run_smoke.ps1 -Mode Title, the same way, 2026-12-24): SSD's one bank load held the guest's
+thread 41 ms, four vertical blanks late behind it; on the host thread its call takes 0.2 ms. The directory lookups
+(sceCdSearchFile, loadfile's module paths, SSD's and LIBSTM's opens by name) cost at most 0.2 ms each the first time on
+the same cold images (each directory is read once and kept), so they stay inside the call.
 
 ## For the sound part (H)
 

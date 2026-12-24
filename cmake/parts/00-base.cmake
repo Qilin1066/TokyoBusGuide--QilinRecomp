@@ -166,6 +166,7 @@ target_include_directories(tokyobus_settings PUBLIC ${CMAKE_SOURCE_DIR}/tokyobus
 target_link_libraries(tokyobus_settings PUBLIC qilin_report qilin_paths Threads::Threads tokyobus_wheel_core PRIVATE qilin_file_store qilin_warnings)
 if(WIN32)
     target_link_libraries(tokyobus_settings PRIVATE dbghelp)  # (TOKYOBUS_PROFILE's names of the host's own functions)
+    target_link_libraries(tokyobus_settings PRIVATE winmm)    # (use_fine_timers' timeBeginPeriod)
 endif()
 qilin_game_target(tokyobus_settings)
 if(QILIN_HOST)

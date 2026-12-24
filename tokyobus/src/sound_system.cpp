@@ -13,6 +13,12 @@ void SoundIop::ee_write_read(uint32_t ee_address, uint32_t size, std::function<b
     ee_write(ee_address, bytes);
 }
 
+void SoundIop::host_then(std::span<uint8_t> receive, std::function<bool()> work,
+                         std::function<void(std::span<uint8_t> answer, bool ok)> after) {
+    const bool done = work();
+    after(receive, done);
+}
+
 std::string rd_string(std::span<const uint8_t> b, size_t off) {
     std::string s;
     for (size_t i = off; i < b.size() && b[i]; ++i) s.push_back(static_cast<char>(b[i]));

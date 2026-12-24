@@ -89,6 +89,11 @@ public:
         if (!t_call) return SoundIop::ee_write_read(ee, size, std::move(read), failure);
         t_call->ee_write_host(ee, size, std::move(read), failure);
     }
+    void host_then(std::span<uint8_t> receive, std::function<bool()> work,
+                   std::function<void(std::span<uint8_t> answer, bool ok)> after) override {
+        if (!t_call) return SoundIop::host_then(receive, std::move(work), std::move(after));
+        t_call->host_then([job = std::move(work)](iop::HostTask&) { return job(); }, std::move(after));
+    }
     void iop_read(uint32_t a, std::span<uint8_t> b) override { iop_.iop_read_async(a, b); }
     void iop_write(uint32_t a, std::span<const uint8_t> b) override { iop_.iop_write_async(a, b); }
     uint32_t iop_alloc(uint32_t bytes) override { return iop_.heap_alloc(bytes); }

@@ -45,11 +45,13 @@ private:
     struct Vstream;
 
     uint32_t spu_alloc(uint32_t bytes);
+    uint32_t spu_try_alloc(uint32_t bytes);  // 0: no room
     void spu_free(uint32_t address);
     void set_voice_volume(unsigned core, unsigned voice, uint16_t l, uint16_t r);
     void timer_tick();
     void feed(size_t frames);
-    uint32_t load_vac(const std::string& name, uint32_t lba, uint32_t size);
+    // Command 0x300: the bank's handle (0: no such file) into `receive`, once it is read and in sound memory.
+    void load_vac(const std::string& name, uint32_t lba, uint32_t size, std::span<uint8_t> receive);
     bool open_file(const std::string& name, uint32_t lba_in, uint32_t size_in, uint32_t& lba, uint32_t& size);
 
     uint32_t bstream_open(unsigned core, bool autoplay, const std::string& name, uint32_t lba, uint32_t size);

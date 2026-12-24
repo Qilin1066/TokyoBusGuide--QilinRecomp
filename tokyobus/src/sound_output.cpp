@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 
 #include "dev_clock.hpp"
 #include "pause.hpp"
@@ -31,6 +32,7 @@ public:
     NullSink(std::shared_ptr<NullSinkState> s, size_t pull) : s_(std::move(s)), pull_(pull), start_(Clock::now()) {}
     void put(const int16_t* lr, size_t frames, size_t prime) override {
         drain();
+        expecting_ = true;
         queued_ = std::max(queued_ + frames, prime);
         s_->frames_put += frames;
         if (frames) s_->last_left = lr[2 * frames - 2], s_->last_right = lr[2 * frames - 1];
@@ -40,7 +42,17 @@ public:
         return queued_;
     }
     size_t pull_frames() const override { return pull_; }
-    void fade_out() override { ++s_->fades; }
+    void fade_out() override {
+        drain();
+        expecting_ = false;  // (the card running dry in a pause is no underrun)
+        ++s_->fades;
+    }
+    Shortfalls take_shortfalls() override {
+        drain();
+        const Shortfalls s = short_;
+        short_ = {};
+        return s;
+    }
     void set_volume(unsigned percent, bool muted) override { s_->volume = percent, s_->muted = muted; }
 
 private:
@@ -51,8 +63,18 @@ private:
         // In microseconds: nanoseconds x 48000 wrap 64 bits after 4.4 days (a long headless run), and the card would
         // then stop taking frames, stalling the mixer and the sound modules' timers with it.
         const auto pulls = static_cast<uint64_t>(elapsed) / 1000 * SoundOutput::kRate / pull_ / 1'000'000;
-        for (; taken_ < pulls; ++taken_) queued_ = queued_ > pull_ ? queued_ - pull_ : 0;
+        for (; taken_ < pulls; ++taken_) {
+            // Short by more than a resampler's margin while sound was being put, as host/'s AudioOut counts them.
+            if (expecting_) {
+                ++short_.pulls;
+                if (pull_ > queued_ + kMarginFrames) ++short_.underruns, short_.short_frames += pull_ - queued_;
+            }
+            queued_ = queued_ > pull_ ? queued_ - pull_ : 0;
+        }
     }
+    static constexpr size_t kMarginFrames = 32;
+    bool expecting_ = false;
+    Shortfalls short_;
     std::shared_ptr<NullSinkState> s_;
     size_t pull_, queued_ = 0;
     uint64_t taken_ = 0;
@@ -73,6 +95,19 @@ SoundOutput::SoundOutput(Source source, std::unique_ptr<AudioSink> sink, OutputS
     : source_(std::move(source)), sink_(std::move(sink)), volume_(s.volume), stereo_(s.stereo), mute_unfocused_(s.mute_unfocused) {
     if (!sink_) qilin::rt::fatal("sound: the mixer was given no output");
     thread_ = std::thread([this] { run(); });
+}
+
+SoundOutput::Stats SoundOutput::stats() const {
+    Stats s;
+    s.blocks = blocks_.load(std::memory_order_relaxed);
+    s.card_pulls = card_pulls_.load(std::memory_order_relaxed);
+    s.underruns = underruns_.load(std::memory_order_relaxed);
+    s.short_frames = short_frames_.load(std::memory_order_relaxed);
+    s.late_wakes = late_wakes_.load(std::memory_order_relaxed);
+    s.forced = forced_.load(std::memory_order_relaxed);
+    s.resyncs = resyncs_.load(std::memory_order_relaxed);
+    s.latest_ns = latest_ns_.load(std::memory_order_relaxed);
+    return s;
 }
 
 SoundOutput::~SoundOutput() {
@@ -100,6 +135,11 @@ void SoundOutput::run() {
     unsigned volume = ~0u;
     bool muted = false, prime = true;
     pacer.reset(now_ns());
+    const int64_t started = now_ns();
+    const bool times = [] {
+        const char* e = std::getenv("TOKYOBUS_IOP_TIMES");
+        return e && *e && *e != '0';
+    }();
     while (!stop_.load(std::memory_order_relaxed)) {
         if (pause_requested()) {
             sink_->fade_out();
@@ -132,6 +172,21 @@ void SoundOutput::run() {
         std::optional<double> queued;
         if (const auto q = sink_->queued_frames()) queued = static_cast<double>(*q);
         prime = pacer.taken(now_ns(), step.forced, queued);
+        // The deadlines kept (stats()): the pacer's and the card's counts since the last block, added up.
+        const qilin::host::AudioPacer::Stats ps = pacer.take_stats();
+        const AudioSink::Shortfalls sf = sink_->take_shortfalls();
+        late_wakes_.fetch_add(ps.late_wakes, std::memory_order_relaxed);
+        forced_.fetch_add(ps.forced, std::memory_order_relaxed);
+        resyncs_.fetch_add(ps.resyncs, std::memory_order_relaxed);
+        if (ps.max_late_ns > latest_ns_.load(std::memory_order_relaxed)) latest_ns_.store(ps.max_late_ns, std::memory_order_relaxed);
+        // (TOKYOBUS_IOP_TIMES, a development aid: when, beside the IOP's long calls and the late vertical blanks.)
+        if (times && (sf.underruns || ps.max_late_ns >= 5'000'000))
+            qilin::rt::log("sound: %.3f s into the mixer's run it woke %.2f ms late; the card ran short %u times (%llu frames)",
+                           static_cast<double>(now_ns() - started) / 1e9, static_cast<double>(ps.max_late_ns) / 1e6, sf.underruns,
+                           static_cast<unsigned long long>(sf.short_frames));
+        card_pulls_.fetch_add(sf.pulls, std::memory_order_relaxed);
+        underruns_.fetch_add(sf.underruns, std::memory_order_relaxed);
+        short_frames_.fetch_add(sf.short_frames, std::memory_order_relaxed);
         if (const size_t now_pull = sink_->pull_frames(); now_pull > pull + 32 || now_pull + 32 < pull) {
             pull = now_pull;
             config.target_frames = target_for(pull);

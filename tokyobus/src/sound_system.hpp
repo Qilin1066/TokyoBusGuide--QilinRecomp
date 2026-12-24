@@ -50,6 +50,12 @@ public:
     // from `read` stops the program with `failure`. This default reads at once and writes as ee_write does.
     virtual void ee_write_read(uint32_t ee_address, uint32_t size, std::function<bool(std::span<uint8_t>)> read,
                                const std::string& failure);
+    // Inside an RPC call (the guest's thread), whose receive buffer is `receive`: `work` (a bank read off the disc into
+    // sound memory; it takes the lock itself, never the IOP's) on part G's host thread while the guest runs on, then
+    // `after` on the guest's thread as the answer is delivered, with the answer's receive buffer and work's result.
+    // One per call. This default does both at once, into `receive`.
+    virtual void host_then(std::span<uint8_t> receive, std::function<bool()> work,
+                           std::function<void(std::span<uint8_t> answer, bool ok)> after);
 };
 
 // A native SIF RPC server as part G's IOP registry (iop.hpp: IopServer) takes it: the id the EE binds to, and the
@@ -70,6 +76,7 @@ public:
     SoundDisc& disc() { return disc_; }
     // The IOP side (fatal if none was given: a module that needs it was started without it).
     void set_iop(SoundIop* iop) { iop_ = iop; }
+    bool has_iop() const { return iop_ != nullptr; }
     SoundIop& iop();
     // sceSdSetEffectAttr through the presets of the disc's own LIBSD.IRX, read the first time a mode other than 0
     // is asked for (lock held).

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 
 #include "qilin/rt/report.hpp"
@@ -101,6 +102,11 @@ void SsdServer::start() {
 
 // ---- Sound memory heap (first fit, as SSD's) ----
 uint32_t SsdServer::spu_alloc(uint32_t bytes) {
+    if (const uint32_t a = spu_try_alloc(bytes)) return a;
+    qilin::rt::fatal("SSD: sound memory full (0x%x bytes wanted)", (bytes + 15) & ~15u);
+}
+
+uint32_t SsdServer::spu_try_alloc(uint32_t bytes) {
     bytes = (bytes + 15) & ~15u;
     for (size_t i = 0; i < spu_heap_.size(); ++i) {
         Block& b = spu_heap_[i];
@@ -110,7 +116,7 @@ uint32_t SsdServer::spu_alloc(uint32_t bytes) {
         spu_heap_[i] = {a, bytes, true};
         return a;
     }
-    qilin::rt::fatal("SSD: sound memory full (0x%x bytes wanted)", bytes);
+    return 0;
 }
 
 void SsdServer::spu_free(uint32_t address) {
@@ -145,31 +151,56 @@ bool SsdServer::open_file(const std::string& name, uint32_t lba_in, uint32_t siz
     return sys_.disc().find(disc_path(name), lba, size);
 }
 
-uint32_t SsdServer::load_vac(const std::string& name, uint32_t lba_in, uint32_t size_in) {
+void SsdServer::load_vac(const std::string& name, uint32_t lba_in, uint32_t size_in, std::span<uint8_t> receive) {
     uint32_t lba = 0, size = 0;
     if (!open_file(name, lba_in, size_in, lba, size)) {
         qilin::rt::log("SSD: can't load file %s", name.c_str());
-        return 0;
+        return wr32(receive, 0, 0);
     }
     if (size > kMaxVacBytes) qilin::rt::fatal("SSD: %s is 0x%x bytes, more than a VAC bank can be", name.c_str(), size);
-    std::vector<uint8_t> file(size);
-    if (!sys_.disc().read(lba, 0, file)) qilin::rt::fatal("SSD: read error on %s", name.c_str());
-    // 'VACp' u32 header bytes after the first 16, u32 data bytes, u32 count; count x 0x50: a VAGp header (BE size at
-    // +0x0c, BE rate at +0x10, name at +0x20) and the data offset at +0x40. Data starts after the headers.
-    if (size < 16 || std::memcmp(file.data(), "VACp", 4) != 0) qilin::rt::fatal("SSD: %s is not a VAC bank", name.c_str());
-    const uint32_t head = le32(&file[4]), bytes = le32(&file[8]), count = le32(&file[12]);
-    if (16ull + head + bytes > size || 16ull + count * 0x50ull > size) qilin::rt::fatal("SSD: %s: bad VAC header", name.c_str());
-    std::lock_guard g(sys_.lock());
-    Vac vac;
-    vac.base = spu_alloc(bytes);
-    sys_.spu().write_ram(vac.base, std::span(file).subspan(16 + head, bytes));
-    for (uint32_t i = 0; i < count; ++i) {
-        const uint8_t* e = &file[16 + i * 0x50];
-        vac.entries.push_back({be32(e + 0x0c), rate_to_pitch(be32(e + 0x10)), vac.base + le32(e + 0x40)});
+    // The handle is taken now, in the order of the calls (handles are shared with the streams opened meanwhile). The
+    // bank is read and put in sound memory on part G's host thread (it held the guest's thread 41 ms on a cold disc,
+    // four vertical blanks late meanwhile): the EE learns the handle with the answer, once the bank is in.
+    uint32_t handle = 0;
+    {
+        std::lock_guard g(sys_.lock());
+        handle = next_handle_ += 0x100;
     }
-    const uint32_t handle = next_handle_ += 0x100;
-    vacs_[handle] = std::move(vac);
-    return handle;
+    auto failure = std::make_shared<std::string>();
+    auto work = [this, name, lba, size, handle, failure] {
+        const auto fail = [&failure](std::string why) {
+            *failure = std::move(why);
+            return false;
+        };
+        std::vector<uint8_t> file(size);
+        if (!sys_.disc().read(lba, 0, file)) return fail("SSD: read error on " + name);
+        // 'VACp' u32 header bytes after the first 16, u32 data bytes, u32 count; count x 0x50: a VAGp header (BE size
+        // at +0x0c, BE rate at +0x10, name at +0x20) and the data offset at +0x40. Data starts after the headers.
+        if (size < 16 || std::memcmp(file.data(), "VACp", 4) != 0) return fail("SSD: " + name + " is not a VAC bank");
+        const uint32_t head = le32(&file[4]), bytes = le32(&file[8]), count = le32(&file[12]);
+        if (16ull + head + bytes > size || 16ull + count * 0x50ull > size) return fail("SSD: " + name + ": bad VAC header");
+        std::lock_guard g(sys_.lock());
+        Vac vac;
+        vac.base = spu_try_alloc(bytes);
+        if (!vac.base) {
+            char say[96];
+            std::snprintf(say, sizeof say, "SSD: sound memory full (0x%x bytes wanted)", (bytes + 15) & ~15u);
+            return fail(say);
+        }
+        sys_.spu().write_ram(vac.base, std::span(file).subspan(16 + head, bytes));
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint8_t* e = &file[16 + i * 0x50];
+            vac.entries.push_back({be32(e + 0x0c), rate_to_pitch(be32(e + 0x10)), vac.base + le32(e + 0x40)});
+        }
+        vacs_[handle] = std::move(vac);
+        return true;
+    };
+    auto after = [handle, failure](std::span<uint8_t> answer, bool ok) {
+        if (!ok) qilin::rt::fatal("%s", failure->c_str());
+        wr32(answer, 0, handle);
+    };
+    if (sys_.has_iop()) sys_.iop().host_then(receive, std::move(work), std::move(after));
+    else after(receive, work());
 }
 
 const SsdServer::Vac* SsdServer::vac(uint32_t handle) const {
@@ -182,7 +213,7 @@ void SsdServer::call(uint32_t fn, std::span<const uint8_t> s, std::span<uint8_t>
     auto result = [&](uint32_t v) { wr32(r, 0, v); };
     // Commands that read the disc first run without the lock.
     switch (fn) {
-    case 0x300: return result(load_vac(rd_string(s, 8), rd32(s, 0), rd32(s, 4)));
+    case 0x300: return load_vac(rd_string(s, 8), rd32(s, 0), rd32(s, 4), r);
     case 0x2000: {
         return result(bstream_open(rd32(s, 0) & 1, rd32(s, 4) != 0, rd_string(s, 0x10), rd32(s, 8), rd32(s, 0xc)));
     }

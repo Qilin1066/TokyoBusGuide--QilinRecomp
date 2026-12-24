@@ -22,6 +22,10 @@ public:
     }
     size_t pull_frames() const override { return out_.pull_frames(); }
     void fade_out() override { out_.fade_out(); }
+    Shortfalls take_shortfalls() override {
+        const qilin::host::AudioOut::PacedStats p = out_.take_paced_stats();
+        return {p.pulls, p.underruns, p.short_frames};
+    }
     void set_volume(unsigned percent, bool muted) override { out_.set_volume(percent, muted); }
     void on_mixer_thread() override {
         if (!qilin::host::set_audio_thread_priority(qilin::host::AudioThread::mixer))
