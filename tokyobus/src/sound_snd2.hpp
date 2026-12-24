@@ -92,6 +92,8 @@ private:
     void start_note(Instance& in, unsigned program, unsigned note, unsigned velocity, unsigned channel);
     void key_off(Instance& in, unsigned channel, unsigned note);
     void apply(Instance& in);
+    int instance_level(const Instance& in) const;
+    void send_level(Instance& in);
     Instance* find(uint32_t handle);
     Instance* find_id(int id);
     uint32_t spu_alloc(uint32_t bytes);
@@ -128,8 +130,7 @@ private:
         unsigned group_base = 0;
     };
     std::array<Port, 16> ports_{};
-    std::array<double, 16> fader_{}, fader_step_{};
-    std::array<int, 16> fader_ticks_{};
+    std::array<Fader, 16> fader_{};  // 0x5a14: the faders the SAF entries' byte 9 names
     std::vector<OwnedVoice> voices_;
     unsigned se_cap_ = 0;  // MODHSYN export 19: the SE ports' voices at most (LIBSND2: its voices - 8; 0 none)
     std::vector<std::unique_ptr<Instance>> instances_;

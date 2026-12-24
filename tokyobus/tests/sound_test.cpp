@@ -698,8 +698,8 @@ static void test_snd2() {
     FakeDisc disc;
     disc.add("\\MODULES\\LIBSD.IRX", fake_libsd());
     std::vector<uint8_t> saf(0x10 + 2 * 12, 0);
-    saf[0x10] = 4, saf[0x11] = 0, saf[0x12] = 72, saf[0x14] = 127, saf[0x15] = 1;
-    saf[0x1c] = 0, saf[0x1d] = 0, saf[0x20] = 127, saf[0x21] = 2;
+    saf[0x10] = 4, saf[0x11] = 0, saf[0x12] = 72, saf[0x14] = 127, saf[0x15] = 1, saf[0x18] = 127;
+    saf[0x1c] = 0, saf[0x1d] = 0, saf[0x20] = 127, saf[0x21] = 2, saf[0x24] = 127;
     std::vector<uint8_t> bank;
     add_chunk(bank, "SAF ", saf);
     add_chunk(bank, "HD  ", make_hd());
@@ -794,7 +794,7 @@ static void test_snd2_sends(uint8_t attr, unsigned core, bool dry, bool wet) {
     FakeDisc disc;
     disc.add("\\MODULES\\LIBSD.IRX", fake_libsd());
     std::vector<uint8_t> saf(0x10 + 12, 0);
-    saf[0x10] = 4, saf[0x11] = 0, saf[0x12] = 72, saf[0x14] = 127, saf[0x15] = 1;
+    saf[0x10] = 4, saf[0x11] = 0, saf[0x12] = 72, saf[0x14] = 127, saf[0x15] = 1, saf[0x18] = 127;
     std::vector<uint8_t> bank;
     add_chunk(bank, "SAF ", saf);
     add_chunk(bank, "HD  ", make_hd(attr));
@@ -836,13 +836,13 @@ static void test_snd2_sends(uint8_t attr, unsigned core, bool dry, bool wet) {
     CHECK(sw(Spu2::kVmixEL) == wet && sw(Spu2::kVmixER) == wet);
 }
 
-// A port's fader is the fader of what was played on it: two ports showing the same bank, the second's sounds
-// followed the first port's fader (silent here, the first faded to 0).
+// An instance's fader is the one its SAF entry's byte 9 names (LIBSND2 0x5a14 + 16 x byte 9), not its port's:
+// tbg2's effects (fader 1) are played on port 0, and followed fader 0, which the game never moves.
 static void test_snd2_port_fader() {
     FakeDisc disc;
     disc.add("\\MODULES\\LIBSD.IRX", fake_libsd());
     std::vector<uint8_t> saf(0x10 + 12, 0);
-    saf[0x10] = 4, saf[0x11] = 0, saf[0x12] = 72, saf[0x14] = 127, saf[0x15] = 1;
+    saf[0x10] = 4, saf[0x11] = 0, saf[0x12] = 72, saf[0x14] = 127, saf[0x15] = 1, saf[0x18] = 127, saf[0x19] = 4;
     std::vector<uint8_t> bank;
     add_chunk(bank, "SAF ", saf);
     add_chunk(bank, "HD  ", make_hd());
@@ -867,15 +867,15 @@ static void test_snd2_port_fader() {
         put_le(b, 0x3ec, static_cast<uint32_t>(words.size()));
         std::memcpy(&iop.iop[buf], b.data(), b.size());
     };
-    std::vector<int16_t> out(2 * 400);
+    std::vector<int16_t> out(2 * 200 * 30);
     send({2u << 28 | 0u << 23 | 1u << 22 | 1u, 0x10000, 0});
     sys.render(out.data(), 200);
     snd.wait_idle();
     sys.render(out.data(), 200);
     CHECK(snd.bank_loaded(0));
-    // Ports 3 and 4 on bank 0; port 3's fader to 0 at once; SE 0 played on port 4.
+    // Ports 3 and 4 on bank 0; fader 3 to 0 at once; SE 0 (fader 4) played on port 3.
     send({5u << 28 | 3u << 24, 5u << 28 | 4u << 24, 15u << 28 | 1u << 23 | 3u << 16 | 0u,
-          6u << 28 | 4u << 24 | 0u << 15 | 127u << 8 | 64u, 8u << 21});
+          6u << 28 | 3u << 24 | 0u << 15 | 127u << 8 | 64u, 8u << 21});
     sys.render(out.data(), 400);
     auto loudest = [&] {
         std::lock_guard g(sys.lock());
@@ -886,11 +886,19 @@ static void test_snd2_port_fader() {
     };
     CHECK(snd.instance_state(8) == 1);
     CHECK(loudest() > 0);
-    // Port 4's own fader turns it down: to velocity 1, as MODHSYN's curve takes a velocity of 0 (0x91a4), so
-    // 127^3 x 1 >> 14 = 125, x 0x148 >> 8 = 160.
+    // Fader 4 turns it down to 0: the module sends level 0, MODHSYN's curve takes it as velocity 1 (0x91a4; 0xab34
+    // has no other case and LIBSND2's tick stops a sound only at a fade of 0), so it still plays: 127^3 x 1 >> 14 =
+    // 125, x 0x148 >> 8 = 160.
     send({15u << 28 | 1u << 23 | 4u << 16 | 0u});
     sys.render(out.data(), 400);
-    CHECK(loudest() == 160);
+    CHECK(loudest() == 160 && snd.instance_state(8) == 1);
+    // A fade-out (op 7, 10 x 4 ticks) followed by a volume (op 8): the fade still ends the sound (they shared one
+    // volume, and op 8 cancelled the stop).
+    send({15u << 28 | 1u << 23 | 4u << 16 | 127u, 7u << 28 | 8u << 14 | 10u, 8u << 28 | 8u << 16 | 100u});
+    sys.render(out.data(), 200 * 20);
+    CHECK(snd.instance_state(8) == 1 && loudest() > 160);
+    sys.render(out.data(), 200 * 30);
+    CHECK(snd.instance_state(8) == 0);
 }
 
 // A LIBSND2 rig: one bank of an HD (its sample's release slow, so a released note still sounds) and an SQ of
@@ -919,8 +927,9 @@ struct Snd2Rig {
     Snd2Rig(std::vector<uint8_t> hd, const std::vector<uint8_t>& events, uint32_t mask0 = 0xfffffc) {
         disc.add("\\MODULES\\LIBSD.IRX", fake_libsd());
         std::vector<uint8_t> saf(0x10 + 24, 0);
-        saf[0x10] = 0, saf[0x11] = 0, saf[0x14] = 127, saf[0x15] = 1;
-        saf[0x1c] = 4, saf[0x1d] = 0, saf[0x1e] = 72, saf[0x20] = 127;
+        // The sequence's byte 4 is 0, as all 27 of tbg2's are: only an HD note takes it (it silenced the music).
+        saf[0x10] = 0, saf[0x11] = 0, saf[0x14] = 0, saf[0x15] = 1, saf[0x18] = 127;
+        saf[0x1c] = 4, saf[0x1d] = 0, saf[0x1e] = 72, saf[0x20] = 127, saf[0x24] = 127;
         put16(hd, 0x88 + 20, 0x1fdf);  // sustain held, a slow linear release
         std::vector<uint8_t> bank;
         add_chunk(bank, "SAF ", saf);
@@ -1052,6 +1061,17 @@ static void test_snd2_notes() {
         r.send({8u << 28 | 10u << 16 | 64u});
         r.render(400);
         CHECK(r.param(Spu2::kVolL, 0) == ((vols * 32 >> 14) * 0x148 >> 8) && r.param(Spu2::kVolR, 0) == r.param(Spu2::kVolL, 0));
+    }
+    {  // a sequence's volume (op 8) sets every channel's volume (LIBSND2 0x4898 -> MODMIDI export 17), over its CC 7
+        auto hd = make_hd();
+        hd[0xf6] = 64;  // the program's volume 64: under the limit
+        Snd2Rig r(hd, events({0x00, 0xb0, 7, 127, 0x00, 0x90, 60, 127}));
+        r.render(400);
+        const unsigned note = 64u * 127 * 127 * 127 >> 14;
+        CHECK(r.on(0) && r.param(Spu2::kVolL, 0) == (note * 0x148 >> 8));
+        r.send({8u << 28 | 9u << 16 | 64u});
+        r.render(400);
+        CHECK(r.param(Spu2::kVolL, 0) == ((64u * 128 * note >> 14) * 0x148 >> 8));
     }
     {  // two voices: channel 1's note (the oldest, held), channel 0's (released); channel 2's note takes the
        // released one (it took the oldest) and waits for it to be quiet before its key-on

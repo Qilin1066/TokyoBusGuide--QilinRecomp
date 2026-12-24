@@ -36,6 +36,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Sound: Tokyo Bus Guide 2's sequenced music plays. It was silent from the first version, because its sound entries'
+  effect-velocity byte was taken as a volume for music too. The music's volume now sets the channels' volumes, as the
+  console's sound modules do. The sound effects follow the fader the game assigns them, not their port's, so the
+  game's turn-down of the effects is applied. A fade-out now ends its sound even when a volume command follows it.
 - Sound: Tokyo Bus Guide 2's sound effects turned down by the game (the bus's engine and running sounds) follow the
   synthesizer's velocity curve before its level limit, as on the console, so loud passages clip far less (frames at
   the limit in the same drive: 1311 before, 333 now). Its streamed voices and announcements follow LIBPCM's own
