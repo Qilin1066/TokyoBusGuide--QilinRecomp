@@ -161,6 +161,27 @@ int main() {
     check(wav && (*wav)[0] == 'R' && (*wav)[4] == 48 && (*wav)[24] == 0x80 && (*wav)[25] == 0xBB && (*wav)[40] == 12,
           "WAV header describes the captured 48 kHz PCM frames");
     check(wav_header(kMaxWavFrames).has_value() && !wav_header(uint64_t(kMaxWavFrames) + 1), "WAV rejects sizes that exceed RIFF limits");
+    {
+        using Say = StillWatch::Say;
+        StillWatch watch;
+        int still = 0, again = 0;
+        const auto run = [&](double from, double to, uint64_t drawn, bool paused) {
+            for (double t = from; t < to; t += 0.5) {
+                const Say s = watch.look(t, drawn, paused);
+                still += s == Say::still, again += s == Say::again;
+            }
+        };
+        run(0, 40, 0, false);
+        check(still == 0, "before the first picture nothing is said");
+        run(40, 50, 1, false), run(50, 90, 1, true), run(90, 104, 1, false);
+        check(still == 0, "a pause isn't a standstill, nor are 14 seconds after it");
+        run(104, 200, 1, false);
+        check(still == 1 && again == 0, "a standstill is said once");
+        run(200, 201, 2, false);
+        check(still == 1 && again == 1, "and that it goes on");
+        run(5000, 5010, 2, false);
+        check(still == 1, "nor is a computer's sleep one");
+    }
     if (failures) return 1;
     std::printf("frame tools: ok\n");
     return 0;

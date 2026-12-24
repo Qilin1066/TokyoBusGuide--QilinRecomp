@@ -19,7 +19,7 @@ find_package(Threads REQUIRED)
 if(TARGET qilin_rt)
     target_link_libraries(tokyobus_machine PUBLIC qilin_rt)
 endif()
-target_link_libraries(tokyobus_machine PUBLIC qilin_report Threads::Threads PRIVATE qilin_warnings)
+target_link_libraries(tokyobus_machine PUBLIC qilin_report Threads::Threads PRIVATE qilin_file_store qilin_warnings)
 target_link_libraries(tokyobus_machine PUBLIC tokyobus_settings)  # host_profile (TOKYOBUS_PROFILE samples the guest threads)
 
 if(COMMAND qilin_game_target)

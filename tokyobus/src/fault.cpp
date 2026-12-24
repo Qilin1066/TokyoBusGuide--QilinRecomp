@@ -9,6 +9,7 @@
 #include <exception>
 #include <initializer_list>
 #include <iterator>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -25,6 +26,7 @@
 #else
 #include <csignal>
 #include <ctime>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #if __has_include(<execinfo.h>)
@@ -48,19 +50,48 @@ bool g_installed = false;
 
 FaultContext g_context;
 
-// One report at a time. A fault inside the report's own code (or a second thread faulting while the first reports) found
-// the handler again, which began a report over the one under way: on Windows it recursed until the stack was gone and
-// the program ended without a word. The second waits for the first to end the process, and ends it itself if that
-// doesn't come (the first was the same thread, stuck in its own report).
-std::atomic<bool> g_reporting{false};
-void begin_report() {
-    if (!g_reporting.exchange(true)) return;
+// One report at a time. A fault inside the report's own code found the handler again, which began a report over the one
+// under way: on Windows it recursed until the stack was gone and the program ended without a word. On the reporting
+// thread that ends the process at once; another thread that faults meanwhile waits for the first to end it (its lines
+// came in the middle of the first's), and ends it itself after ten seconds with no box on the screen.
+std::atomic<bool> g_reporting{false}, g_telling{false};
+std::atomic<uint64_t> g_reporter{0};
+uint64_t this_thread_number() {
 #if defined(_WIN32)
-    Sleep(2000);
+    return GetCurrentThreadId();
 #else
-    const timespec two_seconds{2, 0};
-    nanosleep(&two_seconds, nullptr);  // (async-signal-safe)
+    const pthread_t self = pthread_self();
+    uint64_t number = 0;
+    std::memcpy(&number, &self, std::min(sizeof number, sizeof self));
+    return number;
 #endif
+}
+void begin_report() {
+    const uint64_t self = this_thread_number();
+    if (!g_reporting.exchange(true)) {
+        g_reporter = self;
+        return;
+    }
+    for (int tenths = 0; g_reporter != self && tenths < 100;) {
+#if defined(_WIN32)
+        Sleep(100);
+#else
+        const timespec tenth{0, 100'000'000};
+        nanosleep(&tenth, nullptr);  // (async-signal-safe)
+#endif
+        if (!g_telling) ++tenths;
+    }
+    std::_Exit(70);
+}
+
+// What stopped the game, as describe() said it, for the box where nobody sees the messages (rt::set_fatal_hook).
+char g_what[1024] = "";
+[[noreturn]] void end_report(bool tell = true) {
+    std::fflush(nullptr);
+    if (tell) {
+        g_telling = true;
+        qilin::rt::tell_stop(g_what);
+    }
     std::_Exit(70);
 }
 
@@ -123,11 +154,21 @@ void print_guest_stack(const uintptr_t* frames, size_t count) {
 void describe(const char* what, uintptr_t address, bool has_address) {
     if (const char* build = qilin::rt::build_line(); *build) qilin::rt::crash_line("%s", build);
     if (uint32_t guest = 0; has_address && to_guest(address, guest))
-        qilin::rt::crash_line("stopped: %s at guest address %08x, which is not memory the game has", what, guest);
+        std::snprintf(g_what, sizeof g_what, "%s at guest address %08x, which is not memory the game has", what, guest);
     else if (has_address)
-        qilin::rt::crash_line("stopped: %s at host address %p, outside the guest's memory", what, reinterpret_cast<void*>(address));
+        std::snprintf(g_what, sizeof g_what, "%s at host address %p, outside the guest's memory", what, reinterpret_cast<void*>(address));
     else
-        qilin::rt::crash_line("stopped: %s", what);
+        std::snprintf(g_what, sizeof g_what, "%s", what);
+    qilin::rt::crash_line("stopped: %s", g_what);
+}
+
+// The host's own account of it: which fault, where in which module (FaultContext::describe_host).
+void describe_host(int signal, const void* info, const void* context) {
+    if (!g_context.describe_host) return;
+    static char text[768];  // (one report at a time; a used-up stack has little room)
+    text[0] = 0;
+    g_context.describe_host(signal, info, context, text, sizeof text);
+    if (text[0]) qilin::rt::crash_line("  the host's: %s", text);
 }
 
 bool resolve(uint32_t guest, bool write) { return g_context.resolve && g_context.resolve(guest, write); }
@@ -161,6 +202,7 @@ LONG WINAPI on_exception(EXCEPTION_POINTERS* info) {
         break;
     }
     }
+    describe_host(0, info, nullptr);
     // Walk the stack from where it happened.
     CONTEXT context = *info->ContextRecord;
     uintptr_t frames[256];
@@ -193,8 +235,7 @@ LONG WINAPI on_exception(EXCEPTION_POINTERS* info) {
         RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, pc, function, &context, &handler_data, &establisher, nullptr);
     }
     print_guest_stack(frames, count);
-    std::fflush(nullptr);
-    std::_Exit(70);
+    end_report(record.ExceptionCode != EXCEPTION_STACK_OVERFLOW);  // (no room left for a box)
 }
 
 void install() {
@@ -214,14 +255,19 @@ size_t capture_frames(uintptr_t* frames, size_t room) {
 
 #else
 
-void on_signal(int signal, siginfo_t* info, void*) {
+void on_signal(int signal, siginfo_t* info, void* context) {
     // (A page the runtime protected on purpose: its to resolve, and the access is made again when this returns. Which
     // access it was the signal doesn't say portably: resolve is told a write.)
     if (uint32_t guest = 0; (signal == SIGSEGV || signal == SIGBUS) && to_guest(reinterpret_cast<uintptr_t>(info->si_addr), guest) && resolve(guest, true))
         return;
     begin_report();
-    describe(signal == SIGSEGV || signal == SIGBUS ? "an access" : signal == SIGILL ? "the host met an instruction it can't run" : "an arithmetic fault in host code",
+    describe(signal == SIGSEGV || signal == SIGBUS ? "an access"
+             : signal == SIGILL                     ? "the host met an instruction it can't run"
+             : signal == SIGABRT                    ? "the program was aborted (a check in one of the libraries it uses failed)"
+             : signal == SIGTRAP                    ? "a check in host code failed"
+                                                    : "an arithmetic fault in host code",
              reinterpret_cast<uintptr_t>(info->si_addr), signal == SIGSEGV || signal == SIGBUS);
+    describe_host(signal, info, context);
 #if defined(QILIN_HAS_BACKTRACE)
     void* raw[256];
     const int count = backtrace(raw, 256);
@@ -229,8 +275,7 @@ void on_signal(int signal, siginfo_t* info, void*) {
     for (int i = 0; i < count; ++i) frames[i] = reinterpret_cast<uintptr_t>(raw[i]);
     print_guest_stack(frames, static_cast<size_t>(count));
 #endif
-    std::fflush(nullptr);
-    std::_Exit(70);
+    end_report(false);
 }
 
 size_t capture_frames([[maybe_unused]] uintptr_t* frames, [[maybe_unused]] size_t room) {
@@ -256,7 +301,7 @@ void install() {
     action.sa_sigaction = on_signal;
     action.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&action.sa_mask);
-    for (const int signal : {SIGSEGV, SIGBUS, SIGILL, SIGFPE}) sigaction(signal, &action, nullptr);
+    for (const int signal : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP}) sigaction(signal, &action, nullptr);
 }
 
 #endif
@@ -270,6 +315,8 @@ void install() {
     if (const std::exception_ptr e = std::current_exception()) {
         try {
             std::rethrow_exception(e);
+        } catch (const std::bad_alloc&) {
+            what = "the computer has no memory left for the game: close other programs, or lower the render resolution in the settings";
         } catch (const std::exception& x) {
             what = std::string("an exception nothing caught: ") + x.what();
         } catch (...) {
@@ -279,13 +326,20 @@ void install() {
     describe(what.c_str(), 0, false);
     uintptr_t frames[62];
     print_guest_stack(frames, capture_frames(frames, std::size(frames)));
-    std::fflush(nullptr);
-    std::_Exit(70);
+    end_report();
 }
 
 }  // namespace
 
 void report_uncaught() { std::set_terminate(on_terminate); }
+
+void report_stop(const char* what) {
+    begin_report();
+    describe(what, 0, false);
+    uintptr_t frames[62];
+    print_guest_stack(frames, capture_frames(frames, std::size(frames)));
+    end_report();
+}
 
 void report_faults(const FaultContext& context) {
     g_context = context;

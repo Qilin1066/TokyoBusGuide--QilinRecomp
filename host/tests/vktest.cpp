@@ -444,6 +444,56 @@ int main() {
         }
     }
 
+    {
+        // Images the graphics memory has no room for (pretended), and small ones that share blocks.
+        using qilin::host::Gpu;
+        using qilin::host::Image;
+        const auto make = [&failures](bool ok, const char* what) {
+            if (ok) return;
+            std::printf("vktest: %s\n", what);
+            ++failures;
+        };
+        Gpu& gpu = d.gpu();
+        constexpr VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+        constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        Image image;
+        Image::refuse_for_test(1, 1);
+        make(Image::try_create(image, gpu, 16, 16, format, usage), "the image before the refused one");
+        image.destroy(gpu);
+        make(!Image::try_create(image, gpu, 16, 16, format, usage) && !image.image && !image.memory && !image.view, "a refused image leaves nothing");
+        make(Image::try_create(image, gpu, 16, 16, format, usage), "and the next is made");
+        image.destroy(gpu);
+        Image shared[40];
+        for (int round = 0; round < 3; ++round) {
+            for (uint32_t i = 0; i < 40; ++i)
+                if (!shared[i].image) shared[i] = Image::create(gpu, 16u << (i % 5), 32, format, usage, 1, 1, true);
+            bool apart = true;
+            for (int a = 0; a < 40; ++a)
+                for (int b = a + 1; b < 40; ++b)
+                    if (shared[a].memory == shared[b].memory && shared[a].pool_offset < shared[b].pool_offset + shared[b].pool_size &&
+                        shared[b].pool_offset < shared[a].pool_offset + shared[a].pool_size)
+                        apart = false;
+            make(apart, "images that share a block don't overlap");
+            for (int i = round; i < 40; i += 2 + round) shared[i].destroy(gpu);
+        }
+        for (Image& i : shared) i.destroy(gpu);
+        // SMAA with no memory for its images: the picture without it, not the end of the game.
+        qilin::host::Picture with_smaa;
+        with_smaa.smaa = true;
+        d.set_picture(with_smaa);
+        const std::vector<uint8_t> small(12 * 6 * 4, 200);
+        Image::refuse_for_test(0, 1);
+        (void)d.take_present_stats();
+        d.present(12, 6, small.data(), 2.0f, 6);
+        const auto refused = d.take_present_stats();
+        make(refused.uploads == 1 && refused.smaa_passes == 0, "a picture without the effect there is no memory for");
+        Image::refuse_for_test(0, 0);
+    }
+    if (!qilin::host::Gpu::overlay_layer("VK_LAYER_VALVE_steam_overlay_64") || qilin::host::Gpu::overlay_layer("VK_LAYER_KHRONOS_validation")) {
+        std::puts("vktest: which Vulkan layers are other programs' overlays");
+        ++failures;
+    }
+
     std::printf("vktest: %s on %s\n", failures ? "FAILED" : "passed", d.device_name().c_str());
     return failures ? 1 : 0;
 }

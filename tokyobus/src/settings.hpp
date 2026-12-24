@@ -53,6 +53,8 @@ inline constexpr unsigned kFrameRateOriginal = 0, kFrameRateDisplay = 1;
 // or 60 throughout (tbg2's driving too, its timing following its own frame-rate setting: frame_rate.hpp; tbg1 has no
 // such setting and keeps its own).
 inline constexpr unsigned kGameFrameRateOriginal = 0, kGameFrameRate60 = 1;
+// Settings::window_x and window_y for a window centred on its display (qilin::host::Display::Options).
+inline constexpr int kWindowCentered = INT32_MIN;
 
 struct Settings {
     // [wheel]: a steering wheel, its pedals and force feedback (settings_wheel.hpp, docs/wheels.md).
@@ -61,6 +63,12 @@ struct Settings {
     std::shared_ptr<const Settings> enhanced_display;  // set only during Original comparison
     bool fullscreen = false;          // borderless, at the desktop's mode (F11 or Alt+Enter switch it)
     std::string monitor;              // the display's name (empty: the main one)
+    // The window as last left, not full screen: its size (0: the program's own) and place.
+    unsigned window_width = 0, window_height = 0;
+    int window_x = kWindowCentered, window_y = kWindowCentered;
+    bool window_maximized = false;
+    bool pause_unfocused = false;     // the game held while another window has the focus
+    bool pause_asleep = false;        // the menu open when the computer wakes
     qilin::host::Scaling scaling = qilin::host::Scaling::fit;
     bool smooth = true;               // bilinear; off: nearest pixel
     qilin::host::Look look = qilin::host::Look::plain;
@@ -98,6 +106,7 @@ struct Settings {
     // [controls]
     bool rumble = true;               // the DualShock 2's motors on the controller
     unsigned rumble_strength = 100;   // percent
+    bool pause_on_disconnect = false; // the menu opens when a controller that plays goes away
     unsigned stick_deadzone = 15;     // both sticks: this much of their travel from the centre reads as the centre, 0-50
     std::array<std::vector<Binding>, kControlCount> controls;
     // [sound]
@@ -111,6 +120,8 @@ struct Settings {
     // Session state, never written to the INI. A failed recovery must not
     // let a later menu save or autosave discard the original file.
     bool save_allowed = true;
+    // No settings file was there: the game's first start.
+    bool first_start = false;
 };
 
 // Which game's defaults default_settings() gives: main sets it from the disc before the settings are read (each game
@@ -150,6 +161,9 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
 // Write it back (through a temporary file, flushed to the disk before it takes the old one's place, so a failure leaves
 // the old one); false if it can't be written.
 bool save_settings(const std::filesystem::path& folder, const Settings& s);
+// The settings that aren't the defaults', on one line for the log and reports ("smaa = true, volume = 60"), or "none".
+// The names of the player's own devices are left out ("(set)"), and the window's place.
+std::string changed_settings(const Settings& s);
 std::filesystem::path settings_file(const std::filesystem::path& folder);
 
 // ---- What the GS renderer draws by (part F's input; docs/settings.md) ----

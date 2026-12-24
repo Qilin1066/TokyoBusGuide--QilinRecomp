@@ -54,6 +54,17 @@ endif()
 
 `DATA_BESIDE`: a build of the game outside a launcher's kit keeps its data beside it on Windows (Toy Commander's choice; Metropolis Street Racer and 18 Wheeler leave it out). `qilin_host_library` adds `post.cpp` (SMAA and FSR 1), `pipeline_cache.cpp` and `cache_file.cpp`; `QILIN_APP` and `QILIN_APP_TITLE` are required when the layer compiles. The data folder is the first of: `<APP>_SAVE_DIR` (the short name in capitals), `QILIN_SAVE_DIR`, on Windows the launcher kit's `data_folder` and `DATA_BESIDE`'s `data/`, then the per-user `qilin/<app>` (`<app>` is `set_app_name`'s, where one program carries several games). `qilin_host_tests(<game> [DATA_BESIDE] [KIT_GAME <name>] [EXE <name>])`: the last two name the launcher's game and the program for the portable data folder's test where they aren't `<game>`. The game's library compiles `QILIN_DREAMCAST_SOURCES` with its runtime's own definitions (`QILIN_CHECKED_MEMORY`, `QILIN_BRINGUP`), defines `QILIN_VERSION` and `QILIN_ASPECT_NOTE` (the menu's line under the aspect ratio), and links `qilin_host_<game>` and `dreamcast_menu_<game>`. Toy Commander compiles them into `<game>_game`; the lifted family may keep a `dreamcast_hw` library built from the same list. `dreamcast_render_test` compiles `recomp/runtime/memory.cpp` itself: don't also link a library holding it.
 
+What a game's own code calls of the host layer around its loop (`dreamcast/src/program.cpp` and `video.cpp` do it for the three Dreamcast ports; Tokyo Bus Guide does it itself):
+
+- `crash_report.hpp`: `begin_crash_report`, then `describe_exception` (Windows) or `describe_signal`; `report_c_library_stops`; `show_stop_reason` for the box on Windows.
+- `short_memory.hpp`: `watch_memory` once at the start; `needed_thread` for a thread the game can't do without.
+- `quit_request.hpp`: `take_quit_requests(window)` before the window is made, `quit_requested()` beside every `Display::poll()`.
+- `start_mark.hpp`: `begin_start(data folder)` before the window is made, `start_done()` once a picture is shown.
+- `Display::Options`' `x`, `y`, `maximized` and `controller_db_folder`, `Display::window_geometry` at the end, `Display::set_live_resize`.
+- `audio_cushion.hpp`: the push queue (`AudioOut::push`) grows by itself; a game that paces its own queue feeds the cushion and adds its `ms()` to the target.
+
+A Dreamcast port's `main` calls `program::tell_stop` after it has printed a stop's report.
+
 Tokyo Bus Guide includes `host/host.cmake` from `cmake/parts/00-base.cmake` (its paths are its own folder's) and calls `qilin_host_library(tokyobus "Tokyo Bus Guide")` and `qilin_host_tests(tokyobus KIT_GAME tokyobus1 EXE tokyobus_tbg1)`; its program sets `tokyobus1` or `tokyobus2` with `set_app_name`, and `TOKYOBUS_SAVE_DIR` is its variable. It defines `qilin_warnings` and `QILIN_IOS` as the others do.
 
 ### C++

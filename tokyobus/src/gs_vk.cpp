@@ -318,11 +318,11 @@ struct GsVk::Impl {
             s.submitted = true;
             recording = false;
         }
-        if (wait && s.submitted) check(vkWaitForFences(gpu.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        if (wait && s.submitted) qilin::host::wait_fence(gpu.device, s.fence, "the game's drawing");
         cur = (cur + 1) % kSlots;
         Slot& n = slots[cur];
         if (n.submitted) {
-            check(vkWaitForFences(gpu.device, 1, &n.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+            qilin::host::wait_fence(gpu.device, n.fence, "the game's drawing");
             n.submitted = false;
         }
         check(vkResetFences(gpu.device, 1, &n.fence), "vkResetFences");

@@ -23,6 +23,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <string>
 
 #include "machine.hpp"
 #include "thread_host.hpp"
@@ -113,6 +114,8 @@ public:
     void give_idle_core(std::unique_lock<std::mutex>& lk);
 
     uint64_t switches() const { return switches_; }
+    // What each thread is doing, a line each, for the log (it only reads; the lock not to be had: says so).
+    std::string describe();
     // A thread waits for something that will never come (no thread ready, no interrupt source): tests use this.
     bool idle() const { return current_ == nullptr; }
 

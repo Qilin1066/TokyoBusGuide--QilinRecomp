@@ -1,7 +1,7 @@
 # The licences every download carries (sourced by package.sh, package-linux.sh and package-macos.sh, which add their
 # compiler's or MoltenVK's), as Toy Commander's and Ridge Racer 7's: project_licenses <LICENSES folder>, with $root (the source),
 # $build (the build folder) and $PACKAGE set; crlf=1 gives the texts Windows line ends.
-#   <PACKAGE>/LICENSE.txt     this project (GPL-3.0)
+#   <PACKAGE>/LICENSE.txt     this project (all rights reserved)
 #   SDL3/, Dear ImGui/, Vulkan-Headers/, volk/
 #                             what the launcher and the game's runtime are built with
 #   FreeType/                 built into the runtime (the FreeType Licence, the one of its two licences this project
@@ -20,7 +20,7 @@ project_licenses() {
     mkdir -p "$lic/$PACKAGE" "$lic/SDL3" "$lic/Dear ImGui" "$lic/Vulkan-Headers" "$lic/volk" "$lic/FreeType" "$lic/SMAA" "$lic/FidelityFX-FSR"
     to_text "$build/third_party/smaa/LICENSE.txt" > "$lic/SMAA/LICENSE.txt"
     to_text "$build/third_party/fsr1/LICENSE.txt" > "$lic/FidelityFX-FSR/license.txt"
-    to_text "$root/LICENSE" > "$lic/$PACKAGE/LICENSE.txt"  # GPL-3.0
+    to_text "$root/LICENSE" > "$lic/$PACKAGE/LICENSE.txt"
     to_text "$(source_of SDL3 sdl3-src)/LICENSE.txt" > "$lic/SDL3/LICENSE.txt"
     to_text "$(source_of IMGUI imgui-src)/LICENSE.txt" > "$lic/Dear ImGui/LICENSE.txt"
     to_text "$(source_of VULKANHEADERS vulkanheaders-src)/LICENSE.md" > "$lic/Vulkan-Headers/LICENSE.md"

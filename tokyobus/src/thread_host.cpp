@@ -9,6 +9,7 @@
 #include <memory>
 #include <utility>
 
+#include "qilin/host/short_memory.hpp"
 #include "qilin/rt/report.hpp"
 
 #if defined(_WIN32)
@@ -90,14 +91,21 @@ GuestThread::GuestThread(std::function<void()> fn) {
         fn();
     });
 #if defined(_WIN32)
-    const uintptr_t h = _beginthreadex(nullptr, static_cast<unsigned>(kGuestStackBytes), entry, arg.get(), STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    uintptr_t h = 0;
+    do {  // (refused for want of memory: tried again for a moment)
+        h = _beginthreadex(nullptr, static_cast<unsigned>(kGuestStackBytes), entry, arg.get(), STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    } while (!h && qilin::host::wait_for_memory());
     if (!h) qilin::rt::fatal("the host won't start a thread with a %zu-byte stack: %s", kGuestStackBytes, std::strerror(errno));
     handle_ = reinterpret_cast<void*>(h);
 #else
     pthread_attr_t attr;
     if (const int e = pthread_attr_init(&attr)) qilin::rt::fatal("pthread_attr_init: %s", std::strerror(e));
     int e = pthread_attr_setstacksize(&attr, kGuestStackBytes);
-    if (!e) e = pthread_create(&handle_, &attr, entry, arg.get());
+    if (!e) {
+        do {  // (refused for want of memory or threads: tried again for a moment)
+            e = pthread_create(&handle_, &attr, entry, arg.get());
+        } while ((e == EAGAIN || e == ENOMEM) && qilin::host::wait_for_memory());
+    }
     pthread_attr_destroy(&attr);
     if (e) qilin::rt::fatal("the host won't start a thread with a %zu-byte stack: %s", kGuestStackBytes, std::strerror(e));
 #endif

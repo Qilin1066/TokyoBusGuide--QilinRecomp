@@ -22,6 +22,7 @@
 #include "kernel.hpp"
 #include "machine.hpp"
 #include "machine_vif_ref.hpp"
+#include "pause.hpp"
 #include "qilin/path.hpp"
 #include "thread.hpp"
 #include "timer.hpp"
@@ -1277,9 +1278,51 @@ void test_vif_dma() {
     std::printf("vif dma: %s\n", g_failures ? "FAILED" : "ok");
 }
 
+// The computer's sleep is left out of the machine's clock; a pause's time is not (it counts as it did).
+std::atomic<int64_t> g_test_clock{0};
+void test_clock_sleep() {
+    constexpr int64_t second = 1'000'000'000;
+    g_test_clock = 10 * second;
+    set_host_clock_for_tests([] { return g_test_clock.load(); });
+    (void)computer_slept();
+    const int64_t before = now_ns();
+    g_test_clock += second;
+    CHECK(now_ns() - before == second);  // (a second without a reading is a second)
+    g_test_clock += 3600 * second;
+    const int64_t woken = now_ns();
+    CHECK(woken - before >= second && woken - before < 2 * second);
+    CHECK(computer_slept() && !computer_slept());
+    g_test_clock += second / 2;
+    CHECK(now_ns() - woken == second / 2);
+    const int64_t paused_at = now_ns();
+    request_pause(true);
+    g_test_clock += 60 * second;
+    request_pause(false);
+    CHECK(now_ns() - paused_at == 60 * second);
+    CHECK(!computer_slept());
+    // Two threads reading through a sleep: neither sees time go back, nor the hour.
+    std::atomic<bool> back{false}, stop{false};
+    const int64_t first = now_ns();
+    const auto reader = [&] {
+        for (int64_t last = now_ns(); !stop;) {
+            const int64_t now = now_ns();
+            if (now < last) back = true;
+            last = now;
+        }
+    };
+    std::thread a(reader), b(reader);
+    for (int i = 0; i < 200; ++i) g_test_clock += i % 20 == 19 ? 3600 * second : second / 100, std::this_thread::yield();
+    stop = true;
+    a.join(), b.join();
+    CHECK(!back && now_ns() - first < 30 * second);
+    set_host_clock_for_tests(nullptr);
+    std::printf("clock and sleep: %s\n", g_failures ? "FAILED" : "ok");
+}
+
 }  // namespace
 
 int main() {
+    test_clock_sleep();  // (first: the clock starts again after it)
     test_disc_path();
     test_launch_image();
     test_port_entries();

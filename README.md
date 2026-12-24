@@ -91,6 +91,9 @@ device itself from your disc's `.iso`; no PC is needed.
    `tokyobus.log`, whichever is newer, for a problem report.
 4. **Remove a game from this device** takes a game's disc copy and build off the device to free its storage (several
    gigabytes); its saves are kept, and adding the disc again plays on from them.
+4. **Back up saves** writes both games' memory cards to a zip file you keep, and **Restore saves** puts one back (from a
+   backup, or a zip of a PC's `memcards/card0`); the card that was there is kept until the next restore. The phone's Back
+   button opens and closes the settings menu in a game.
 
 **If you had the earlier per-game apps** (releases up to 0.2.1 had a Tokyo Bus Guide app and a Tokyo Bus Guide 2 app):
 the new app installs over the Tokyo Bus Guide app and keeps its saves and its disc (tap **Build Tokyo Bus Guide** once,
@@ -135,7 +138,7 @@ ctest --test-dir build -C Release
 F1 (or Esc; on a controller Back and Start together) opens the settings menu: picture (render resolution, aspect
 ratio including widescreen, HUD placement, anti-aliasing, FSR), frame rate, controls (DualShock 2 layout, bindings,
 rumble, dead zone), a steering wheel and pedals (docs/wheels.md), sound and the console's time zone. Other keys: F3
-shows or hides the frame times, F9 saves a capture of the next frames for a problem report (`captures/capture-<date>-<time>.tar` in the per-user folder below), F11 or Alt+Enter switches
+shows or hides the frame times, F9 saves a capture of the next frames for a problem report (`captures/capture-<date>-<time>.tar` in the per-user folder below), F12 saves a screenshot (`screenshots/`, same place), F11 or Alt+Enter switches
 full screen; none of these, nor Esc and F1, can be bound to the game's buttons. Settings are kept in `tokyobus.ini` in the per-user folder
 `qilin/tokyobus1` or `qilin/tokyobus2` (`%LOCALAPPDATA%` on Windows, `~/.local/share` on Linux,
 `~/Library/Application Support` on macOS). `docs/settings.md` lists every key.
@@ -150,7 +153,8 @@ The same folder holds the rest of what the game keeps:
 
 ## Licence
 
-GPL-3.0 (`LICENSE`). The libraries it fetches keep their own licences (SDL3, Dear ImGui, Vulkan-Headers, volk,
+All rights reserved. No licence is granted for this project's own code or documentation: nobody may use, copy, change or
+distribute it without the owner's explicit written permission ([LICENSE](LICENSE)). The libraries it fetches keep their own licences (SDL3, Dear ImGui, Vulkan-Headers, volk,
 FreeType, SMAA, FidelityFX FSR 1); the downloads carry them in `LICENSES/`.
 
 Tokyo Bus Guide is a trademark of its owners. This project is not affiliated with them or with Sony Interactive

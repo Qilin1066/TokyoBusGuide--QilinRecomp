@@ -101,4 +101,29 @@ std::string encode_bmp(std::span<const uint8_t> rgba, uint32_t width, uint32_t h
 inline constexpr uint32_t kMaxWavFrames = (UINT32_MAX - 36) / 4;
 std::optional<std::array<uint8_t, 44>> wav_header(uint64_t frames);
 
+// "It froze" is all a player can say: whether the game has drawn nothing new for kSeconds (said once, and again when it
+// goes on). `drawn` counts what the game draws; `paused`: under the settings menu, or the computer slept meanwhile.
+class StillWatch {
+public:
+    enum class Say : uint8_t { nothing, still, again };
+    static constexpr double kSeconds = 15.0;
+    Say look(double now, uint64_t drawn, bool paused) {
+        if (drawn != drawn_ || drawn == 0 || paused || now - last_ > 5.0) {
+            const bool again = said_ && drawn != drawn_;
+            if (drawn != drawn_) said_ = false;
+            drawn_ = drawn, since_ = last_ = now;
+            return again ? Say::again : Say::nothing;
+        }
+        last_ = now;
+        if (said_ || now - since_ < kSeconds) return Say::nothing;
+        said_ = true;
+        return Say::still;
+    }
+
+private:
+    uint64_t drawn_ = 0;
+    double since_ = 0, last_ = 0;
+    bool said_ = false;
+};
+
 }  // namespace tokyobus::frame_tools

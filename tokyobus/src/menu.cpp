@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <iterator>
 #include <bit>
 #include <cstdio>
@@ -21,6 +22,7 @@
 #include <ctime>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -29,6 +31,7 @@
 #include "qilin/host/capture.hpp"
 #include "qilin/host/file_writer.hpp"
 #include "qilin/host/audio.hpp"
+#include "qilin/host/image.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 #include "save_history.hpp"
@@ -177,7 +180,12 @@ Menu::Menu(host::Display& display, Settings& settings, std::filesystem::path fol
     });
     display.set_event_hook([this](const void* e) { return handle(e); });
     ok_ = true;
-    hint_ = true;
+#if defined(__ANDROID__)
+    // The phone's Back opens and closes the menu, as Esc does (it left the game, its progress with it).
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+#endif
+    // At the game's first start only: someone who has settings has seen it.
+    hint_ = s_.first_start;
     hint_until_ = SDL_GetTicks() + kHintMs;
     qilin::rt::log("%s", kHint);
 }
@@ -316,7 +324,7 @@ bool Menu::handle(const void* event) {
         if (!capture_ready()) return true;
         if (!e.key.repeat) {
             const char* name = SDL_GetScancodeName(e.key.scancode);
-            if (e.key.scancode == SDL_SCANCODE_ESCAPE) {
+            if (e.key.scancode == SDL_SCANCODE_ESCAPE || e.key.key == SDLK_AC_BACK) {
                 end_capture(0);
                 note_.clear();
             } else if (name && *name && !key_reserved(name)) {
@@ -332,10 +340,16 @@ bool Menu::handle(const void* event) {
     const bool shown = open_ || opening_;
     switch (e.type) {
         case SDL_EVENT_KEY_DOWN:
-            // Give an active editor or popup the first chance to handle Escape.
-            if (e.key.key == SDLK_ESCAPE && open_ &&
-                (ImGui::GetIO().WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))) break;
-            if (!e.key.repeat && (e.key.key == SDLK_F1 || e.key.key == SDLK_ESCAPE)) {
+            // Give an active editor or popup the first chance to handle Escape (Android's Back is one
+            // here, which ImGui doesn't know as such).
+            if ((e.key.key == SDLK_ESCAPE || e.key.key == SDLK_AC_BACK) && open_ &&
+                (ImGui::GetIO().WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))) {
+                if (e.key.key != SDLK_AC_BACK) break;
+                ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+                ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+                return true;
+            }
+            if (!e.key.repeat && (e.key.key == SDLK_F1 || e.key.key == SDLK_ESCAPE || e.key.key == SDLK_AC_BACK)) {
                 toggle();
                 return true;
             }
@@ -346,6 +360,10 @@ bool Menu::handle(const void* event) {
             if (!e.key.repeat && e.key.key == SDLK_F3) {  // the frame-time readout, kept in the settings
                 s_.performance_overlay = !s_.performance_overlay;
                 save();
+                return true;
+            }
+            if (!e.key.repeat && e.key.key == SDLK_F12 && !key_bound("F12")) {
+                screenshot();
                 return true;
             }
             break;
@@ -376,6 +394,12 @@ bool Menu::handle(const void* event) {
         case SDL_EVENT_GAMEPAD_AXIS_MOTION: return true;
         default: return false;
     }
+}
+
+void Menu::open_for(const std::string& why) {
+    if (!ok_ || wants_pause()) return;
+    notify(why);
+    toggle();
 }
 
 void Menu::toggle() {
@@ -650,6 +674,95 @@ void Menu::frame_shown() {
     if (--frames_wanted_ == 0) finish_capture();
 }
 
+bool Menu::key_bound(const char* name) const {
+    for (const auto& list : s_.controls)
+        for (const Binding& b : list)
+            if (b.kind == Binding::kKey && SDL_strcasecmp(b.key.c_str(), name) == 0) return true;
+    return false;
+}
+
+// F12: the picture as last shown, at the size it was drawn (the internal resolution's), as a PNG in
+// the data folder's screenshots/, named for the moment ("Tokyo Bus Guide 2026-12-22 18-04-05.png", with
+// " (2)" and on for more in one second). Made and written on the file writer's thread; where it went
+// is said where the hint goes.
+void Menu::screenshot() {
+    std::vector<uint8_t> rgba;
+    uint32_t w = 0, h = 0;
+    if (!frame_source_ || !frame_source_(rgba, w, h)) {
+        notify("No picture to take a screenshot of yet.", 4000);
+        return;
+    }
+    std::vector<uint32_t> opaque(size_t{w} * h);  // (its alpha is the console's own business)
+    if (rgba.size() < opaque.size() * 4) return;
+    std::memcpy(opaque.data(), rgba.data(), opaque.size() * 4);
+    for (uint32_t& pixel : opaque) reinterpret_cast<uint8_t*>(&pixel)[3] = 255;
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#if defined(_WIN32)
+    const bool converted = localtime_s(&local, &now) == 0;
+#else
+    const bool converted = localtime_r(&now, &local) != nullptr;
+#endif
+    char stamp[32] = "unknown time";
+    if (converted) std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H-%M-%S", &local);
+    std::string title = title_;  // (without what a file's name can't have)
+    std::erase_if(title, [](char c) { return std::string_view("\\/:*?\"<>|").find(c) != std::string_view::npos; });
+    qilin::host::file_writer().post([dir = folder_ / "screenshots", base = title + " " + stamp, w, h, pixels = std::move(opaque), mailbox = written_] {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        std::string said = "The screenshot couldn't be written: too many in one second.", error;
+        for (unsigned n = 1; n <= 99; ++n) {
+            const std::filesystem::path file = dir / qilin::native_path(base + (n > 1 ? " (" + std::to_string(n) + ")" : std::string()) + ".png");
+            const qilin::host::NewPng result = host::save_new_png(file, w, h, pixels.data(), error);
+            if (result == qilin::host::NewPng::kept) continue;  // (one already so named)
+            said = result == qilin::host::NewPng::written ? "Screenshot: " + qilin::utf8_path(file) : "The screenshot couldn't be written: " + error;
+            break;
+        }
+        const std::lock_guard hold(mailbox->m);
+        mailbox->capture_banner = said;
+    });
+}
+
+// What a report needs of the program and the machine: no folders, no names of the player's devices.
+std::string Menu::report_details() const {
+    std::string info = title_ + " (Tokyo Bus Guide QilinRecomp " + TOKYOBUS_VERSION + ", " + SDL_GetPlatform() + ")\n";
+    info += "computer: " + std::to_string(SDL_GetNumLogicalCPUCores()) + " threads, " + std::to_string(SDL_GetSystemRAM()) + " MB of memory\n";
+    info += "graphics device: " + display_.device_name() + "\n";
+    info += "driver: " + display_.gpu().driver + "\n";
+    std::string layers;
+    for (const std::string& layer : display_.gpu().layers) layers += (layers.empty() ? "" : ", ") + layer;
+    info += "Vulkan layers of other programs: " + (layers.empty() ? std::string("none") : layers) + "\n";
+    info += "render resolution: " + (s_.render_resolution ? std::to_string(s_.render_resolution) + "x" : std::string("the window's")) +
+            " (as set)\n";
+    info += "settings changed from the defaults: " + changed_settings(s_) + "\n";
+    if (hooks_.capture_info) info += hooks_.capture_info();
+    const host::FrameTimes::Summary ft = display_.frame_times().summary();
+    char line[192];
+    std::snprintf(line, sizeof line, "frame times: %.1f fps (%.2f ms), 1%% low %.1f, 0.1%% low %.1f, worst %.1f ms over %zu frames\n", ft.fps, ft.average_ms,
+                  ft.low1_fps, ft.low01_fps, ft.worst_ms, ft.frames);
+    return info + line;
+}
+
+void Menu::open_data_folder() {
+    // (Saves, screenshots, captures and texture packs are all in it.)
+    std::string url = "file://";
+    const std::u8string generic = folder_.generic_u8string();
+    const std::string path(generic.begin(), generic.end());
+    if (!path.starts_with('/')) url += '/';
+    for (const char ch : path) {
+        const auto c = static_cast<unsigned char>(ch);
+        if ((c < 0x80 && std::isalnum(c)) || c == '/' || c == ':' || c == '-' || c == '_' || c == '.' || c == '~') {
+            url += ch;
+        } else {
+            char hex[4];
+            std::snprintf(hex, sizeof hex, "%%%02X", unsigned(c));
+            url += hex;
+        }
+    }
+    about_note_.clear();
+    if (!SDL_OpenURL(url.c_str())) about_note_ = std::string("The folder couldn't be opened: ") + SDL_GetError() + ". It is " + qilin::utf8_path(folder_);
+}
+
 bool Menu::take_capture_frame() {
     std::vector<uint8_t> rgba;
     uint32_t w = 0, h = 0;
@@ -677,16 +790,7 @@ void Menu::finish_capture(bool exiting) {
     const std::filesystem::path dir = folder_ / "captures";
     const std::string name = qilin::host::capture_archive_name();
     const std::filesystem::path file = dir / (name + ".tar");
-    std::string info = title_ + " (Tokyo Bus Guide QilinRecomp " + TOKYOBUS_VERSION + ")\n";
-    info += "graphics device: " + display_.device_name() + "\n";
-    info += "render resolution: " + (s_.render_resolution ? std::to_string(s_.render_resolution) + "x" : std::string("the window's")) +
-            " (as set)\n";
-    if (hooks_.capture_info) info += hooks_.capture_info();
-    const qilin::host::FrameTimes::Summary ft = display_.frame_times().summary();
-    char line[192];
-    std::snprintf(line, sizeof line, "frame times: %.1f fps (%.2f ms), 1%% low %.1f, 0.1%% low %.1f, worst %.1f ms over %zu frames\n", ft.fps, ft.average_ms,
-                  ft.low1_fps, ft.low01_fps, ft.worst_ms, ft.frames);
-    info += line;
+    std::string info = report_details();
     info += "frames captured: " + std::to_string(frames_.size()) +
             (exiting ? " (capture ended when the game closed)\n"
              : open_ ?  " (capture ended while settings paused the game)\n"
@@ -759,7 +863,20 @@ void Menu::draw_menu() {
         ImGui::SameLine(ImGui::GetCursorPosX() + offset);
     if (ImGui::Button("Close (Esc)")) close_asked_ = true;  // tick() closes it, once the frame is built
     if (available >= buttons) ImGui::SameLine();
-    if (ImGui::Button("Quit the game")) quit_ = true;
+    // Quit asks first: it is one press beside Close, where the menu opens, and the game's progress
+    // since its last save goes with it.
+    if (ImGui::Button("Quit the game")) ImGui::OpenPopup("Quit?");
+    if (ImGui::BeginPopupModal("Quit?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::Text("Quit %s? Progress since the game last saved is lost.", title_.c_str());
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (ImGui::Button("Keep playing") || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+        ImGui::SameLine();
+        if (ImGui::Button("Quit")) {
+            quit_ = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
     ImGui::Separator();
     const auto chosen = [this](const char* page) {
         return select_page_ == page ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
@@ -998,6 +1115,9 @@ void Menu::play_page() {
     }
     SDL_free(ids);
     if (n > 1) ImGui::TextDisabled("Every controller connected plays, as one DualShock 2.");
+    if (ImGui::IsWindowAppearing() || SDL_GetTicks() - refused_asked_ >= 2000) refused_pads_ = display_.refused_controllers(), refused_asked_ = SDL_GetTicks();
+    for (const std::string& name : refused_pads_)
+        ImGui::TextWrapped("%s is connected, but this account may not read it: the steam-devices package has the rules that allow it.", name.c_str());
     ImGui::Checkbox("Rumble", &s_.rumble);
     ImGui::BeginDisabled(!s_.rumble);
     {
@@ -1076,7 +1196,8 @@ void Menu::play_page() {
     ImGui::TextDisabled(hooks_.tbg2 ? "are pressed all the way by a button or a key; on LT and RT (the brake L1 and the accelerator R1 by default)"
                                       : "are pressed all the way by a button or a key; on LT and RT (the brake L2 and the accelerator R2 by default)");
     ImGui::TextDisabled("part way, by the trigger's pull.");
-    ImGui::TextDisabled("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F9: a capture. F11 or Alt+Enter: full screen.");
+    ImGui::TextDisabled("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F9: a capture. F11 or Alt+Enter: full screen. "
+                        "F12: a screenshot.");
 
     ImGui::SeparatorText("Sound");
     int volume = int(s_.volume);
@@ -1114,7 +1235,7 @@ void Menu::play_page() {
                 if (!save_settings(folder_, s_)) restore_note_ = "The settings couldn't be saved: the restore wasn't asked for.";
                 else if (request_save_restore(folder_, save_history_[i].dir, restore_note_)) {
                     restore_pending_ = true;
-                    restart_program();
+                    restart_program(folder_, restore_note_);  // (returns only if it can't: the note says so)
                 }
             }
             ImGui::PopID();
@@ -1134,7 +1255,25 @@ void Menu::play_page() {
     if (ImGui::InputInt("Time zone (minutes from UTC)", &zone, 15, 60)) s_.time_zone = std::clamp(zone, -720, 840);
     ImGui::TextDisabled("540: Japan (a Japanese console's), 0: London, -300: New York.");
 
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+    ImGui::SeparatorText("Pause by itself");
+    ImGui::Checkbox("Pause when another window has the focus", &s_.pause_unfocused);
+    ImGui::Checkbox("Pause when the computer sleeps", &s_.pause_asleep);
+#else
+    ImGui::SeparatorText("Pause by itself");
+#endif
+    ImGui::Checkbox("Pause when a playing controller is disconnected", &s_.pause_on_disconnect);
+
     ImGui::SeparatorText("About");
+    if (ImGui::Button("Copy details for a report"))
+        about_note_ = SDL_SetClipboardText(report_details().c_str()) ? "Copied: paste it into the report." : std::string("It couldn't be copied: ") + SDL_GetError();
+    ImGui::SameLine();
+    if (ImGui::Button("Save a screenshot")) screenshot();
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+    ImGui::SameLine();
+    if (ImGui::Button("Open the data folder")) open_data_folder();
+#endif
+    if (!about_note_.empty()) ImGui::TextWrapped("%s", about_note_.c_str());
     ImGui::TextWrapped("%s, Tokyo Bus Guide QilinRecomp %s: a static recompilation, the game's own code compiled for this computer.",
                        title_.c_str(), TOKYOBUS_VERSION);
     ImGui::TextWrapped("Graphics: Vulkan. Window, sound and input: SDL3 (zlib). Menu: Dear ImGui (MIT). SMAA (MIT, Jimenez et al.). "

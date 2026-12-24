@@ -38,9 +38,7 @@ constexpr const char* kProcessor = "ARM64";
 std::FILE* g_log = nullptr;
 std::mutex g_mutex;
 char g_build[192] = "";
-#if defined(QILIN_IOS)
-void (*g_fatal_hook)(const char*) = nullptr;
-#endif
+std::atomic<void (*)(const char*)> g_fatal_hook{nullptr};
 
 void write_lines(const char* prefix, const char* format, std::va_list arguments) {
     for (std::FILE* out : {stderr, g_log}) {
@@ -70,9 +68,11 @@ void write_line(const char* prefix, const char* format, std::va_list arguments) 
 
 }  // namespace
 
-#if defined(QILIN_IOS)
 void set_fatal_hook(void (*show)(const char* message)) { g_fatal_hook = show; }
-#endif
+
+void tell_stop(const char* message) {
+    if (void (*show)(const char*) = g_fatal_hook.load()) show(message);
+}
 
 namespace {
 std::atomic<void (*)()> g_before_fatal_end{nullptr};
@@ -118,7 +118,6 @@ void crash_line(const char* format, ...) {
 void fatal(const char* format, ...) {
     std::va_list arguments;
     va_start(arguments, format);
-#if defined(QILIN_IOS)
     char text[1024];
     std::va_list copy;
     va_copy(copy, arguments);
@@ -126,7 +125,6 @@ void fatal(const char* format, ...) {
     va_end(copy);
     if (g_build[0] && length >= 0 && static_cast<std::size_t>(length) < sizeof text)
         std::snprintf(text + length, sizeof text - static_cast<std::size_t>(length), "\n\n%s", g_build);
-#endif
     // The lock stays held until the exit: let go here, a second thread stopping at the same moment took it and
     // wrote a second "stopped:" block after the first; it now waits until the process ends.
     g_mutex.lock();
@@ -134,10 +132,8 @@ void fatal(const char* format, ...) {
     put_build(g_log);
     write_lines("stopped: ", format, arguments);
     va_end(arguments);
-#if defined(QILIN_IOS)
-    if (g_fatal_hook) g_fatal_hook(text);
-#endif
     if (void (*before_end)() = g_before_fatal_end.exchange(nullptr)) before_end();
+    tell_stop(text);
     // At once: other threads may be running, and the objects they use must not be torn down under them.
     std::_Exit(70);
 }

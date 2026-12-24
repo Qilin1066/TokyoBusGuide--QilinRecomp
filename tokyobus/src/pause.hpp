@@ -18,6 +18,8 @@
 // Runtime code: no std::format.
 #pragma once
 
+#include <cstdint>
+
 namespace tokyobus {
 
 enum class HoldPoint : unsigned { vertical_blank, sound, count };
@@ -25,6 +27,8 @@ enum class HoldPoint : unsigned { vertical_blank, sound, count };
 // From the window's thread: ask for the pause, or end it (every held thread goes on).
 void request_pause(bool on);
 bool pause_requested();
+// How many pauses have ended so far (timer.cpp: the time under one isn't the computer's sleep).
+uint32_t pauses_ended();
 // Whether that thread is held now.
 bool held_at(HoldPoint where);
 // The game's frames have stopped: the vertical blank's thread is held.

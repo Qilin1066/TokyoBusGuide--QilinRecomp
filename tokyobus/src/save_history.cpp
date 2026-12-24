@@ -32,6 +32,9 @@
 #endif
 
 #include "qilin/host/file_store.hpp"
+#if defined(QILIN_IOS)
+#include "qilin/host/ios.hpp"
+#endif
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 
@@ -694,18 +697,53 @@ void set_command_line(int argc, char** argv) {
         g_args[0] = qilin::utf8_path(fs::absolute(qilin::native_path(g_args[0])));
 }
 
-void restart_program() {
+void restart_program([[maybe_unused]] const std::filesystem::path& data, std::string& error) {
+    error.clear();
     std::fflush(nullptr);
-#if defined(_WIN32)
-    // The command line exactly as this process got it: arguments with spaces (disc folders often have them) stay
-    // quoted as the player quoted them.
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+    const auto restart_failed = [&](const std::error_code& reason) {
+        error = "The restore is queued. Close and reopen the game to apply it.";
+        if (reason) error += " Automatic restart failed (" + reason.message() + ").";
+    };
+#endif
+#if defined(QILIN_IOS)
+    // An app can't start itself again: the restore is done when the player
+    // opens it again (the request is written already).
+    qilin::host::ios::tell("Tokyo Bus Guide", "The save is restored when the game starts again. It closes now: open it again from the Home Screen.");
+    std::fflush(nullptr);
+    std::_Exit(0);  // guest threads are parked on host threads: no static destructors
+#elif defined(__ANDROID__)
+    // Nor can an Android app start its process again: the program execvp found was the system's, the game vanished, and
+    // the restore waited for a start by hand. The game's process ends, and the launcher, in its own process, sees this
+    // file when it comes back in front and opens the game again. (The data folder is files/qilin/<game>.)
+    if (std::FILE* f = qilin::open_file(data.parent_path().parent_path() / "restart-game", "w")) {
+        std::fputs(qilin::utf8_path(data.filename()).c_str(), f);
+        std::fclose(f);
+    }
+    std::fflush(nullptr);
+    std::_Exit(0);  // guest threads are parked on host threads: no static destructors
+#elif defined(_WIN32)
+    // The command line exactly as this process got it: arguments with spaces
+    // (disc folders often have them) stay quoted as the player quoted them.
     STARTUPINFOW si{};
     si.cb = sizeof si;
+    // The same standard output and error (the launcher's run.log and run-errors.log): the game
+    // started again wrote its messages nowhere.
+    const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE), err = GetStdHandle(STD_ERROR_HANDLE);
+    const bool pass_std = out && out != INVALID_HANDLE_VALUE && err && err != INVALID_HANDLE_VALUE;
+    if (pass_std) {
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        si.hStdOutput = out, si.hStdError = err;
+    }
     PROCESS_INFORMATION pi{};
     std::wstring executable(MAX_PATH, L'\0');
     for (;;) {
         const DWORD size = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-        if (!size) qilin::rt::fatal("restart: cannot find the running program (error %lu)", GetLastError());
+        if (!size) {
+            restart_failed({static_cast<int>(GetLastError()), std::system_category()});
+            return;
+        }
         if (size < executable.size()) {
             executable.resize(size);
             break;
@@ -713,18 +751,27 @@ void restart_program() {
         executable.resize(executable.size() * 2);
     }
     std::wstring line = GetCommandLineW();
-    if (!CreateProcessW(executable.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
-        qilin::rt::fatal("restart: cannot start the program again (error %lu)", GetLastError());
+    if (!CreateProcessW(executable.c_str(), line.data(), nullptr, nullptr, pass_std ? TRUE : FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        restart_failed({static_cast<int>(GetLastError()), std::system_category()});
+        return;
+    }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     std::_Exit(0);  // guest threads are parked on host threads: no static destructors
 #else
-    if (g_args.empty()) qilin::rt::fatal("restart: the command line wasn't recorded");
+    if (g_args.empty()) {
+        restart_failed({});
+        return;
+    }
     std::vector<char*> argv;
     for (std::string& a : g_args) argv.push_back(a.data());
     argv.push_back(nullptr);
-    execvp(argv[0], argv.data());  // returns only on failure (the data folder's lock is closed on exec)
-    qilin::rt::fatal("restart: cannot start %s again", argv[0]);
+    // Only the standard streams go on: the data folder's lock, the disc, the sound's and the
+    // graphics' devices stayed open in the program started in this one's place.
+    for (int fd = 3; fd < 1024; ++fd)
+        if (const int flags = fcntl(fd, F_GETFD); flags >= 0) fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+    execvp(argv[0], argv.data());  // returns only on failure
+    restart_failed({errno, std::generic_category()});
 #endif
 }
 

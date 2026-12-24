@@ -12,6 +12,7 @@
 // Runtime code: no std::format.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -33,10 +34,16 @@ struct FaultContext {
     // Prints what the machine knows of the guest thread that faulted (its id, the last instruction to touch memory,
     // its registers) with qilin::rt::crash_line. May be null.
     void (*describe_thread)() = nullptr;
+    // The host layer's account of a fault, into `out` (qilin/host/crash_report.hpp): on Windows `info` is the
+    // EXCEPTION_POINTERS*, elsewhere the siginfo_t* of `signal` with its context. Null: left out.
+    void (*describe_host)(int signal, const void* info, const void* context, char* out, size_t size) = nullptr;
 };
 
 // At the program's start: an uncaught exception reported (before the game's code is known).
 void report_uncaught();
+// A stop past any exception filter (Windows: std::abort, an invalid argument to the C library, a pure virtual call):
+// reported as a fault is, with what it was, and the end.
+[[noreturn]] void report_stop(const char* what);
 // Windows: the process at above-normal priority (QILIN_PRIORITY=normal leaves it normal), as the Dreamcast ports run
 // (their dreamcast/src/program.cpp), so that a busy machine's other programs (a build, say) don't take the processor
 // from the game's threads (the guest's, the clock's, VIF1's, the GS's, the sound's) for long stretches. Threads that

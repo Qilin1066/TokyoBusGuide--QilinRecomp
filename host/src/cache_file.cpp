@@ -3,11 +3,13 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <vector>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -40,12 +42,31 @@ bool valid_path(const std::filesystem::path& path) {
     return !path.empty() && path.native().find(std::filesystem::path::value_type{}) == std::filesystem::path::string_type::npos;
 }
 
+// The temporaries a crash or a power cut left beside `path` (a pipeline cache's can be tens of
+// megabytes, and nothing else ever took them away): removed once they are ten minutes old, so a
+// second copy of the game writing one now keeps its own.
+void remove_stale_temporaries(const std::filesystem::path& path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path folder = path.has_parent_path() ? path.parent_path() : fs::path(".");
+    const auto now = fs::file_time_type::clock::now();
+    std::vector<fs::path> stale;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->path().filename().u8string().starts_with(u8".qilin.tmp.cache.")) continue;
+        std::error_code status;
+        const auto written = fs::last_write_time(it->path(), status);
+        if (!status && it->is_regular_file(status) && now - written > std::chrono::minutes(10)) stale.push_back(it->path());
+    }
+    for (const fs::path& file : stale) fs::remove(file, ec);
+}
+
 // Road Rage's checked replacement: a unique sibling temporary, synced and
 // closed before replacing the last complete cache. No game data belongs here.
 std::atomic<unsigned> serial{0};
 template <typename Write>
 bool replace(const std::filesystem::path& path, Write write_contents) {
     if (!valid_path(path)) return false;
+    remove_stale_temporaries(path);
 #ifdef _WIN32
     const int pid = _getpid();
 #else

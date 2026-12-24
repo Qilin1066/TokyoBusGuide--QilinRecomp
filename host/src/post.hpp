@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
 #include "qilin/host/vulkan.hpp"
 
@@ -49,6 +50,10 @@ private:
     void make_shared();
     void make_smaa();
     void make_fsr();
+    struct Refused {
+        uint32_t w = 0, h = 0;  // the size its images were refused at, or 0
+    };
+    bool resize(std::span<Image> images, const char* effect, Refused& refused, uint32_t w, uint32_t h, VkImageUsageFlags usage);
 
     const Gpu* gpu_ = nullptr;
     bool compute_ = false;
@@ -69,6 +74,7 @@ private:
     VkPipeline fsr_pipelines_[2] = {};
     VkDescriptorSet fsr_sets_[2] = {};
     Image fsr_images_[2];
+    Refused smaa_refused_, fsr_refused_;
     // What the images hold: the source they were made from, and whether each
     // result is still that source's (FSR's: of SMAA's result or not, at what sharpness).
     VkImageView source_ = VK_NULL_HANDLE;

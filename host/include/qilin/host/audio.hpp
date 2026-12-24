@@ -42,6 +42,8 @@
 #include <string>
 #include <vector>
 
+#include "qilin/host/audio_cushion.hpp"
+
 struct SDL_AudioStream;
 
 namespace qilin::host {
@@ -165,7 +167,8 @@ public:
     explicit AudioOut(std::string device, unsigned initial_rate = 32000);
     explicit AudioOut(unsigned rate, const std::string& device = {}) : AudioOut(device, rate) {}
     AudioOut() : AudioOut(std::string(), 32000) {}
-    // The playback devices' names, for choosing one (the settings menu).
+    // The playback devices' names, for choosing one (the settings menu); two alike are "Name" and
+    // "Name (2)" (device_names.hpp).
     static std::vector<std::string> playback_devices();
     ~AudioOut();
     AudioOut(const AudioOut&) = delete;
@@ -181,6 +184,7 @@ public:
     void push(const int16_t* left_right, size_t frames, unsigned rate);
 
     // Loudness, 0 to 100% of the sound as made, or silent (`muted`).
+    // Never waits for a device being opened (half a second and more, with some): it takes effect then.
     void set_volume(unsigned percent, bool muted = false);
 
     // What happened to the output since the last call, for the log: no
@@ -201,6 +205,8 @@ public:
     void set_paused(bool paused);
 
     double target_ms() const { const std::lock_guard lock(device_mutex_); return target_ms_; }
+    // Of it, what a queue that kept running dry has added for now (audio_cushion.hpp), 0 to 40.
+    int cushion_ms() const { return cushion_shown_.load(std::memory_order_relaxed); }
 
     // Since the last call (any thread): how much was queued on average and at
     // most, the playback speed, how often the queue ran dry, and how often and
@@ -247,6 +253,8 @@ private:
     void unavailable(const char* reason);
     void mark_failed(const char* reason);
     void note(std::string text);
+    void apply_gain();  // device_mutex_ held
+    void set_target(uint64_t now_ms);  // lifecycle and stream locks held: the target with the cushion
     mutable std::mutex device_mutex_;  // pointer/lifecycle, then SDL stream lock
     bool audio_initialized_ = false, warned_ = false, paused_ = false;
     std::chrono::steady_clock::time_point retry_at_{};
@@ -273,9 +281,15 @@ private:
     unsigned requested_rate_;           // the latest producer format, including while unavailable
     unsigned rate_ = 0;                  // the live stream format
     double target_ms_ = kTargetMs, device_period_ms_ = 0;
+    double base_target_ms_ = kTargetMs;  // the target without the cushion
+    AudioCushion cushion_;               // SDL stream lock
+    uint64_t last_push_ms_ = 0;          // SDL stream lock: when sound last came, for the cushion
+    std::atomic<int> cushion_shown_{0};
+    std::chrono::nanoseconds preferred_backoff_{std::chrono::seconds(1)};
     double smoothed_ms_ = kTargetMs, ratio_ = 1.0;  // the pushing thread's own
     // SDL stream lock protects the queue, format and resampler state, including callbacks.
-    float gain_ = 1.0f;
+    std::atomic<float> gain_{1.0f};  // as asked for
+    float applied_gain_ = 1.0f;      // as the stream has it (device_mutex_)
     AudioQueue queue_{0, 0};
     QueueMode mode_ = QueueMode::idle;
     std::atomic<uint64_t> sum_us_{0}, dropped_us_{0};

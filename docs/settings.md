@@ -8,7 +8,7 @@ Carried over from RidgeRacer7--QilinRecomp and renamed (`ridgeracer7` to `tokyob
 `ridgeracer7.ini` to `tokyobus.ini`): `host/`, `tokyobus/src/{settings,menu,pause,texture_packs,fault,trace,host_profile}.*`
 and their tests, the player kit and CI. The PS3-only parts were removed (the RSX, `dev_hdd0`, the PS3's fonts, RPCS3,
 FFmpeg's ATRAC3plus and films, DLC, the console's language). The launcher (`tools/player-kit/launcher/`) is Toy
-Commander's master copy, launcher 18, unchanged (checked with `diff -r`).
+Commander's master copy, unchanged (its version is in `LAUNCHER_VERSION`).
 
 ## The settings file (`tokyobus.ini`)
 
@@ -22,14 +22,14 @@ running with this data folder" on stderr and in a message box (none with `TOKYOB
 
 | Section | Keys (default) |
 |---|---|
-| `[display]` | `preset` (original; low-end; desktop sets render 3x, anisotropy 16, SMAA), `fullscreen`, `monitor`, `scaling`, `smooth`, `look`, `scanlines`, `mask`, `render_resolution` (1; 1-4 or `window`), `aspect_ratio` (4:3; 16:9, 16:10, 21:9, 32:9, auto), `hud` (middle; edges, stretched), `hud_placement` (original; custom with `hud_inset_x`, `hud_inset_y` 0-25), `anisotropy` (1), `texture_packs` (true: replacements from `textures/load`) and `dump_textures` (false: each texture drawn saved once to `textures/dump`), both applied at once through `render_changed`, with the menu's Reload through `Hooks::reload_texture_packs`, `smaa`, `fsr`, `sharpness` (80), `gpu` |
+| `[display]` | `preset` (original; low-end; desktop sets render 3x, anisotropy 16, SMAA), `fullscreen`, `monitor`, `window_width`, `window_height` (0: the program's own), `window_x`, `window_y` (center), `window_maximized` (written as the window was left), `pause_unfocused`, `pause_asleep` (false), `scaling`, `smooth`, `look`, `scanlines`, `mask`, `render_resolution` (1; 1-4 or `window`), `aspect_ratio` (4:3; 16:9, 16:10, 21:9, 32:9, auto), `hud` (middle; edges, stretched), `hud_placement` (original; custom with `hud_inset_x`, `hud_inset_y` 0-25), `anisotropy` (1), `texture_packs` (true: replacements from `textures/load`) and `dump_textures` (false: each texture drawn saved once to `textures/dump`), both applied at once through `render_changed`, with the menu's Reload through `Hooks::reload_texture_packs`, `smaa`, `fsr`, `sharpness` (80), `gpu` |
 | `[performance]` | `frame_rate` (original: the console's 59.94 Hz; display: the vertical blanks paced by a display near 60 Hz or a multiple, the console's pace kept on any other), `game_frame_rate` (original; 60: tbg2 only, docs/machine.md "Frame rate"), `vsync`, `low_latency`, `match_refresh`, `variable_refresh`, `performance_overlay` |
-| `[controls]` | `rumble` (true), `rumble_strength` (100), `stick_deadzone` (15), and one line per DualShock 2 control: a list of `pad:<button>`, `key:<name>`, `mouse` (the keys SDL names `,` and `#` written `key:Comma` and `key:Hash`, the keypad's `key:Keypad Comma` and `key:Keypad Hash`) |
+| `[controls]` | `rumble` (true), `rumble_strength` (100), `pause_on_disconnect` (false), `stick_deadzone` (15), and one line per DualShock 2 control: a list of `pad:<button>`, `key:<name>`, `mouse` (the keys SDL names `,` and `#` written `key:Comma` and `key:Hash`, the keypad's `key:Keypad Comma` and `key:Keypad Hash`) |
 | `[sound]` | `volume` (100), `stereo` (true), `mute_unfocused`, `device` |
 | `[console]` | `time_zone` (540 minutes: Japan, the console's) |
 | `[wheel]` | the steering wheel (its axes and buttons, pedals, force feedback, `tbg2_mode` lgdev or pad): every key in `docs/wheels.md`, "Settings" |
 
-Reserved keys (not bindable): Escape, F1 (menu), F3 (frame times), F9, F11 (full screen).
+Reserved keys (not bindable): Escape, F1 (menu), F3 (frame times), F9, F11 (full screen). F12 takes a screenshot unless it is bound.
 
 ## The DualShock 2 (`settings.hpp`)
 

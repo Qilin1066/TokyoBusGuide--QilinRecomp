@@ -6,6 +6,17 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- Settings menu: "Quit the game" asks first; "Copy details for a report", "Save a screenshot" and "Open the data folder"
+  beside "About"; on Android the phone's Back button opens and closes the menu instead of leaving the game.
+- F12 saves the picture as a PNG in `screenshots/` in the data folder, unless F12 is one of your controls.
+- The window opens where and as large as you left it (maximized too), always within the screen.
+- Off unless you tick them: pause when another window has the focus, when the computer sleeps, and when a playing
+  controller is disconnected.
+- Controllers: the Share button, back paddles and touch pad can be bound; a `gamecontrollerdb.txt` in the data folder is
+  read; on Linux a controller your account may not read is named, with what to install.
+- Android: "Back up saves" writes both games' memory cards to a zip file, "Restore saves" puts one back.
+- The log names the computer, the graphics driver, overlays and the settings you changed, and says when the game has
+  drawn nothing new for fifteen seconds, with what its threads are doing.
 - The mouse cursor hides after three seconds without the mouse over the game's window, and comes back when it moves, clicks
   or scrolls, or leaves the window (shared from Toy Commander).
 - Development: each timer's end-of-run line is followed by its lateness in two parts, the clock thread's look (due to
@@ -63,6 +74,21 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- After the computer has slept the game goes on where it was; its clock used to jump ahead by the whole time.
+- Crash reports also cover a library's own stop (an abort), say what the system calls the fault and where it was, and are
+  no longer mixed up when two threads fail at once; on Windows a box gives the reason when the game was started without
+  the launcher.
+- Short of memory, the game waits a moment for it instead of ending at once.
+- Ctrl+C, closing the console window, or signing out ends the game properly, with the save being written finished.
+- "Restore and restart" on Android opens the game again; where a restart is refused, the menu says so and the game goes on.
+- Quitting while the game is paused can't hang any more.
+- Sound: when it keeps running dry a little more is held ready until it is calm again.
+- The picture goes on while the window is moved or resized (Windows).
+- After a start that never showed a picture, the next one leaves other programs' Vulkan overlays out.
+- The settings file isn't written when nothing changed; an edit you make while the game runs is kept as `.edited`; a
+  settings file that is a link stays one. The "F1 or Esc: settings" hint shows at the first start only.
+- Building it yourself: a source archive whose download is refused is tried again three times before the build stops.
+- LICENSE and README say plainly that the work may be used only with the owner's written permission.
 - Tokyo Bus Guide 2: its timer 2 (overflow and compare at 0, the same tick) interrupted twice a wrap since the late
   timer passes were owed, so its handler ran twice as often as on the console; one interrupt a wrap again.
 - Interrupts reach a game that is waiting in a loop much sooner: Tokyo Bus Guide's 1 kHz timer ticks were taken

@@ -11,6 +11,7 @@
 #include "dev_clock.hpp"
 #include "pause.hpp"
 #include "precise_sleep.hpp"
+#include "qilin/host/audio_cushion.hpp"
 #include "qilin/host/audio_pacer.hpp"
 #include "qilin/rt/report.hpp"
 #include "settings.hpp"
@@ -155,6 +156,8 @@ void SoundOutput::run() {
     std::array<int16_t, kBlock * 2> block{};
     unsigned volume = ~0u;
     bool muted = false, prime = true;
+    qilin::host::AudioCushion cushion;  // (more kept queued while the card keeps running dry)
+    int cushion_ms = 0;
     pacer.reset(now_ns());
     const int64_t started = now_ns();
     const bool times = [] {
@@ -217,9 +220,15 @@ void SoundOutput::run() {
         card_pulls_.fetch_add(sf.pulls, std::memory_order_relaxed);
         underruns_.fetch_add(sf.underruns, std::memory_order_relaxed);
         short_frames_.fetch_add(sf.short_frames, std::memory_order_relaxed);
-        if (const size_t now_pull = sink_->pull_frames(); now_pull > pull + 32 || now_pull + 32 < pull) {
-            pull = now_pull;
-            config.target_frames = target_for(pull);
+        const auto ms = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
+        if (sf.underruns) cushion.dry(ms, static_cast<double>(ps.max_late_ns) / 1e6);
+        const int more = cushion.ms(ms);
+        if (more != cushion_ms) qilin::rt::log("sound: %d ms more kept queued%s", more, more > cushion_ms ? " (the card keeps running dry)" : " (calm again)");
+        const size_t now_pull = sink_->pull_frames();
+        if (more != cushion_ms || now_pull > pull + 32 || now_pull + 32 < pull) {
+            if (more == cushion_ms) pull = now_pull;
+            cushion_ms = more;
+            config.target_frames = target_for(pull) + static_cast<double>(cushion_ms) * kRate / 1000.0;
             pacer.set_target_frames(config.target_frames);
         }
     }

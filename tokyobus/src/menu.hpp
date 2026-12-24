@@ -70,6 +70,10 @@ public:
     bool ok() const { return ok_; }
     // Open and showing: the game is paused under it, and is given no input.
     bool is_open() const { return open_; }
+    // Open, or opening: the game's pause is the menu's.
+    bool wants_pause() const { return open_ || opening_; }
+    // Opens the menu for the player, saying why.
+    void open_for(const std::string& why);
     // Once per pass of the main loop, after the display's poll: opens once
     // the game's frames have stopped, builds the menu's (or the hint's, or
     // the frame times') drawing.
@@ -114,6 +118,10 @@ private:
     void render_changed();
     void draw_hint();
     void draw_banner();
+    bool key_bound(const char* name) const;
+    void screenshot();             // F12: screenshots/ in the data folder
+    std::string report_details() const;
+    void open_data_folder();
     bool take_capture_frame();
     void finish_capture(bool exiting = false);
     void draw_frame_times();
@@ -156,6 +164,9 @@ private:
     bool history_loaded_ = false;
     bool restore_pending_ = false;
     std::string restore_note_;
+    std::vector<std::string> refused_pads_;  // controllers this account may not read (Linux)
+    uint64_t refused_asked_ = 0;
+    std::string about_note_;     // said under the About part's buttons
     // Set by the file writer's thread (it may outlive the menu): a settings save failed; F9's banner.
     std::shared_ptr<std::atomic<bool>> settings_failed_ = std::make_shared<std::atomic<bool>>(false);
     struct Written {

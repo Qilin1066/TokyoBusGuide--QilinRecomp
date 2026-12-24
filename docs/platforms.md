@@ -1,7 +1,7 @@
 # Where players can play: the desktops, and the iPad from a Mac
 
 The downloads and their launcher are Toy Commander--QilinRecomp's (`tools/player-kit/`, the launcher copied
-unchanged, launcher 18): its `docs/platforms.md` is the master for how they work on each system. This page records
+unchanged, its version in `launcher/LAUNCHER_VERSION`): its `docs/platforms.md` is the master for how they work on each system. This page records
 this project's side.
 
 - **Windows** (`package.sh`, cross-compiled with LLVM-MinGW, which the zip bundles), **Linux** x86-64 and ARM64

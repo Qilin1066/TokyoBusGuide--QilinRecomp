@@ -44,9 +44,9 @@ void crash_line(const char* format, ...) QILIN_PRINTF(1, 2);
 // moment before, on the file writer's thread). It mustn't call fatal or wait for the thread that stopped.
 void set_before_fatal_end(void (*before_end)());
 
-#if defined(QILIN_IOS)
-// iPadOS and iOS: nobody sees an app's stderr, so `show` is given fatal's message before the process ends (a message box).
+// Where nobody sees stderr (an iPad's app; a Windows program started by a double click): `show` is given fatal's message
+// and the build's line before the process ends (a message box). tell_stop gives it another stop's (the fault reporter's).
 void set_fatal_hook(void (*show)(const char* message));
-#endif
+void tell_stop(const char* message);
 
 }  // namespace qilin::rt

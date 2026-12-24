@@ -35,6 +35,18 @@
           ]
         }
       ]
+    },
+    {
+      "id": "files",
+      "label": "Folder for the big files (optional)",
+      "help": "Where the compiled files go (up to 2 GB for each game), for example on another drive. Left empty, they stay where they are. What is there already is moved; saves and settings are not.",
+      "role": "other",
+      "optional": true,
+      "formats": [
+        {
+          "type": "folder"
+        }
+      ]
     }
   ],
   "start": {
@@ -56,7 +68,8 @@
     "args": [
       "--recomplauncher-prepare",
       "--disc=tokyobus1:{input:tokyobus1}",
-      "--disc=tokyobus2:{input:tokyobus2}"
+      "--disc=tokyobus2:{input:tokyobus2}",
+      "--files-folder={input:files}"
     ],
     "label": "Build the recomp from your game files"
   },

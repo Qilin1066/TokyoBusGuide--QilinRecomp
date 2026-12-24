@@ -25,7 +25,7 @@ import java.io.OutputStream;
 import java.util.function.Consumer;
 
 public final class LauncherActivity extends Activity {
-    private static final int IMPORT = 1, EXPORT_LOG = 2, NOTIFICATIONS = 3;
+    private static final int IMPORT = 1, EXPORT_LOG = 2, NOTIFICATIONS = 3, BACK_UP = 4, RESTORE = 5;
     private static final long MB = 1024 * 1024;
     // A copy, build or game start runs on a thread of its own and can outlive the screen that started
     // it (Back, or the screen recreated): what it is doing and how it ended is the process's, not one
@@ -41,7 +41,7 @@ public final class LauncherActivity extends Activity {
     private static volatile boolean stopping;
     private static boolean askedNotifications;
 
-    private Button choose, log, stop, remove;
+    private Button choose, log, stop, remove, backUp, restore;
     // Each game's Build or Play button (DeviceRecipe.GAMES), shown once its disc is imported.
     private final java.util.List<Button> games = new java.util.ArrayList<>();
     private TextView status;
@@ -107,6 +107,19 @@ public final class LauncherActivity extends Activity {
             pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, logTitle(file)), EXPORT_LOG);
         });
+        backUp = new Button(this); backUp.setText("Back up saves"); backUp.setAllCaps(false); view.addView(backUp);
+        backUp.setOnClickListener(v -> {
+            if (busy) return;
+            if (SaveBackup.saved(getFilesDir(), DeviceRecipe.GAMES).isEmpty()) {
+                message("No saves yet", "No game has saved anything on this device.");
+                return;
+            }
+            pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
+                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "tokyo-bus-guide-saves.zip"), BACK_UP);
+        });
+        restore = new Button(this); restore.setText("Restore saves"); restore.setAllCaps(false); view.addView(restore);
+        restore.setOnClickListener(v -> pick(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+            .addCategory(Intent.CATEGORY_OPENABLE), RESTORE));
         // A copy or build under way can be stopped: its compilers are ended and what it made so far removed.
         stop = new Button(this); stop.setText("Stop"); stop.setAllCaps(false); view.addView(stop);
         stop.setOnClickListener(v -> {
@@ -131,6 +144,22 @@ public final class LauncherActivity extends Activity {
         shown = this;
         update();
         showPendingMessage();
+        restartGame();
+    }
+    // "Restore and restart" in a game's settings menu: the game ends and leaves this file with its name, to be opened
+    // again (tokyobus/src/save_history.cpp, restart_program). An old one is only removed.
+    private void restartGame() {
+        File marker = new File(getFilesDir(), "restart-game");
+        if (busy || !marker.isFile()) return;
+        long age = System.currentTimeMillis() - marker.lastModified();
+        String game = "";
+        try {
+            game = new String(java.nio.file.Files.readAllBytes(marker.toPath()), java.nio.charset.StandardCharsets.UTF_8).trim();
+        } catch (IOException e) {
+            android.util.Log.w("QilinRestart", "Cannot read which game to open again", e);
+        }
+        if (!marker.delete() || age < 0 || age > 60000) return;
+        if (DeviceRecipe.GAMES.contains(game) && DeviceBuild.ready(this, game)) startGame(game);
     }
     @Override protected void onDestroy() {
         if (shown == this) shown = null;
@@ -248,7 +277,7 @@ public final class LauncherActivity extends Activity {
         return file.getName();
     }
     private void update() {
-        choose.setEnabled(!busy); log.setEnabled(!busy);
+        choose.setEnabled(!busy); log.setEnabled(!busy); backUp.setEnabled(!busy); restore.setEnabled(!busy);
         stop.setVisibility(busy && worker != null ? android.view.View.VISIBLE : android.view.View.GONE);
         // A build or a copy takes minutes: the screen stays on meanwhile, so that the device doesn't
         // lock and leave the app in the background, where Android may end it and the work with it.
@@ -302,8 +331,13 @@ public final class LauncherActivity extends Activity {
             boolean ended;
             try {
                 ended = DeviceBuild.endGameProcess(app);
+                // (A restore of saves the app was ended in: the card is put back before the game would make a new one.)
+                if (ended) SaveBackup.recover(SaveBackup.data(app.getFilesDir(), game));
             } catch (InterruptedException e) {
                 ended = false;
+            } catch (IOException e) {
+                endTask("Could not start the game", "Its saves could not be put back after a restore that stopped: " + describe(e));
+                return;
             }
             boolean start = ended;
             endTask(start ? null : "Could not start the game", "The last game is still closing. Try again in a moment.");
@@ -360,6 +394,8 @@ public final class LauncherActivity extends Activity {
         if (busy) return;
         Uri uri = data.getData();
         Context app = getApplicationContext();
+        if (request == BACK_UP) { backUpSaves(app, uri); return; }
+        if (request == RESTORE) { lookAtBackup(app, uri); return; }
         File logToSave = logFile();
         begin(request == IMPORT ? "Copying disc image…" : "Exporting log…");
         startWorker(() -> {
@@ -385,6 +421,69 @@ public final class LauncherActivity extends Activity {
                 endFailed(request == IMPORT ? "Could not add the game image" : "Could not save the log", e);
             }
         }, "disc-copy");
+    }
+    private void backUpSaves(Context app, Uri uri) {
+        begin("Backing up your saves…");
+        new Thread(() -> {
+            // Made here first: a save that can't be read, or no room, ended the backup after the file chosen, often the
+            // last backup, had been emptied for it.
+            File made = new File(app.getCacheDir(), "saves.zip");
+            try {
+                try (OutputStream out = new FileOutputStream(made)) { SaveBackup.write(app.getFilesDir(), DeviceRecipe.GAMES, out); }
+                try (OutputStream out = openTruncated(app, uri)) {
+                    if (out == null) throw new IOException("Cannot write the backup.");
+                    java.nio.file.Files.copy(made.toPath(), out);
+                }
+                endTask("Saves backed up", "Keep a copy of the file somewhere other than this device.");
+            } catch (Exception e) {
+                endTask("Could not back up the saves", describe(e));
+            } finally {
+                if (!made.delete()) made.deleteOnExit();
+            }
+        }, "saves-backup").start();
+    }
+    // Which games' saves a backup holds, then the question, then the restore.
+    private void lookAtBackup(Context app, Uri uri) {
+        begin("Looking at the backup…");
+        new Thread(() -> {
+            try (InputStream in = app.getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("Cannot open the selected file.");
+                java.util.List<String> found = SaveBackup.contents(in, DeviceRecipe.GAMES);
+                endTask(null, null);
+                onScreen(screen -> screen.askRestore(uri, found));
+            } catch (Exception e) {
+                endTask("Could not restore the saves", describe(e));
+            }
+        }, "saves-look").start();
+    }
+    private void askRestore(Uri uri, java.util.List<String> found) {
+        if (busy) return;
+        String[] titles = new String[found.size()];
+        boolean[] chosen = new boolean[found.size()];
+        for (int i = 0; i < titles.length; ++i) { titles[i] = DeviceRecipe.title(found.get(i)); chosen[i] = true; }
+        new AlertDialog.Builder(this).setTitle("Replace the saves on this device?")
+            .setMultiChoiceItems(titles, chosen, (d, which, on) -> chosen[which] = on)
+            .setPositiveButton("Restore", (d, which) -> {
+                java.util.List<String> wanted = new java.util.ArrayList<>();
+                for (int i = 0; i < chosen.length; ++i) if (chosen[i]) wanted.add(found.get(i));
+                if (!wanted.isEmpty()) restoreSaves(uri, wanted);
+            }).setNegativeButton("Cancel", null).show();
+    }
+    private void restoreSaves(Uri uri, java.util.List<String> wanted) {
+        if (busy) return;
+        Context app = getApplicationContext();
+        begin("Restoring your saves…");
+        new Thread(() -> {
+            // (A running game would write its card over the restored one: it ends first, as before a game starts.)
+            try (InputStream in = app.getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("Cannot open the selected file.");
+                if (!DeviceBuild.endGameProcess(app)) throw new IOException("The game is still closing. Try again in a moment.");
+                SaveBackup.restore(app.getFilesDir(), DeviceRecipe.GAMES, in, wanted);
+                endTask("Saves restored", "The saves that were on this device before are kept inside the app until the next restore.");
+            } catch (Exception e) {
+                endTask("Could not restore the saves", describe(e));
+            }
+        }, "saves-restore").start();
     }
     // The chosen document, emptied first: "w" alone leaves the end of a longer file that was there
     // (a log saved over an older, longer one kept the old one's tail). A provider without "wt" gets "w".

@@ -86,6 +86,13 @@ Settings (tokyobus.ini) and the memory card are kept, for each game, in
 ~/.local/share/qilin/tokyobus1 or tokyobus2 (under
 $XDG_DATA_HOME if set), with the disc you chose and the build's cache of compiled files (build-cache).
 
+The big files can go to another folder or drive: More, Room on the disk,
+"Keep them in another folder..." (another drive's, say).
+That moves build-cache, now and from then on, into a
+"QilinRecomp files" folder there, copied and checked before the old ones go.
+Your saves and settings stay where they are. The games themselves are built in
+this folder (work), so unpack the download on the drive you want them on.
+
 
 What's in here
 --------------

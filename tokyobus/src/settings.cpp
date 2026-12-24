@@ -2,6 +2,8 @@
 #include "settings.hpp"
 #include "qilin/host/settings_storage.hpp"
 
+#include <map>
+#include <mutex>
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -54,6 +56,8 @@ constexpr PadName kPadNames[] = {
     {"Back", "Pad Back", host::kPadBack}, {"Guide", "Pad Guide", host::kPadGuide},
     {"LB", "Pad LB", host::kPadLB},       {"RB", "Pad RB", host::kPadRB},        {"LT", "Pad LT", host::kPadLT},
     {"RT", "Pad RT", host::kPadRT},       {"L3", "Pad L3", host::kPadL3},        {"R3", "Pad R3", host::kPadR3},
+    {"Misc", "Pad Share", host::kPadMisc}, {"P1", "Pad paddle P1", host::kPadP1}, {"P2", "Pad paddle P2", host::kPadP2},
+    {"P3", "Pad paddle P3", host::kPadP3}, {"P4", "Pad paddle P4", host::kPadP4}, {"Touchpad", "Pad touchpad", host::kPadTouchpad},
 };
 
 std::string trim(const std::string& s) {
@@ -105,7 +109,7 @@ bool parse_binding(const std::string& text, Binding& b, std::string& why) {
                 b = {Binding::kPad, p.bit, {}};
                 return true;
             }
-        why = "'" + name + "' isn't a pad button (Up Down Left Right A B X Y Start Back Guide LB RB LT RT L3 R3)";
+        why = "'" + name + "' isn't a pad button (Up Down Left Right A B X Y Start Back Guide LB RB LT RT L3 R3 Misc P1 P2 P3 P4 Touchpad)";
         return false;
     }
     if (kind == "key") {
@@ -352,7 +356,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         const std::string name = lower(trim(line.substr(0, eq)));
         // (Each of the DualShock's controls is checked by its own below; rumble, rumble_strength and stick_deadzone, as
         // every other section's settings, here: a second line silently winning over the first was a mistake unsaid.)
-        const bool scalar = section != "controls" || name == "stick_deadzone" || name == "rumble" || name == "rumble_strength";
+        const bool scalar = section != "controls" || name == "stick_deadzone" || name == "rumble" || name == "rumble_strength" || name == "pause_on_disconnect";
         if (!section.empty() && scalar && section != "?" && !scalar_seen.insert(section + "." + name).second)
             return fail("'" + name + "' is set twice");
         if (section.empty()) return fail("'" + name + "' comes before any [section]");
@@ -379,6 +383,30 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.fullscreen)) return false;
             } else if (name == "monitor") {
                 s.monitor = value;
+            } else if (name == "window_width" || name == "window_height") {
+                unsigned x = 0;
+                if (v != "0" && !number(x, 200, 9999)) return false;
+                (name == "window_width" ? s.window_width : s.window_height) = x;
+            } else if (name == "window_x" || name == "window_y") {
+                int& to = name == "window_x" ? s.window_x : s.window_y;
+                if (v == "center") {
+                    to = kWindowCentered;
+                } else {
+                    // A whole number, maybe negative (a display left of or above the main one).
+                    const bool negative = !v.empty() && v.front() == '-';
+                    const std::string digits = negative ? v.substr(1) : v;
+                    bool good = !digits.empty() && digits.size() <= 5;
+                    int x = 0;
+                    for (char ch : digits) good = good && std::isdigit(static_cast<unsigned char>(ch)), x = x * 10 + (ch - '0');
+                    if (!good || x > 32767) return fail(name + " is center or a whole number from -32767 to 32767");
+                    to = negative ? -x : x;
+                }
+            } else if (name == "window_maximized") {
+                if (!boolean(s.window_maximized)) return false;
+            } else if (name == "pause_unfocused") {
+                if (!boolean(s.pause_unfocused)) return false;
+            } else if (name == "pause_asleep") {
+                if (!boolean(s.pause_asleep)) return false;
             } else if (name == "scaling") {
                 if (v == "integer") s.scaling = host::Scaling::integer;
                 else if (v == "fit") s.scaling = host::Scaling::fit;
@@ -435,7 +463,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 s.gpu = value;
             } else {
                 return fail("[display] has no '" + name +
-                            "' (fullscreen monitor scaling smooth look scanlines mask render_resolution aspect_ratio hud "
+                            "' (fullscreen monitor window_width window_height window_x window_y window_maximized pause_unfocused pause_asleep scaling smooth look scanlines mask render_resolution aspect_ratio hud "
                             "hud_placement hud_inset_x hud_inset_y draw_distance anisotropy texture_packs dump_textures smaa fsr sharpness gpu)");
             }
             return true;
@@ -503,13 +531,14 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         // [controls]
         if (name == "stick_deadzone") return number(s.stick_deadzone, 0, 50);
         if (name == "rumble") return boolean(s.rumble);
+        if (name == "pause_on_disconnect") return boolean(s.pause_on_disconnect);
         if (name == "rumble_strength") return number(s.rumble_strength, 0, 100);
         unsigned c = 0;
         while (c < kControlCount && name != kControlNames[c]) ++c;
         if (c == kControlCount)
             return fail("'" + name + "' isn't one of the DualShock 2's controls (cross circle square triangle l1 r1 l2 r2 l3 r3 "
                         "start select up down left right, left_stick_up/down/left/right, right_stick_up/down/left/right) "
-                        "or rumble, rumble_strength, stick_deadzone");
+                        "or rumble, rumble_strength, pause_on_disconnect, stick_deadzone");
         if (seen[c]) return fail("'" + name + "' is set twice");
         seen[c] = true;
         std::vector<Binding> bindings;  // (the control's own are kept if the line doesn't read)
@@ -601,6 +630,17 @@ std::string settings_text(const Settings& s) {
         "# Borderless full screen (F11 or Alt+Enter switch it), and on which display (its name; empty: the main one).\n"
         "fullscreen = " + std::string(b(s.fullscreen)) + "\n"
         "monitor = " + q(s.monitor) + "\n"
+        "# The window, as last left (not in full screen): its size (0: the program's own), where it is (center, or\n"
+        "# the top left corner's place on the desktop) and whether it's maximized.\n"
+        "window_width = " + std::to_string(s.window_width) + "\n"
+        "window_height = " + std::to_string(s.window_height) + "\n"
+        "window_x = " + (s.window_x == kWindowCentered ? std::string("center") : std::to_string(s.window_x)) + "\n"
+        "window_y = " + (s.window_y == kWindowCentered ? std::string("center") : std::to_string(s.window_y)) + "\n"
+        "window_maximized = " + b(s.window_maximized) + "\n"
+        "# Pause the game while another window has the focus (it goes on when this one has it again); and when\n"
+        "# the computer slept (the settings menu is open when it wakes).\n"
+        "pause_unfocused = " + b(s.pause_unfocused) + "\n"
+        "pause_asleep = " + b(s.pause_asleep) + "\n"
         "# The picture's size: integer (whole multiples of the game's, the sharpest), fit (the largest that\n"
         "# keeps its shape) or stretch (the whole window). smooth: filtered; false: nearest pixel.\n"
         "scaling = " + scaling_name(s.scaling) + "\n"
@@ -664,12 +704,15 @@ std::string settings_text(const Settings& s) {
         "# rumble: the DualShock 2's motors on the controller, at rumble_strength percent.\n"
         "rumble = " + b(s.rumble) + "\n"
         "rumble_strength = " + std::to_string(s.rumble_strength) + "\n"
+        "# Open the settings menu, the game paused, when a controller that was playing is disconnected.\n"
+        "pause_on_disconnect = " + b(s.pause_on_disconnect) + "\n"
         "# The sticks' dead zone: this much of their travel from the centre, 0 to 50, reads as the centre.\n"
         "stick_deadzone = " + std::to_string(s.stick_deadzone) + "\n"
         "# The DualShock 2. Each of its controls takes a list of inputs, separated by commas; an empty list\n"
         "# leaves it unused. The settings menu's Controls page sets them by pressing them.\n"
         "#   pad:<button>  a controller's button by an Xbox pad's names: Up Down Left Right A B X Y Start Back\n"
-        "#                 Guide LB RB LT RT L3 R3 (LT and RT give the button their pull as its pressure)\n"
+        "#                 Guide LB RB LT RT L3 R3 (LT and RT give the button the button their pull as its pressure);\n"
+        "#                 Misc (Share), P1 P2 P3 P4 (the paddles) and Touchpad where it has them\n"
         "#   key:<name>    a key, as SDL names it: A-Z, 0-9, Up, Down, Left, Right, Space, Return, Backspace,\n"
         "#                 Tab, Left Shift, Keypad 8 ... (not Escape, F1, F3, F9 or F11: they're the program's)\n"
         "#   mouse         the mouse's left button\n"
@@ -702,11 +745,71 @@ std::string settings_text(const Settings& s) {
 
 std::filesystem::path settings_file(const std::filesystem::path& folder) { return folder / "tokyobus.ini"; }
 
+namespace {
+// Each settings file's bytes as last read or written here (any thread: the file writer's saves too).
+std::mutex g_seen_lock;
+std::map<std::filesystem::path, std::string>& last_seen() {
+    static auto* const files = new std::map<std::filesystem::path, std::string>;
+    return *files;
+}
+void seen(const std::filesystem::path& file, const std::string& bytes) {
+    const std::lock_guard lock(g_seen_lock);
+    last_seen()[file] = bytes;
+}
+}  // namespace
+
 bool save_settings(const std::filesystem::path& folder, const Settings& s) {
     if (!s.save_allowed) return false;
     const auto text = settings_text(s);
     if (text.size() > qilin::settings_io::max_settings_bytes) return false;
-    return host::atomic_write(settings_file(folder), text);
+    const std::filesystem::path file = settings_file(folder);
+    std::string there;
+    if (bool missing = false; qilin::settings_io::read_text(file, there, missing)) {
+        if (there == text) {
+            seen(file, text);
+            return true;
+        }
+        bool edited = false;
+        {
+            const std::lock_guard lock(g_seen_lock);
+            const auto at = last_seen().find(file);
+            edited = at != last_seen().end() && at->second != there;
+        }
+        if (edited) {
+            std::filesystem::path aside = file;
+            aside += ".edited";
+            if (host::atomic_write(aside, there))
+                qilin::rt::log("settings: %s was changed while the game ran: that copy is kept as %s", qilin::utf8_path(file).c_str(),
+                               qilin::utf8_path(aside.filename()).c_str());
+        }
+    }
+    std::filesystem::path path = file;
+    std::error_code ec;
+    if (std::filesystem::is_symlink(std::filesystem::symlink_status(path, ec)) && !ec)
+        if (const std::filesystem::path target = std::filesystem::canonical(path, ec); !ec) path = target;
+    if (!host::atomic_write(path, text)) return false;
+    seen(file, text);
+    return true;
+}
+
+std::string changed_settings(const Settings& s) {
+    const auto lines = [](const Settings& of) {
+        std::vector<std::string> out;
+        std::istringstream in(settings_text(of));
+        for (std::string line; std::getline(in, line);)
+            if (!line.empty() && line.front() != '#' && line.front() != '[') out.push_back(line);
+        return out;
+    };
+    const std::vector<std::string> now = lines(s), defaults = lines(default_settings());
+    std::string out;
+    for (size_t i = 0; i < now.size() && i < defaults.size(); ++i) {  // (the same names in the same order)
+        if (now[i] == defaults[i] || now[i].starts_with("window_")) continue;
+        const std::string name = now[i].substr(0, now[i].find(' '));
+        // (A device's name, or a file's path, is the player's own.)
+        const bool own = name == "monitor" || name == "gpu" || name == "moza_sdk" || name.find("device") != std::string::npos;
+        out += (out.empty() ? "" : ", ") + (own ? name + " = (set)" : now[i]);
+    }
+    return out.empty() ? "none" : out;
 }
 
 float widescreen_factor(const Settings& s, float screen_aspect) {
@@ -747,6 +850,7 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     std::string text;
     bool missing = false;
     if (qilin::settings_io::read_text(file, text, missing)) {
+        seen(file, text);
         Settings s;
         std::string error;
         if (parse_settings(text, s, error)) {
@@ -787,7 +891,8 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
             problems->push_back(qilin::utf8_path(file.filename()) + " can't be read: playing with defaults, and changes won't be saved");
         return s;
     }
-    const Settings s = default_settings();
+    Settings s = default_settings();
+    s.first_start = true;
     // A folder that can't be written (read-only, full) needn't stop the game: the defaults, said so.
     if (!save_settings(folder, s)) {
         qilin::rt::log("settings: %s can't be written (a read-only or full folder?): playing with the defaults, and changes "

@@ -14,8 +14,12 @@
 
 namespace tokyobus {
 
-// Nanoseconds since the machine started (a steady clock; TOKYOBUS_SPEED times as fast, dev_clock.hpp), and the clock rates.
+// Nanoseconds since the machine started (a steady clock; TOKYOBUS_SPEED times as fast, dev_clock.hpp), without the time
+// the computer slept (or the process was held for seconds); and the clock rates.
 int64_t now_ns();
+// Whether it has slept since the last call (the window's thread asks now and then).
+bool computer_slept();
+void set_host_clock_for_tests(int64_t (*clock)());  // (null: the host's own again)
 inline constexpr double kBusClock = 147456000.0;
 inline constexpr double kEeClock = 294912000.0;
 inline constexpr double kHblankHz = 15734.264;        // NTSC: 525 lines at 29.97 frames per second

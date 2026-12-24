@@ -36,7 +36,16 @@ public:
         bool stick_as_dpad = true;            // the left stick also presses the D-pad's bits past half way
         // Steering wheels, pedals and throttles (SDL's joystick types) opened as pads too, where SDL has a gamepad
         // mapping for them. False: left alone, for a game that reads its wheel itself (set_pad_excluded too).
+        // Those SDL has none for get a layout made from what they have (wheel.hpp).
         bool wheels_as_pads = true;
+        // A folder that may hold a gamecontrollerdb.txt (SDL's layouts for controllers it doesn't know),
+        // besides the program's own; empty: only that.
+        std::string controller_db_folder;
+        // The window as it was left (window_geometry): its place, or kCentered; a place no display there
+        // now reaches is let go. `maximized` counts while not full screen.
+        static constexpr int kCentered = INT32_MIN;
+        int x = kCentered, y = kCentered;
+        bool maximized = false;
         Picture picture;
         // Whether gameplay consumes the right stick.
         bool wait_for_right_stick_release = true;
@@ -251,6 +260,10 @@ public:
     // The window went into or out of full screen since the last call (F11, Alt+Enter, the menu,
     // the window manager), so the setting can follow it.
     bool take_fullscreen_changed();
+    // The window's place, size and whether it is maximized, to be kept for the next start's Options.
+    // False (and nothing set) full screen, minimised or headless; the place and size stay as they
+    // are given while it is maximized (they are the restored window's).
+    bool window_geometry(int& x, int& y, uint32_t& width, uint32_t& height, bool& maximized) const;
     // The displays connected, by name, and moving the window to one (empty: the main one).
     std::vector<std::string> monitors() const;
     void move_to(const std::string& monitor);
@@ -266,6 +279,13 @@ public:
     // Called inside each present's drawing (dynamic rendering into the window
     // image, after the picture), to draw over it.
     void set_overlay(std::function<void(VkCommandBuffer)> overlay);
+    // Windows holds poll() for as long as the window is moved or resized with the mouse: `step` runs
+    // meanwhile, every few milliseconds, from inside poll(), and may present (nothing else of the
+    // display's: no poll, no settings). Empty: none.
+    void set_live_resize(std::function<void()> step);
+    // The controllers this account may not open, by name (Linux without the rules that let it): for
+    // the menu. Empty elsewhere.
+    std::vector<std::string> refused_controllers() const;
 
 private:
     struct Impl;

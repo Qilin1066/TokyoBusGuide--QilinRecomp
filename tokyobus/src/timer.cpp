@@ -2,22 +2,110 @@
 #include "timer.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <mutex>
+#include <thread>
 
 #include "dev_clock.hpp"
 #include "intc.hpp"
+#include "pause.hpp"
 #include "qilin/rt/report.hpp"
+
+#if defined(__linux__)
+#include <time.h>
+#endif
 
 namespace tokyobus {
 
-int64_t now_ns() {
+namespace {
+
+// The computer's sleep left out of the machine's clock (as the Dreamcast ports' clock.cpp): the clock thread reads it
+// at every vertical blank, so a gap of two seconds between readings is no game running but a computer asleep (or a
+// process held). Windows' and macOS's steady clocks go on meanwhile: the game woke up hours later, every timer's
+// passes since owed to it.
+std::atomic<int64_t (*)()> g_host_clock{nullptr};  // (tests)
+std::atomic<int64_t> g_left_out{0};  // host ns taken off so far
+std::atomic<int64_t> g_seen{-1};     // the newest host reading, to within kNote; -1: none yet; -2: a gap being left out
+std::atomic<uint32_t> g_seen_pauses{0};  // pauses_ended() then: the settings menu's pause is no gap, and counts as before
+std::atomic<unsigned> g_gaps{0};
+std::mutex g_gap_mutex;
+constexpr int64_t kNote = 50'000'000, kGap = 2'000'000'000;
+
+int64_t host_ns() {
+    if (int64_t (*const clock)() = g_host_clock.load(std::memory_order_acquire)) return clock();
     static const auto start = std::chrono::steady_clock::now();
-    const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+}
+
+void leave_out_gap() {
+    const std::lock_guard lk(g_gap_mutex);
+    int64_t seen = g_seen.load();
+    const int64_t now = host_ns();
+    if (seen < 0 || now - seen < kGap) return;    // (another thread has done it)
+    if (!g_seen.compare_exchange_strong(seen, -2)) return;  // (another reading was noted meanwhile: looked at again)
+    const uint32_t pauses = pauses_ended();
+    if (!pause_requested() && g_seen_pauses.load() == pauses) {
+        // (Less what readings since the one noted may have given out: the clock never goes back.)
+        g_left_out.fetch_add(now - seen - 2 * kNote);
+        g_gaps.fetch_add(1);
+    }
+    g_seen_pauses.store(pauses);
+    g_seen.store(now);  // (after g_left_out: who sees this one sees that too)
+}
+
+}  // namespace
+
+int64_t now_ns() {
+    int64_t ns = 0;
+    for (;;) {
+        const int64_t left_out = g_left_out.load();
+        int64_t seen = g_seen.load();  // (before the clock: a reading from before a gap, used after it, is none)
+        if (seen == -2) {
+            std::this_thread::yield();
+            continue;
+        }
+        const int64_t host = host_ns();
+        if (seen >= 0 && host - seen >= kGap) {
+            leave_out_gap();
+            continue;
+        }
+        if (seen < 0 || host - seen >= kNote) {
+            if (!g_seen.compare_exchange_strong(seen, host)) continue;
+            g_seen_pauses.store(pauses_ended());
+        }
+        if (g_left_out.load() != left_out) continue;
+        ns = host - left_out;
+        break;
+    }
     const double speed = clock_speed();  // (TOKYOBUS_SPEED: the machine's clock faster than the host's)
     return speed == 1.0 ? ns : static_cast<int64_t>(static_cast<double>(ns) * speed);
+}
+
+bool computer_slept() {
+    static std::atomic<unsigned> told{0};
+    const unsigned gaps = g_gaps.load();
+    bool slept = told.exchange(gaps) != gaps;
+#if defined(__linux__)
+    // Its steady clock stands still while it sleeps: no gap to see there; another one counts on.
+    timespec steady{}, boot{};
+    if (clock_gettime(CLOCK_MONOTONIC, &steady) == 0 && clock_gettime(CLOCK_BOOTTIME, &boot) == 0) {
+        static std::atomic<int64_t> ahead{-1};
+        const int64_t now = (int64_t{boot.tv_sec} - int64_t{steady.tv_sec}) * 1000 + (int64_t{boot.tv_nsec} - int64_t{steady.tv_nsec}) / 1'000'000;
+        const int64_t before = ahead.exchange(now);
+        slept |= before >= 0 && now - before >= 2000;
+    }
+#endif
+    return slept;
+}
+
+void set_host_clock_for_tests(int64_t (*clock)()) {
+    const std::lock_guard lk(g_gap_mutex);
+    g_host_clock.store(clock, std::memory_order_release);
+    g_left_out.store(0);
+    g_seen.store(-1);
 }
 
 }  // namespace tokyobus

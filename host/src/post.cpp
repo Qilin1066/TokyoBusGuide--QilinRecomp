@@ -10,6 +10,7 @@
 // Tokyo Bus Guide's.)
 #include "post.hpp"
 
+#include <cstdio>
 #include <cstring>
 #include <span>
 #include <vector>
@@ -247,6 +248,25 @@ bool Post::fsr_upscales(uint32_t w, uint32_t h, uint32_t out_w, uint32_t out_h) 
            out_w <= gpu_->properties.limits.maxImageDimension2D && out_h <= gpu_->properties.limits.maxImageDimension2D;
 }
 
+// An effect's images at a size, made again where they are another. False: the device has no memory
+// for them (the picture is shown without the effect, said once for each size it is refused at,
+// where it ended the game); tried again once the size is another.
+bool Post::resize(std::span<Image> images, const char* effect, Refused& refused, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
+    if (images[0].width == w && images[0].height == h) return true;
+    if (refused.w == w && refused.h == h) return false;
+    refused = {};
+    for (Image& im : images) im.destroy(*gpu_);
+    for (Image& im : images) {
+        if (Image::try_create(im, *gpu_, w, h, kFormat, usage)) continue;
+        for (Image& made : images) made.destroy(*gpu_);
+        refused = {w, h};
+        std::fprintf(stderr, QILIN_APP ": %s is left out at %ux%u: the graphics card has no memory left for it (a lower render "
+                     "resolution needs less)\n", effect, w, h);
+        return false;
+    }
+    return true;
+}
+
 Post::Result Post::prepare(VkImageView source, uint64_t revision, uint32_t w, uint32_t h, bool smaa, bool fsr, uint32_t out_w,
                            uint32_t out_h, float sharpness) {
     run_smaa_ = run_easu_ = run_rcas_ = false;
@@ -260,6 +280,9 @@ Post::Result Post::prepare(VkImageView source, uint64_t revision, uint32_t w, ui
         smaa_done_ = fsr_done_ = false;
     }
     sharpness_ = sharpness;
+    // (Switched off and on again: tried again.)
+    if (!smaa) smaa_refused_ = {};
+    if (!fsr) fsr_refused_ = {};
     if (!smaa && !fsr) return r;
     make_shared();
     constexpr VkImageLayout read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -267,11 +290,11 @@ Post::Result Post::prepare(VkImageView source, uint64_t revision, uint32_t w, ui
     if (smaa) {
         if (!smaa_done_) {
             make_smaa();
-            if (smaa_images_[0].width != w || smaa_images_[0].height != h)
-                for (Image& im : smaa_images_) {
-                    im.destroy(gpu);
-                    im = Image::create(gpu, w, h, kFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-                }
+            smaa = resize(smaa_images_, "SMAA", smaa_refused_, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        }
+    }
+    if (smaa) {
+        if (!smaa_done_) {
             // What each pass reads: the colour; the edges, the area and search tables; the colour and the weights.
             const VkImageView inputs[3][3] = {{source, area_.view, search_.view},
                                               {smaa_images_[0].view, area_.view, search_.view},
@@ -285,14 +308,16 @@ Post::Result Post::prepare(VkImageView source, uint64_t revision, uint32_t w, ui
     }
     if (fsr) {
         make_fsr();
-        run_easu_ = run_smaa_ || !fsr_done_ || fsr_after_smaa_ != smaa || fsr_images_[0].width != out_w || fsr_images_[0].height != out_h;
+        // (Made anew for another size: what they held is gone.)
+        if (fsr_images_[0].width != out_w || fsr_images_[0].height != out_h) {
+            fsr_done_ = false;
+            fsr = resize(fsr_images_, "FSR", fsr_refused_, out_w, out_h, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        }
+    }
+    if (fsr) {
+        run_easu_ = run_smaa_ || !fsr_done_ || fsr_after_smaa_ != smaa;
         run_rcas_ = run_easu_ || rcas_sharpness_ != sharpness;
         if (run_easu_) {
-            if (fsr_images_[0].width != out_w || fsr_images_[0].height != out_h)
-                for (Image& im : fsr_images_) {
-                    im.destroy(gpu);
-                    im = Image::create(gpu, out_w, out_h, kFormat, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-                }
             const VkImageView in[2] = {r.view, fsr_images_[0].view};
             for (uint32_t pass = 0; pass < 2; ++pass) {
                 write_image(gpu, fsr_sets_[pass], 0, sampled, linear_, in[pass], read);

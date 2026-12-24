@@ -66,6 +66,16 @@ int main() {
         check(cache::write(long_name, "start") && cache::append(long_name, "end") && read(long_name) == "startend", "long cache filename");
         fs::remove(long_name, ec);
     }
+    {
+        // What a process that ended in the middle of a write left behind goes at the next write; one
+        // being written now by another copy stays.
+        const auto old_one = root / ".qilin.tmp.cache.1-2-3", new_one = root / ".qilin.tmp.cache.4-5-6";
+        std::ofstream(old_one) << "old";
+        std::ofstream(new_one) << "new";
+        fs::last_write_time(old_one, fs::file_time_type::clock::now() - std::chrono::hours(1), ec);
+        check(cache::write(path, "tidy") && !fs::exists(old_one) && fs::exists(new_one), "old temporaries are removed, new ones kept");
+        fs::remove(new_one, ec);
+    }
     for (const auto& entry : fs::directory_iterator(root))
         check(entry.path().filename().native().find(fs::path(".tmp.").native()) == fs::path::string_type::npos, "no temporary files remain");
     fs::remove(path, ec);

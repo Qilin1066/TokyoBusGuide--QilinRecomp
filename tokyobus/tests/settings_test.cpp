@@ -569,6 +569,27 @@ int main() {
         check(through && waited && !frames_held(), "let go when it ends, saying it waited");
     }
 
+    {   // The window as it was left, the pauses, the extra pad buttons; and what a report says of the settings.
+        Settings placed = default_settings(), read;
+        std::string why;
+        check(changed_settings(placed) == "none", "the defaults: nothing changed");
+        placed.window_width = 1600, placed.window_height = 900, placed.window_x = -1200, placed.window_y = 40, placed.window_maximized = true;
+        placed.pause_unfocused = placed.pause_asleep = placed.pause_on_disconnect = true;
+        placed.monitor = "My own display", placed.volume = 60;
+        placed.controls[0] = {{Binding::kPad, host::kPadP1, {}}, {Binding::kPad, host::kPadTouchpad, {}}};
+        check(parse_settings(settings_text(placed), read, why) && read.window_width == 1600 && read.window_height == 900 && read.window_x == -1200 &&
+                  read.window_y == 40 && read.window_maximized && read.pause_unfocused && read.pause_asleep && read.pause_on_disconnect &&
+                  read.controls[0] == placed.controls[0],
+              "the window's place, the pauses and the paddles are read back");
+        const std::string differ = changed_settings(placed);
+        check(differ.find("volume = 60") != std::string::npos && differ.find("monitor = (set)") != std::string::npos &&
+                  differ.find("My own") == std::string::npos && differ.find("window_") == std::string::npos,
+              "the changed settings, without the display's name");
+        check(parse_settings("[display]\nwindow_x = center\nwindow_width = 0\n", read, why) && read.window_x == kWindowCentered &&
+                  !parse_settings("[display]\nwindow_width = 20\n", read, why) && !parse_settings("[display]\nwindow_x = 1.5\n", read, why),
+              "the window's place is checked");
+    }
+
     if (failures) return 1;
     std::puts("settings_test: all passed");
     return 0;

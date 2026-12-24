@@ -41,6 +41,9 @@ bool cancel_save_restore(const std::filesystem::path& data, std::string& error);
 // Start this program again with its command line (the menu's "Restore and restart"); main records the command line
 // first. The new copy waits for this one's hold on the data folder (paths.hpp's lock) to go.
 void set_command_line(int argc, char** argv);
-[[noreturn]] void restart_program();
+// Returns only where it can't be started, `error` saying so: the restore stays queued and the game goes on. An iPad's app
+// says that it closes and has to be opened again; Android's leaves `restart-game` in the app's own folder, with the
+// game's name, for the launcher to open it again. `data`: the game's data folder.
+void restart_program(const std::filesystem::path& data, std::string& error);
 
 }  // namespace tokyobus

@@ -18,6 +18,9 @@ enum PadButton : uint32_t {
     kPadLB = 1u << 12, kPadRB = 1u << 13,  // the shoulder buttons
     kPadLT = 1u << 14, kPadRT = 1u << 15,  // the triggers, past half way
     kPadL3 = 1u << 16, kPadR3 = 1u << 17,  // the sticks, pressed in
+    // The extra buttons some pads have: Share or Capture, the paddles on the back (P1 the upper
+    // right one, as an Xbox Elite's are numbered), the touch pad pressed in.
+    kPadMisc = 1u << 26, kPadP1 = 1u << 27, kPadP2 = 1u << 28, kPadP3 = 1u << 29, kPadP4 = 1u << 30, kPadTouchpad = 1u << 31,
 };
 
 // The menu's half-travel threshold, with a lower release point so jitter

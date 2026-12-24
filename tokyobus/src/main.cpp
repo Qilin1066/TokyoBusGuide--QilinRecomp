@@ -36,6 +36,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "cnf.hpp"
@@ -60,11 +61,13 @@
 #include "qilin/disc_image_path.hpp"
 #include "qilin/host/file_store.hpp"
 #include "qilin/host/file_writer.hpp"
+#include "qilin/host/short_memory.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 #include "qilin/rt/vu.hpp"
 #include "save_history.hpp"
 #include "settings.hpp"
+#include "thread.hpp"
 #include "timer.hpp"
 #include "trace.hpp"
 #include "vif.hpp"
@@ -90,8 +93,13 @@
 #include "menu.hpp"
 #include "pad_wheel_sdl.hpp"
 #include "qilin/host/paths.hpp"
+#include "qilin/host/crash_report.hpp"
 #include "qilin/host/display.hpp"
+#include "qilin/host/quit_request.hpp"
+#include "qilin/host/start_mark.hpp"
+#include <SDL3/SDL_cpuinfo.h>
 #include <SDL3/SDL_messagebox.h>
+#include <SDL3/SDL_platform.h>
 #include <SDL3/SDL_video.h>
 #endif
 
@@ -685,10 +693,32 @@ private:
     uint64_t frames_ = 0;
 };
 
+#if defined(TOKYOBUS_WINDOW)
+// What a report needs of the computer: no names of the player's, no folders.
+void log_computer(qilin::host::Display& display, const Settings& settings) {
+    qilin::rt::log("computer: %s, %d threads, %d MB of memory", SDL_GetPlatform(), SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM());
+    std::string layers;
+    for (const std::string& layer : display.gpu().layers) layers += (layers.empty() ? "" : ", ") + layer;
+    qilin::rt::log("graphics: %s, %s; Vulkan layers of other programs: %s", display.device_name().c_str(), display.gpu().driver.c_str(),
+                   layers.empty() ? "none" : layers.c_str());
+    qilin::rt::log("settings changed from the defaults: %s", changed_settings(settings).c_str());
+}
+
+#if defined(_WIN32)
+// Why the game stops, in a box where the player would see no message of it (started by a double click: the window
+// vanished without a word). Nothing under the launcher, which shows the messages itself.
+void show_stop(const char* reason) {
+    const std::string text = std::string(reason) + "\n\nIts messages are in " + qilin::utf8_path(qilin::host::user_folder() / "tokyobus.log") + ".";
+    qilin::host::show_stop_reason("Tokyo Bus Guide", text.c_str());
+}
+#endif
+#endif
+
 }  // namespace
 
 int run(int argc, char** argv) {
     report_uncaught();
+    qilin::host::watch_memory();  // (an allocation refused is tried again for a moment)
     const qilin::CommandLine command_line(argc, argv);
     argc = command_line.count();
     argv = command_line.values();
@@ -712,6 +742,12 @@ int run(int argc, char** argv) {
     set_command_line(argc, argv);  // (the menu's "Restore and restart")
 #if defined(TOKYOBUS_WINDOW)
     qilin::host::set_app_name(game.game == iop::Game::kTbg1 ? "tokyobus1" : "tokyobus2");
+#if defined(_WIN32)
+    if (!env_on("TOKYOBUS_HEADLESS")) qilin::rt::set_fatal_hook(show_stop);
+    qilin::host::report_c_library_stops([](const char* what) { report_stop(what); });
+#else
+    qilin::host::prepare_signal_reports();
+#endif
     const std::filesystem::path folder = qilin::host::user_folder();
     // One copy to a folder, before anything in it is written (the log first): two would overwrite each other's settings,
     // memory card and log. (A few seconds' wait: a restart's new copy waits here for the old one to end.)
@@ -800,6 +836,15 @@ int run(int argc, char** argv) {
     if (!g_pokes.empty()) g_poke_ram = m.ram();
     fc.guest_size = qilin::rt::ee::kRamSize;
     fc.functions = std::span<const qilin::rt::ee::FunctionEntry>(kEeFunctions, kEeFunctionCount);
+#if defined(TOKYOBUS_WINDOW)
+    fc.describe_host = []([[maybe_unused]] int signal, const void* info, [[maybe_unused]] const void* context, char* out, size_t size) {
+#if defined(_WIN32)
+        qilin::host::describe_exception(info, out, size);
+#else
+        qilin::host::describe_signal(signal, static_cast<const siginfo_t*>(info), context, out, size);
+#endif
+    };
+#endif
     report_faults(fc);
 
     Ports& p = m.ports();
@@ -1023,11 +1068,15 @@ int run(int argc, char** argv) {
     const double seconds = env_seconds("TOKYOBUS_SECONDS");
     const auto start = std::chrono::steady_clock::now();
     std::atomic<bool> stop{false};
-    std::thread watcher([&] {
+    std::thread watcher = qilin::host::needed_thread([&stop] {
         const int code = kernel::wait_exit();
         (void)code;
         stop = true;
     });
+#if defined(TOKYOBUS_WINDOW)
+    // Ctrl+C, a closed console, the session ending: they ended the process on the spot, with a save still being written.
+    qilin::host::take_quit_requests(!env_on("TOKYOBUS_HEADLESS"));
+#endif
     int exit_code = 0;
     uint64_t window_presents = 0;
     // TOKYOBUS_WAV=<file> (a development aid): what the mixer hands the sound card, also to a WAV file (48 kHz
@@ -1063,7 +1112,13 @@ int run(int argc, char** argv) {
         // [display] gpu (the menu's "Graphics device"): the device asked for, before the display makes its own. It
         // was never passed on, so the choice did nothing and the best device was always taken.
         qilin::host::Gpu::prefer(settings.gpu);
+        if (settings.window_width && settings.window_height) opt.width = settings.window_width, opt.height = settings.window_height;
+        opt.x = settings.window_x, opt.y = settings.window_y, opt.maximized = settings.window_maximized;
+        opt.controller_db_folder = qilin::utf8_path(folder);
+        if (const std::string why = qilin::host::begin_start(folder); !why.empty())
+            qilin::rt::log("other programs' Vulkan overlays are left out of the game: %s", why.c_str());
         qilin::host::Display display(opt);
+        log_computer(display, settings);
         display.set_stick_deadzone(settings.stick_deadzone);
         std::mutex queue;
         display.set_queue_lock(&queue);
@@ -1203,6 +1258,36 @@ int run(int argc, char** argv) {
         auto last = std::chrono::steady_clock::now();
         bool wait_wheel_release = false;
         double paced_hz = -1.0, pace_checked = -1.0;
+        // The newest picture, if there is one not shown yet: true if it was. `attempted_n`: the newest there was.
+        const auto show_newest = [&](uint64_t& attempted_n) {
+            GsVk::Picture pic;
+            uint64_t n = 0;
+            {
+                const std::lock_guard lk(newest.m);
+                pic = newest.pic;
+                n = newest.n;
+            }
+            if (n == presented_n || !pic.image) return false;
+            attempted_n = n;
+            // (The picture's number names its contents: shown again under the menu, SMAA's and FSR's results are
+            // kept rather than done again.)
+            if (!display.present_image(pic.image, pic.view, pic.width, pic.height, pic.aspect, pic.lines, true, n)) return false;
+            presented_n = n;
+            ++window_presents;
+            qilin::host::start_done();
+            if (menu.ok()) menu.frame_shown();  // (F9: a capture takes it)
+            return true;
+        };
+        // Windows holds the poll for as long as the window is moved or resized: the pictures go on from inside it.
+        display.set_live_resize([&] {
+            const std::lock_guard use(shown_use);
+            uint64_t attempted_n = 0;
+            if (!show_newest(attempted_n) && menu.ok() && menu.is_open()) display.present_again(true);
+        });
+        frame_tools::StillWatch still;
+        double watched = 0.0;
+        unsigned pads_playing = 0;
+        bool held_unfocused = false;  // [display] pause_unfocused holds the game now
         while (!stop.load()) {
             const double t = clock_seconds(start);
             const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -1259,7 +1344,7 @@ int run(int argc, char** argv) {
                                static_cast<unsigned long long>(vs.tex_reused),
                                static_cast<unsigned long long>(vs.pipelines));
             }
-            if (!display.poll() || (menu.ok() && menu.quit_requested())) {
+            if (!display.poll() || qilin::host::quit_requested() || (menu.ok() && menu.quit_requested())) {
                 kernel::request_exit(0);
                 break;
             }
@@ -1269,6 +1354,37 @@ int run(int argc, char** argv) {
                     unknown.clear();  // (only this table's: the list isn't kept growing over a session's changes)
                     controls = control_table(settings, key_code, unknown);
                     for (const std::string& k : unknown) qilin::rt::log("settings: no key named %s: its binding does nothing", k.c_str());
+                }
+            }
+            if (menu.ok()) {
+                // The menu's pause is its own: closing it ends any, and this one is taken again if it is still wanted.
+                const bool away = settings.pause_unfocused && !display.focused();
+                if (menu.wants_pause()) held_unfocused = false;
+                else if (away != held_unfocused) request_pause(held_unfocused = away);
+                unsigned pads = 0;
+                for (unsigned player = 0; player < 4; ++player) pads += display.pad_state(player).controller_instance != 0;
+                if (pads < std::exchange(pads_playing, pads) && settings.pause_on_disconnect && !menu.wants_pause()) {
+                    qilin::rt::log("a controller that was playing was disconnected: the settings menu opens (pause_on_disconnect)");
+                    menu.open_for("A controller was disconnected: the game is paused. Connect it again, then close this menu (Esc).");
+                }
+            }
+            if (wall - watched >= 0.5) {
+                watched = wall;
+                const bool slept = computer_slept();
+                if (slept) {
+                    qilin::rt::log("the computer slept (or the game was held for seconds): that time is left out of the game's");
+                    if (settings.pause_asleep) menu.open_for("Paused: the computer slept.");
+                }
+                // (Both games' pictures: tbg2 never flips, its frames are its VIF1 chains.)
+                switch (still.look(wall, g_flips.load(std::memory_order_relaxed) + dmac::starts(dmac::kVif1), pause_requested() || slept)) {
+                    case frame_tools::StillWatch::Say::still:
+                        qilin::rt::log("the game has drawn nothing new for %.0f seconds (a still screen, or it is stuck); %llu vertical blanks and "
+                                       "%llu kernel calls so far; its threads:\n%s",
+                                       frame_tools::StillWatch::kSeconds, static_cast<unsigned long long>(kernel::stats().vblanks),
+                                       static_cast<unsigned long long>(kernel::stats().syscalls), scheduler().describe().c_str());
+                        break;
+                    case frame_tools::StillWatch::Say::again: qilin::rt::log("the game draws again"); break;
+                    case frame_tools::StillWatch::Say::nothing: break;
                 }
             }
             // [performance] frame_rate (settings.hpp): display paces the vertical blanks by a display near 60 Hz. Looked at
@@ -1330,27 +1446,9 @@ int run(int argc, char** argv) {
             uint64_t attempted_n = presented_n;
             {
                 const std::lock_guard use(shown_use);
-                GsVk::Picture pic;
-                uint64_t n = 0;
-                {
-                    const std::lock_guard lk(newest.m);
-                    pic = newest.pic;
-                    n = newest.n;
-                }
-                if (n != presented_n && pic.image) {
-                    attempted_n = n;
-                    // (The picture's number names its contents: shown again under the menu, SMAA's and FSR's results are
-                    // kept rather than done again.)
-                    presented = display.present_image(pic.image, pic.view, pic.width, pic.height,
-                                                      pic.aspect, pic.lines, true, n);
-                    if (presented) {
-                        presented_n = n;
-                        ++window_presents;
-                        if (menu.ok()) menu.frame_shown();  // (F9: a capture takes it)
-                    }
-                } else if (menu.ok() && menu.is_open()) {
+                presented = show_newest(attempted_n);
+                if (attempted_n == presented_n && !presented && menu.ok() && menu.is_open())
                     display.present_again(true);  // (the last picture is GsVk's drawn image, kept as it is)
-                }
             }
             // (Presenting waits for the display.) Otherwise until the GS's thread composes the next picture, presented as
             // soon as it is, not up to a sleep's granularity later (1 ms asked, often 2 on Windows); at most 2 ms, so
@@ -1369,14 +1467,18 @@ int run(int argc, char** argv) {
             if (end_reached(wall)) kernel::request_exit(0);
         }
         menu.finish_pending_capture();  // (and waits for the settings the menu was writing: written before this one)
-        // Full screen switched (F11, Alt+Enter) since the menu last saved: kept for the next start, as the menu keeps it
-        // (Menu::save). It was lost when the game was closed without the menu being opened.
-        if (display.fullscreen() != settings.fullscreen) {
-            settings.fullscreen = display.fullscreen();
-            if (!save_settings(folder, settings))
-                qilin::rt::log("settings: full screen can't be kept for the next start (%s can't be written)",
-                               qilin::utf8_path(settings_file(folder)).c_str());
-        }
+        qilin::host::start_done();       // (closed before the first picture, by the player: no failed start)
+        display.set_live_resize({});
+        // Full screen switched (F11, Alt+Enter) since the menu last saved, and the window's place and size: kept for the
+        // next start. Full screen was lost when the game was closed without the menu being opened.
+        const Settings was = settings;
+        settings.fullscreen = display.fullscreen();
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+        (void)display.window_geometry(settings.window_x, settings.window_y, settings.window_width, settings.window_height, settings.window_maximized);
+#endif
+        if (settings_text(settings) != settings_text(was) && !save_settings(folder, settings))
+            qilin::rt::log("settings: the window's place can't be kept for the next start (%s can't be written)",
+                           qilin::utf8_path(settings_file(folder)).c_str());
         // The game's threads keep running until the process ends (only the vertical blank and the sound hold them):
         // they go back to the software renderer before the Vulkan one and the display go.
         {
@@ -1384,6 +1486,8 @@ int run(int argc, char** argv) {
             gs.renderer = nullptr;
         }
         log_sound_deadlines(*sound_out);
+        // (Quit from the menu, or closed while it paused the game: the mixer held in that pause could never be joined.)
+        request_pause(false);
         sound_out.reset();
         request_pause(true);
         wav.close();
@@ -1452,6 +1556,9 @@ int run(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             if (seconds > 0 && wall > seconds) kernel::request_exit(0);
             if (end_reached(wall)) kernel::request_exit(0);
+#if defined(TOKYOBUS_WINDOW)
+            if (qilin::host::quit_requested()) kernel::request_exit(0);
+#endif
         }
 #if defined(TOKYOBUS_WINDOW)
         // (As the window's end: the game's threads go on, on the software renderer, before the Vulkan one goes.)
@@ -1472,6 +1579,9 @@ int run(int argc, char** argv) {
     }
     watcher.join();
     exit_code = kernel::wait_exit();
+#if defined(TOKYOBUS_WINDOW)
+    if (qilin::host::quit_requested()) qilin::rt::log("the system asked the game to end");
+#endif
     if (exit_code == 0 && g_shot_schedule.pending())
         qilin::rt::fatal("TOKYOBUS_SHOT_AT: the run ended before all requested pictures were captured");
     const kernel::Stats st = kernel::stats();

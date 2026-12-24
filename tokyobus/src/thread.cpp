@@ -1,6 +1,7 @@
 // The EE kernel's scheduler (thread.hpp).
 #include "thread.hpp"
 
+#include <cstdio>
 #include <memory>
 #include <utility>
 
@@ -142,6 +143,27 @@ void Scheduler::start(std::unique_lock<std::mutex>& lk, Thread* t) {
     });
     host.detach();
     (void)lk;
+}
+
+std::string Scheduler::describe() {
+    const std::unique_lock lk(m, std::try_to_lock);
+    if (!lk.owns_lock()) return "  (the game's threads are being switched: not looked at)\n";
+    std::string out;
+    char line[160];
+    for (const auto& t : threads_) {
+        if (!t || t->state == ThreadState::Free || t->state == ThreadState::Dormant) continue;
+        const char* const state = t.get() == current_              ? "running"
+                                  : t->state == ThreadState::Ready   ? "ready to run"
+                                  : t->state == ThreadState::Suspend ? "suspended"
+                                  : t->wait == WaitKind::Sema        ? "waiting for a semaphore"
+                                  : t->wait == WaitKind::Sleep       ? "asleep until it is woken"
+                                                                     : "waiting";
+        std::snprintf(line, sizeof line, "  thread %d (from %08x, priority %d): %s", t->id, t->entry, static_cast<int>(t->priority), state);
+        out += line;
+        if (t->wait == WaitKind::Sema) out += " (" + std::to_string(t->wait_id) + ")";
+        out += '\n';
+    }
+    return out.empty() ? "  (no thread of the game's runs)\n" : out;
 }
 
 void Scheduler::adopt(Thread* t) {

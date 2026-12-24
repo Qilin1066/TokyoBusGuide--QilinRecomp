@@ -24,9 +24,10 @@ set(QILIN_HOST_DIR ${CMAKE_CURRENT_LIST_DIR})
 
 # ---- Checked file storage: whole files through a temporary, read with their size checked ----
 # Independent of SDL and Vulkan: the settings, the saves' history, flash memory.
-# With them, the file writer: the files written during play (settings, F9's capture) on a thread of their own.
+# With them, waiting for memory another program has taken (short_memory.hpp), and the file writer: the files written during play (settings, F9's capture) on a thread of their own.
 find_package(Threads REQUIRED)
-add_library(qilin_file_store STATIC ${QILIN_HOST_DIR}/src/file_store.cpp ${QILIN_HOST_DIR}/src/file_writer.cpp)
+add_library(qilin_file_store STATIC ${QILIN_HOST_DIR}/src/file_store.cpp ${QILIN_HOST_DIR}/src/file_writer.cpp
+    ${QILIN_HOST_DIR}/src/short_memory.cpp)
 target_include_directories(qilin_file_store PUBLIC ${QILIN_HOST_DIR}/include)
 target_link_libraries(qilin_file_store PRIVATE qilin_warnings PUBLIC Threads::Threads)
 add_executable(qilin_file_store_test ${QILIN_HOST_DIR}/tests/file_store_test.cpp)
@@ -126,17 +127,35 @@ endif()
 # to SPIR-V and committed (tools/fsr_spirv.sh, tools/smaa_spirv.sh); the player kit carries
 # their licences from ${QILIN_THIRD_PARTY}/smaa/LICENSE.txt and fsr1/LICENSE.txt.
 set(QILIN_THIRD_PARTY ${CMAKE_BINARY_DIR}/third_party)
+# (A refused or dropped request, as servers have for a moment, stopped the entire build: tried again
+# after these pauses in seconds; what comes is checked by hash all the same.)
+set(QILIN_FETCH_PAUSES 5 15 45)
 function(qilin_fetch_file url file sha256)
-    if(NOT EXISTS ${QILIN_THIRD_PARTY}/${file})
-        file(DOWNLOAD ${url} ${QILIN_THIRD_PARTY}/${file} EXPECTED_HASH SHA256=${sha256} TLS_VERIFY ON STATUS status)
-        list(GET status 0 code)
-        if(NOT code EQUAL 0)
-            message(FATAL_ERROR "can't download ${url}: ${status}")
-        endif()
+    set(to ${QILIN_THIRD_PARTY}/${file})
+    if(NOT EXISTS ${to})
+        set(partial ${to}.partial)
+        foreach(pause ${QILIN_FETCH_PAUSES} last)
+            file(DOWNLOAD ${url} ${partial} TLS_VERIFY ON INACTIVITY_TIMEOUT 60 TIMEOUT 300 STATUS status)
+            list(GET status 0 code)
+            if(code EQUAL 0)
+                file(SHA256 ${partial} got)
+                if(got STREQUAL sha256)
+                    file(RENAME ${partial} ${to})
+                    return()
+                endif()
+                set(status "it isn't the pinned file: SHA-256 ${got}")
+            endif()
+            file(REMOVE ${partial})
+            if(NOT pause STREQUAL "last")
+                message(STATUS "can't download ${url} (${status}): again in ${pause} s")
+                execute_process(COMMAND ${CMAKE_COMMAND} -E sleep ${pause})
+            endif()
+        endforeach()
+        message(FATAL_ERROR "can't download ${url}: ${status}")
     endif()
-    file(SHA256 ${QILIN_THIRD_PARTY}/${file} got)
+    file(SHA256 ${to} got)
     if(NOT got STREQUAL sha256)
-        message(FATAL_ERROR "${QILIN_THIRD_PARTY}/${file} isn't the pinned file (SHA-256 ${got}); delete it to download it again")
+        message(FATAL_ERROR "${to} isn't the pinned file (SHA-256 ${got}); delete it to download it again")
     endif()
 endfunction()
 set(fsr https://raw.githubusercontent.com/GPUOpen-Effects/FidelityFX-FSR/a21ffb8f6c13233ba336352bdff293894c706575)
@@ -148,6 +167,23 @@ qilin_fetch_file(${smaa}/Textures/AreaTex.h smaa/AreaTex.h 1933bf43ce86ba71f7ed5
 qilin_fetch_file(${smaa}/Textures/SearchTex.h smaa/SearchTex.h 1fac315ab5f87b60083c9b8387af17f056204d3d1bf21500f2acc5b3e8c1a37a)
 qilin_fetch_file(${smaa}/SMAA.hlsl smaa/SMAA.hlsl 4db53d92ef0b45661f8450303589ffabce93c352cae4282a6f32dd2b80efbeb9)
 qilin_fetch_file(${smaa}/LICENSE.txt smaa/LICENSE.txt 2b848b67ba50ac40b53e11cf1ccdaee2a190ca83b4652cba695a5f1ce81f52ae)
+
+# glslang, built from its own source, only to regenerate that committed SPIR-V: the
+# qilin_shader_compiler target, then GLSLANG_VALIDATOR=<build>/_deps/glslang-build/StandAlone/glslang
+# for the two scripts.
+option(QILIN_SHADER_COMPILER "Build glslang, to regenerate the committed SPIR-V" OFF)
+if(QILIN_SHADER_COMPILER)
+    set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
+    set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+    set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
+    set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+    set(ENABLE_GLSLANG_BINARIES ON CACHE BOOL "" FORCE)
+    set(BUILD_EXTERNAL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(glslang GIT_REPOSITORY https://github.com/KhronosGroup/glslang GIT_TAG 15.1.0 GIT_SHALLOW ON
+                         EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(glslang)
+    add_custom_target(qilin_shader_compiler DEPENDS glslang-standalone)
+endif()
 
 # Vulkan structures are written {sType} with the rest zeroed: that's the idiom, not a mistake.
 # (On the sources, so it comes after -Wextra on the command line. Not for MSVC's own compiler;
@@ -165,7 +201,7 @@ function(qilin_host_library game title)
     set(dir ${QILIN_HOST_DIR})
     add_library(qilin_host_${game} STATIC ${dir}/src/vulkan.cpp ${dir}/src/display.cpp ${dir}/src/post.cpp ${dir}/src/audio.cpp
         ${dir}/src/paths.cpp ${dir}/src/image.cpp ${dir}/src/capture.cpp ${dir}/src/cache_file.cpp ${dir}/src/pipeline_cache.cpp
-        ${dir}/src/fsr/fsr_constants.cpp)
+        ${dir}/src/crash_report.cpp ${dir}/src/quit_request.cpp ${dir}/src/start_mark.cpp ${dir}/src/fsr/fsr_constants.cpp)
     target_include_directories(qilin_host_${game} PUBLIC ${dir}/include PRIVATE ${dir}/src ${QILIN_THIRD_PARTY}/fsr1 ${QILIN_THIRD_PARTY}/smaa)
     target_compile_definitions(qilin_host_${game} PUBLIC QILIN_APP="${game}" QILIN_APP_TITLE="${title}")
     if(arg_DATA_BESIDE)
@@ -253,12 +289,20 @@ function(qilin_host_tests game)
     add_test(NAME qilin_capture_test COMMAND qilin_capture_test)
 
     # No window, no GPU: the frame times, the picture's layout, the sticks' dead zone, the rumble's retries, the menu's Back+Start shortcut.
-    foreach(name frame_times layout analog rumble menu_shortcut)
+    # The layout made for a wheel; where the window goes, devices' names, the sound's cushion, Linux's input devices.
+    foreach(name frame_times layout analog rumble menu_shortcut wheel window_place)
         add_executable(qilin_${name}_test ${dir}/tests/${name}_test.cpp)
         target_include_directories(qilin_${name}_test PRIVATE ${dir}/include)
         target_link_libraries(qilin_${name}_test PRIVATE qilin_warnings)
         add_test(NAME qilin_${name}_test COMMAND qilin_${name}_test)
     endforeach()
+
+    # What a crash says (each in a child process whose messages the test reads), the system's request to
+    # end, a start that never showed a picture, and memory refused.
+    add_executable(qilin_crash_report_test ${dir}/tests/crash_report_test.cpp)
+    target_link_libraries(qilin_crash_report_test PRIVATE qilin_host_${game} qilin_file_store qilin_warnings)
+    add_test(NAME qilin_crash_report_test COMMAND qilin_crash_report_test)
+    set_tests_properties(qilin_crash_report_test PROPERTIES TIMEOUT 60)
 
     # The sound queue under SDL's real callbacks (its dummy device), with
     # pushes, rate changes and volume from other threads (from Punch-Out's).
