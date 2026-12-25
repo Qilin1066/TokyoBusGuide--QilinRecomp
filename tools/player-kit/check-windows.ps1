@@ -27,6 +27,7 @@ foreach ($f in @("Play Tokyo Bus Guide.exe", "README.txt", "recomplauncher.json"
                  "kit\lib\libtokyobus_kit.a", "kit\lib\libtokyobus_libs.a", "kit\lib\icon.o",
                  "kit\include\qilin\rt\ee.hpp", "kit\include\qilin\rt\vu.hpp", "kit\toolchain\bin\x86_64-w64-mingw32-clang++.exe",
                  "LICENSES\TokyoBusGuide--QilinRecomp\LICENSE.txt", "LICENSES\SDL3\LICENSE.txt", "LICENSES\Dear ImGui\LICENSE.txt",
+                 "LICENSES\Vulkan-Headers\LICENSES\Apache-2.0.txt", "LICENSES\Vulkan-Headers\LICENSES\MIT.txt",
                  "LICENSES\volk\LICENSE.md", "LICENSES\FreeType\FTL.TXT", "LICENSES\llvm-mingw\LLVM-LICENSE.TXT")) {
     if (-not [System.IO.File]::Exists((Join-Path $top $f))) { Fail "missing: $f" }
 }

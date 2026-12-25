@@ -317,4 +317,10 @@ function(qilin_host_tests game)
     target_link_libraries(qilin_audio_out_test PRIVATE qilin_host_${game} SDL3::SDL3-static qilin_warnings)
     add_test(NAME qilin_audio_out_test COMMAND qilin_audio_out_test)
     set_tests_properties(qilin_audio_out_test PROPERTIES TIMEOUT 60)
+    # What a device of a low rate (a Bluetooth headset with its microphone in use) is given to play, by SDL's driver that
+    # writes the sound to a file.
+    add_executable(qilin_audio_low_rate_test ${dir}/tests/audio_low_rate_test.cpp)
+    target_link_libraries(qilin_audio_low_rate_test PRIVATE qilin_host_${game} SDL3::SDL3-static qilin_warnings)
+    add_test(NAME qilin_audio_low_rate_test COMMAND qilin_audio_low_rate_test)
+    set_tests_properties(qilin_audio_low_rate_test PROPERTIES TIMEOUT 60)
 endfunction()

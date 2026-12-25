@@ -39,7 +39,9 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <numbers>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "qilin/host/audio_cushion.hpp"
@@ -154,6 +156,67 @@ private:
     }
 };
 
+// What a device of a low rate can't play, taken out before SDL makes its rate of the sound. SDL's resampler has no such
+// filter: on a Bluetooth headset whose microphone is in use (16 or 24 kHz, "hands-free") everything above half its rate
+// came back mirrored, as loud as it was. Eight poles at 0.42 of the device's rate; for devices of 40 kHz and more nothing
+// is done, the samples pass untouched (what is mirrored there lies above 17 kHz). (Captain Toad's.)
+class AudioBandLimit {
+public:
+    void set(unsigned rate, unsigned device_rate) {
+        const bool needed = rate && device_rate && device_rate < 40000 && uint64_t{device_rate} * 100 < uint64_t{rate} * 95;
+        if (!needed) device_rate = 0;
+        if (rate == rate_ && device_rate == device_rate_) return;
+        rate_ = rate, device_rate_ = device_rate;
+        reset();
+        if (!needed) return;
+        const double w = 2 * std::numbers::pi * 0.42 * double(device_rate) / double(rate), c = std::cos(w);
+        for (size_t s = 0; s < kSections; ++s) {
+            const double q = 1 / (2 * std::cos(std::numbers::pi * double(2 * s + 1) / double(4 * kSections)));
+            const double alpha = std::sin(w) / (2 * q), a0 = 1 + alpha;
+            sections_[s] = {(1 - c) / 2 / a0, -2 * c / a0, (1 - alpha) / a0};
+        }
+    }
+    void reset() { state_ = {}; }  // other sound follows
+    bool idle() const { return device_rate_ == 0; }
+    // Left/right pairs, from `in` to `out` (which may be `in`).
+    void process(const int16_t* in, int16_t* out, size_t frames) {
+        if (idle()) {
+            if (out != in) std::memcpy(out, in, frames * 2 * sizeof(int16_t));
+            return;
+        }
+        for (size_t c = 0; c < 2; ++c) {
+            auto state = state_[c];
+            for (size_t i = 0; i < frames; ++i) {
+                double x = in[2 * i + c];
+                for (size_t s = 0; s < kSections; ++s) {
+                    const Section& f = sections_[s];
+                    auto& [z1, z2] = state[s];
+                    const double y = f.b * x + z1;
+                    z1 = 2 * f.b * x - f.a1 * y + z2;
+                    z2 = f.b * x - f.a2 * y;
+                    x = y;
+                }
+                out[2 * i + c] = static_cast<int16_t>(std::lround(std::clamp(x, -32768.0, 32767.0)));
+            }
+            // (Silence: not left to fade through numbers too small for the processor to be quick with.)
+            for (auto& [z1, z2] : state) {
+                if (std::fabs(z1) < 1e-15) z1 = 0;
+                if (std::fabs(z2) < 1e-15) z2 = 0;
+            }
+            state_[c] = state;
+        }
+    }
+
+private:
+    static constexpr size_t kSections = 4;
+    struct Section {
+        double b = 0, a1 = 0, a2 = 0;
+    };
+    unsigned rate_ = 0, device_rate_ = 0;
+    std::array<Section, kSections> sections_{};
+    std::array<std::array<std::pair<double, double>, kSections>, 2> state_{};
+};
+
 class AudioOut {
 public:
     // Queued sound aimed for by push(), the latency it adds: 40 ms, or more where the device takes
@@ -197,6 +260,8 @@ public:
     std::string keep_playing();
     // Tests: the device stops asking for sound, as an unplugged one does.
     void stop_device_for_test();
+    // For tests: the device taken for one of this rate (SDL's own test drivers have none below 44.1 kHz).
+    void take_device_rate_for_test(unsigned rate);
     // SDL removed device `which` (its event watch, any thread): if the stream plays on it, it is
     // moved to the system's default at the next ready().
     void device_removed(uint32_t which);
@@ -241,6 +306,9 @@ private:
     bool switch_mode(QueueMode mode);  // lifecycle and stream locks held
     bool set_stream_rate(unsigned rate);  // lifecycle and stream locks held
     void feed(SDL_AudioStream* stream, int additional, int total);
+    // The stream given sound, less what the device can't play: every sample goes through here (stream lock held, or the
+    // stream not being fed by its callback).
+    bool give(SDL_AudioStream* stream, const int16_t* lr, size_t frames);
     bool try_open();  // construction or device_mutex_ held
     SDL_AudioStream* start_stream(uint32_t device);
     void adopt_stream(SDL_AudioStream* replacement);
@@ -291,6 +359,10 @@ private:
     std::atomic<float> gain_{1.0f};  // as asked for
     float applied_gain_ = 1.0f;      // as the stream has it (device_mutex_)
     AudioQueue queue_{0, 0};
+    AudioBandLimit band_limit_;       // for a device of a low rate (give)
+    std::vector<int16_t> limited_;    // give's
+    unsigned device_rate_ = 0;        // the device's own (0: not known)
+    unsigned test_device_rate_ = 0;   // take_device_rate_for_test's
     QueueMode mode_ = QueueMode::idle;
     std::atomic<uint64_t> sum_us_{0}, dropped_us_{0};
     std::atomic<uint32_t> max_us_{0}, pushes_{0}, empty_{0}, dropped_{0}, ratio_ppm_{1000000}, callbacks_{0};
