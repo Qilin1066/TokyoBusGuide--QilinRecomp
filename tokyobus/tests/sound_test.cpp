@@ -1440,20 +1440,21 @@ static void test_ssd_host_load() {
     ssd.wait_idle();
 }
 
-// The mixer's deadlines (SoundOutput::stats): a block the game's sound took 60 ms to make leaves the null card short
-// (an underrun, frames missing) and shows as a late wake of about that much.
+// The mixer's deadlines (SoundOutput::stats): a block the game's sound took 150 ms to make leaves the null card short
+// (an underrun, frames missing) and shows as a late wake of that much less what was queued (up to some 50 ms on a busy
+// computer, where the output has raised it).
 static void test_output_deadlines() {
     using namespace std::chrono_literals;
     auto state = std::make_shared<NullSinkState>();
     std::atomic<int> stall{0};
     SoundOutput out([&](int16_t* lr, size_t n) {
         for (size_t i = 0; i < n; ++i) lr[2 * i] = lr[2 * i + 1] = 0;
-        if (stall.exchange(0) == 1) std::this_thread::sleep_for(60ms);
+        if (stall.exchange(0) == 1) std::this_thread::sleep_for(150ms);
     }, make_null_sink(state, 512), OutputSettings{});
     CHECK(settles([&] { return out.blocks() >= 8; }));
     stall = 1;
     CHECK(settles([&] { return stall == 0 && out.blocks() >= 30; }));
-    // (Waited for as a whole: on a busy computer an earlier, shorter underrun is counted while the 60 ms still pass.)
+    // (Waited for as a whole: on a busy computer an earlier, shorter underrun is counted while the 150 ms still pass.)
     const auto counted = [](const SoundOutput::Stats& s) {
         return s.underruns >= 1 && s.card_pulls > 0 && s.short_frames >= 512 && s.latest_ns >= 40'000'000 && s.late_wakes >= 1;
     };
