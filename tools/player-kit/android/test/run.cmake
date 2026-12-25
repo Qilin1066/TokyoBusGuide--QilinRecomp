@@ -4,12 +4,17 @@ set(app "${SOURCE}/tools/player-kit/android/app/src/main/java/io/github/qilin106
 file(REMOVE_RECURSE "${OUT}")
 file(MAKE_DIRECTORY "${OUT}")
 execute_process(COMMAND "${JAVAC}" -encoding UTF-8 -Xlint:all -Werror -d "${OUT}"
-                        "${app}/Work.java" "${app}/SaveBackup.java" "${app}/ObjectCache.java"
+                        "${app}/Work.java" "${app}/SaveBackup.java" "${app}/ObjectCache.java" "${app}/LostSource.java"
+                        "${SOURCE}/tools/player-kit/android/test/LostSourceTest.java"
                         "${SOURCE}/tools/player-kit/android/test/WorkTest.java" "${SOURCE}/tools/player-kit/android/test/SaveBackupTest.java"
                         "${SOURCE}/tools/player-kit/android/test/ObjectCacheTest.java"
                 RESULT_VARIABLE compiled)
 if(NOT compiled EQUAL 0)
     message(FATAL_ERROR "javac failed (${compiled})")
+endif()
+execute_process(COMMAND "${JAVA}" -cp "${OUT}" io.github.qilin1066.tokyobus.LostSourceTest RESULT_VARIABLE ran)
+if(NOT ran EQUAL 0)
+    message(FATAL_ERROR "LostSourceTest failed (${ran})")
 endif()
 execute_process(COMMAND "${JAVA}" -cp "${OUT}" io.github.qilin1066.tokyobus.WorkTest RESULT_VARIABLE ran)
 if(NOT ran EQUAL 0)

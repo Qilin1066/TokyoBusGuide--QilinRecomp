@@ -39,6 +39,7 @@ cd "$here"  # (names relative to it: the repository's own path may have a space)
 classes="$scratch/out:$jar"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) classes="$(cygpath -m "$scratch/out");$(cygpath -m "$jar")" ;; esac  # Git Bash: a Windows java
 "${bin}java" -cp "$classes" io.github.qilin1066.tokyobus.WorkTest
+"${bin}java" -cp "$classes" io.github.qilin1066.tokyobus.LostSourceTest
 "${bin}java" -cp "$classes" io.github.qilin1066.tokyobus.SaveBackupTest "$(cd "$scratch" && { pwd -W 2>/dev/null || pwd; })/saves"
 mkdir -p "$scratch/objects"
 "${bin}java" -cp "$classes" io.github.qilin1066.tokyobus.ObjectCacheTest "$(cd "$scratch/objects" && { pwd -W 2>/dev/null || pwd; })"

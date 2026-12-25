@@ -27,6 +27,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
   more than 260 characters). The track was said not to be where the sheet says.
 - Windows: a saved copy of the memory card can be restored where you have put the data folder that deep inside others.
   The game said it couldn't look at the copy, and the card stayed as it was.
+- Android: a second tap on Play while the game's screen opens no longer ends the game that is starting.
+- Android: when the device doesn't give the app its shared storage, the app says that your game is on it. It asked for
+  the game again, as if you had never added it.
+- Android: when an SD card or a USB drive is taken out during a copy, the app says in plain words what to do.
 
 ## [0.3.1] - 2026-12-25
 

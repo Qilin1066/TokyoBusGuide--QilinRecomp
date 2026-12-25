@@ -325,6 +325,12 @@ public final class LauncherActivity extends Activity {
             if (file.equals(gameLog(this, game))) return game + ".log";
         return file.getName();
     }
+    // The game was built here and its disc's copy is on the shared storage, which Android doesn't give now. The app
+    // asked for the disc again, as if it had never been there.
+    private boolean storageAway() {
+        return getExternalFilesDir(null) == null && DeviceRecipe.GAMES.stream().anyMatch(game -> DeviceBuild.library(this, game).isFile());
+    }
+    static final String STORAGE_AWAY = "The device's storage isn't available right now, and the game is on it. If this stays so, restart the device.";
     private void update() {
         choose.setEnabled(!busy); log.setEnabled(!busy); backUp.setEnabled(!busy); restore.setEnabled(!busy);
         stop.setVisibility(busy && worker != null ? android.view.View.VISIBLE : android.view.View.GONE);
@@ -349,8 +355,10 @@ public final class LauncherActivity extends Activity {
         remove.setVisibility(imported > 0 ? android.view.View.VISIBLE : android.view.View.GONE);
         remove.setEnabled(!busy);
         if (busy) { status.setText(progress); return; }
+        boolean away = imported == 0 && storageAway();
+        if (away) choose.setEnabled(false);
         status.setText(!supported ? "This device needs a Vulkan 1.3 driver to play."
-            : imported == 0 ? "Choose your game to get started" : ready == imported ? "Ready to play" : "Ready to build your game");
+            : away ? STORAGE_AWAY : imported == 0 ? "Choose your game to get started" : ready == imported ? "Ready to play" : "Ready to build your game");
     }
     private void buildGame(String game) {
         Context app = getApplicationContext();
@@ -396,7 +404,12 @@ public final class LauncherActivity extends Activity {
             boolean start = ended;
             endTask(start ? null : "Could not start the game", "The last game is still closing. Try again in a moment.");
             // Only from a launcher screen still showing: a player who left meanwhile isn't sent into a game.
-            if (start) onScreen(screen -> screen.startActivity(new Intent(screen, GameActivity.class).putExtra(GameActivity.GAME, game)));
+            if (start) onScreen(screen -> {
+                if (!screen.resumed) return;
+                // (Until this screen is back: a second tap before the game's screen came up ended the game again.)
+                for (Button play : screen.games) play.setEnabled(false);
+                screen.startActivity(new Intent(screen, GameActivity.class).putExtra(GameActivity.GAME, game));
+            });
         }, "game-start").start();
     }
     private void message(String title, String text) {

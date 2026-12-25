@@ -31,6 +31,7 @@ final class Work {
             if (text != null && (text.contains("ENOSPC") || text.contains("No space left")))
                 return "This device's storage is full. Free some space and try again.";
         }
+        if (LostSource.is(e)) return LostSource.TEXT;
         String text = e.getMessage();
         return text != null && !text.isEmpty() ? text : e.getClass().getSimpleName();
     }
