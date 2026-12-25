@@ -1,7 +1,12 @@
 #include "identify.hpp"
 
+#include <cerrno>
+#include <cstdio>
 #include <format>
 #include <stdexcept>
+#include <string>
+#include <system_error>
+#include <utility>
 
 #include "qilin/disc_image_path.hpp"
 #include "qilin/path.hpp"
@@ -108,6 +113,23 @@ std::string what_kind(const std::filesystem::path& input, bool folder, std::stri
     return " (" + (vmode.empty() ? std::string() : printable(vmode) + ", ") + kind + ")";
 }
 
+// Why a file that is there can't be opened (empty: it can). A held or forbidden image was "not a PlayStation 2 disc
+// image", which sent players looking for another dump.
+std::string why_closed(const std::filesystem::path& file) {
+    errno = 0;
+    std::FILE* f = open_file(file, "rb");
+    if (!f) return std::generic_category().message(errno ? errno : EIO);
+    std::fclose(f);
+    return {};
+}
+Identity cannot_open(Identity r, const std::filesystem::path& file, const std::string& why, const std::string& for_what) {
+    r.detail = "cannot open " + utf8_path(file) + ": " + why;
+    r.message = "Can't open " + utf8_path(file.filename()) + ": another program may have it open, it may not be downloaded from "
+                "its cloud folder yet, or it isn't yours to read. Close the other program, or copy the file to another folder, "
+                "and choose it again." + for_what;
+    return r;
+}
+
 }  // namespace
 
 Identity identify(const std::filesystem::path& input, std::string_view build, std::span<const GameInfo> games) {
@@ -133,6 +155,7 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
     // A .cue sheet is only a description: what it says wrong, or the track file it names missing, is said as such (not
     // "this isn't a PlayStation 2 disc image", which sent players looking for another dump).
     if (!folder) {
+        if (const std::string why = why_closed(input); !why.empty()) return cannot_open(std::move(r), input, why, for_what);
         const auto sheet = disc_sectors::image_file(input);
         if (!sheet) {
             r.detail = sheet.error();
@@ -146,6 +169,7 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
                         "and its track file together, or choose the track file itself." + for_what;
             return r;
         }
+        if (const std::string why = why_closed(sheet->path); !why.empty()) return cannot_open(std::move(r), sheet->path, why, for_what);
     }
 
     std::unique_ptr<disc::Disc> d;

@@ -24,6 +24,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
   "failed (137)".
 - Android: a build or a copy that was cut off with the app is told the next time you open it, and what to do.
 - Android: a notification says when a build or a copy has ended while you are in another app, or why it failed.
+- A disc image that another program holds open, that a cloud folder hasn't downloaded yet or that you may not read is
+  said as such, with what to do. It was called "not a PlayStation 2 disc image", as if the image were bad.
 
 ## [0.3.1] - 2026-12-25
 

@@ -10,6 +10,12 @@
 #include <string_view>
 #include <vector>
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
 #include "cnf.hpp"
 #include "command.hpp"
 #include "identify.hpp"
@@ -596,6 +602,34 @@ void test_identify() {
         CHECK(r.exit == 2 && r.message.starts_with("This .cue sheet can't be used: the CUE track must be MODE1/2048"));
         std::ofstream(root / "sheet.cue", std::ios::binary) << "FILE \"good.iso\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n";
         CHECK(identify(root / "sheet.cue", "", games).exit == 0);
+    }
+
+    // A file that is there but can't be opened is said as such, not as "not a PlayStation 2 disc image": chosen itself,
+    // or named by a .cue. On Windows another program holds it; elsewhere it isn't the player's to read (root reads all).
+    {
+        write(root / "held.iso", good.b);
+        std::ofstream(root / "held.cue", std::ios::binary) << "FILE \"held.iso\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n";
+        CHECK(identify(root / "held.cue", "", games).exit == 0);
+#if defined(_WIN32)
+        const HANDLE held = CreateFileW((root / "held.iso").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(held != INVALID_HANDLE_VALUE);
+#else
+        fs::permissions(root / "held.iso", fs::perms::none);
+#endif
+        if (!std::ifstream(root / "held.iso", std::ios::binary)) {
+            for (const char* chosen : {"held.iso", "held.cue"}) {
+                r = identify(root / chosen, "", games);
+                CHECK(r.exit == 2 && r.message.starts_with("Can't open held.iso: another program may have it open") &&
+                      r.detail.starts_with("cannot open "));
+            }
+        }
+#if defined(_WIN32)
+        else CHECK(!"a held file could be opened");
+        CloseHandle(held);
+#else
+        fs::permissions(root / "held.iso", fs::perms::owner_all);
+#endif
+        CHECK(identify(root / "held.iso", "", games).exit == 0);
     }
 
     // Trimmed images. Only padding past the end: still the right disc.
