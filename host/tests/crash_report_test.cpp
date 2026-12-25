@@ -60,7 +60,7 @@ void check(bool ok, const char* what) {
 int* volatile g_nowhere = nullptr;
 // The fault itself, which UBSan's check of the pointer would otherwise end the program before.
 #if defined(__GNUC__) || defined(__clang__)
-[[gnu::noinline, gnu::no_sanitize("undefined")]]
+__attribute__((noinline, no_sanitize("undefined")))
 #endif
 void store_nowhere() { *g_nowhere = 1; }
 bool g_crash_again = false;
