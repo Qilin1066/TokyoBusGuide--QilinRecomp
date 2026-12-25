@@ -46,6 +46,31 @@ void save(const fs::path& card, const std::string& text) {
 }
 std::string saved(const fs::path& card) { return read(card / "BISLPM-65032" / "BISLPM-65032"); }
 
+// A data folder so deep in others that its files lie past Windows' 260 characters, given as \\?\C:\... as such a folder
+// must be: the card, its history and a restore work there too.
+void check_deep_folder(const fs::path& root) {
+    fs::path top = root / "deep";
+#if defined(_WIN32)
+    top = fs::path(L"\\\\?\\" + fs::absolute(top).make_preferred().native());
+#endif
+    const fs::path data = top / std::string(120, 'a') / std::string(120, 'b') / std::string(60, 'c');
+    const fs::path card = tokyobus::card_folder_of(data);
+    std::string error;
+    for (int k = 0; k < 7; ++k) {
+        save(card, "deep " + std::to_string(k));
+        check(tokyobus::backup_card(data, error), "a card in a very deep folder copied into the history");
+    }
+    const auto kept = tokyobus::save_backups(data);
+    check(kept.size() == 5 && saved(kept.back().dir) == "deep 2", "five copies kept in a very deep folder");
+    if (kept.size() != 5) return;
+    check(tokyobus::request_save_restore(data, kept.back().dir, error), "a restore asked for in a very deep folder");
+    const bool restored = tokyobus::apply_save_restore(data, error);
+    if (!restored) std::fprintf(stderr, "     %s\n", error.c_str());
+    check(restored && saved(card) == "deep 2" && !tokyobus::save_restore_pending(data), "a restore done in a very deep folder");
+    std::error_code ec;
+    fs::remove_all(top, ec);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -67,6 +92,7 @@ int main(int argc, char** argv) {
     std::string error;
 
     check(tokyobus::backup_card(root, error) && tokyobus::save_backups(root).empty(), "no card yet: nothing kept, no error");
+    check_deep_folder(root);
     fs::create_directories(card);
     check(tokyobus::backup_card(root, error) && tokyobus::save_backups(root).empty(), "an empty card: nothing kept");
 

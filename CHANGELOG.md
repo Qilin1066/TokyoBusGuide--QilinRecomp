@@ -14,18 +14,19 @@ All notable changes to this project are recorded here. The format follows [Keep 
   and hiss in it: what such a device can't play came back mirrored, as loud as it was. On every other device the sound
   is exactly as before.
 - The downloads hold the full licence texts of the Vulkan headers, beside the file that only names them.
-- macOS: packaging the app and the iPad app starts as many compilers at once as the Mac has cores, not one for every
-  file.
-- Android: a built game cut short on the storage (a phone that switched off just after the build) no longer counts as
-  ready to play and then never starts: the app offers to build it again, from the files it has. A finished build, and
-  a copied disc before the older copy goes, is now on the storage for certain.
+- Android: a phone whose battery ends, or that restarts, just after the game was built or copied no longer leaves half a
+  game that counts as ready and ends as it starts. The app sees that it isn't whole and offers to build it.
 - Android: when the device runs short of memory and Android ends the recompiler or the linker, that step starts again
   by itself, twice at most, where the whole build stopped. If it still doesn't fit, the message says so instead of
   "failed (137)".
 - Android: a build or a copy that was cut off with the app is told the next time you open it, and what to do.
 - Android: a notification says when a build or a copy has ended while you are in another app, or why it failed.
-- A disc image that another program holds open, that a cloud folder hasn't downloaded yet or that you may not read is
-  said as such, with what to do. It was called "not a PlayStation 2 disc image", as if the image were bad.
+- A disc image that can't be opened (another program holds it, or you may not read it) is said as such, with what to do.
+  It was called "not a PlayStation 2 disc image", as if the image were bad.
+- Windows: a `.cue` whose track file is in a folder beside it is read from a folder very deep inside others (paths of
+  more than 260 characters). The track was said not to be where the sheet says.
+- Windows: a saved copy of the memory card can be restored where you have put the data folder that deep inside others.
+  The game said it couldn't look at the copy, and the card stayed as it was.
 
 ## [0.3.1] - 2026-12-25
 

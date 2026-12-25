@@ -602,6 +602,21 @@ void test_identify() {
         CHECK(r.exit == 2 && r.message.starts_with("This .cue sheet can't be used: the CUE track must be MODE1/2048"));
         std::ofstream(root / "sheet.cue", std::ios::binary) << "FILE \"good.iso\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n";
         CHECK(identify(root / "sheet.cue", "", games).exit == 0);
+        // Its track in a folder of its own, the sheet so deep in others that both lie past Windows' 260 characters (the
+        // launcher gives such a path as \\?\C:\..., where only a \ separates).
+        fs::path top = fs::absolute(root / "deep");
+#if defined(_WIN32)
+        top = fs::path(L"\\\\?\\" + top.make_preferred().native());
+#endif
+        const fs::path deep = top / std::string(120, 'a') / std::string(120, 'b');
+        fs::create_directories(deep / "tracks" / "one");
+        write(deep / "tracks" / "one" / "good.iso", good.b);
+        for (const char* name : {"tracks\\one\\good.iso", "tracks/one/good.iso"}) {
+            std::ofstream(deep / "sheet.cue", std::ios::binary) << "FILE \"" << name << "\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n";
+            r = identify(deep / "sheet.cue", "", games);
+            CHECK(r.exit == 0);
+        }
+        fs::remove_all(top);
     }
 
     // A file that is there but can't be opened is said as such, not as "not a PlayStation 2 disc image": chosen itself,

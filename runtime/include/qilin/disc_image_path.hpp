@@ -99,7 +99,8 @@ inline std::expected<ImageFile, std::string> image_file(const std::filesystem::p
             if (name->find(':') != std::string::npos || relative.has_root_path() ||
                 std::ranges::find(relative, fs::path("..")) != relative.end())
                 return std::unexpected("the CUE track must be beside the sheet or in a subfolder");
-            result.path = chosen.parent_path() / relative;
+            // (With "/" in it nothing opens in a folder given as \\?\C:\..., as the launcher gives a very deep one.)
+            result.path = (chosen.parent_path() / relative).make_preferred();
         } else if (tag == "TRACK") {
             std::string number, mode, extra;
             if (result.path.empty() || result.declared_layout || !(words >> number >> mode) || number != "01" || (words >> extra))

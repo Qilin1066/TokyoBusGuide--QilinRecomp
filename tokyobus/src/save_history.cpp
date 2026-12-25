@@ -360,7 +360,8 @@ bool read_restore_selection(const fs::path& data, const fs::path& request, fs::p
         relative.find('\0') != std::string::npos)
         return fail(error, "invalid restore request");
     try {
-        backup = data / kHistory / qilin::native_path(relative);
+        // (The request has "/", which separates nothing in a folder given as \\?\C:\...)
+        backup = (data / kHistory / qilin::native_path(relative)).make_preferred();
     } catch (const std::system_error& e) {
         return fail(error, "cannot decode the restore request path", e.code());
     }
