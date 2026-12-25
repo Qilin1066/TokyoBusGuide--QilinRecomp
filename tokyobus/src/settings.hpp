@@ -68,7 +68,7 @@ struct Settings {
     int window_x = kWindowCentered, window_y = kWindowCentered;
     bool window_maximized = false;
     bool pause_unfocused = false;     // the game held while another window has the focus
-    bool pause_asleep = false;        // the menu open when the computer wakes
+    bool pause_asleep = true;         // the menu open when the computer wakes
     qilin::host::Scaling scaling = qilin::host::Scaling::fit;
     bool smooth = true;               // bilinear; off: nearest pixel
     qilin::host::Look look = qilin::host::Look::plain;

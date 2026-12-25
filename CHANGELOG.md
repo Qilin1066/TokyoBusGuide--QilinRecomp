@@ -10,8 +10,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
   beside "About"; on Android the phone's Back button opens and closes the menu instead of leaving the game.
 - F12 saves the picture as a PNG in `screenshots/` in the data folder, unless F12 is one of your controls.
 - The window opens where and as large as you left it (maximized too), always within the screen.
-- Off unless you tick them: pause when another window has the focus, when the computer sleeps, and when a playing
-  controller is disconnected.
+- After the computer has slept the game waits, its settings open (a new setting, on). Off unless you tick them: pause when
+  another window has the focus, and when a playing controller is disconnected.
 - Controllers: the Share button, back paddles and touch pad can be bound; a `gamecontrollerdb.txt` in the data folder is
   read; on Linux a controller your account may not read is named, with what to install.
 - Android: "Back up saves" writes both games' memory cards to a zip file, "Restore saves" puts one back.
