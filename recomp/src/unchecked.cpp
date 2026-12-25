@@ -42,15 +42,15 @@ const GameInfo& unchecked_game(const Game& g, const std::filesystem::path& disc,
 }
 
 std::string unchecked_stop(const Game& g, const std::filesystem::path& disc, std::string_view tool, std::string_view what) {
-    return std::format("qilin {}: stopped (unchecked build): {}.\n"
-                       "The disc: {} ({}), a version this project hasn't checked.\n{}\n"
+    return std::format("qilin {}: stopped (experimental build): {}.\n"
+                       "The disc: {} ({}), a version this project has no description of.\n{}\n"
                        "Please report this message, with these hashes, as an issue at "
                        "https://github.com/Qilin1066/TokyoBusGuide--QilinRecomp/issues",
                        tool, what, what_disc(g, by_boot_file(g)), utf8_path(disc.filename()), hashes(g));
 }
 
 std::string unchecked_notice(const Game& g, const GameInfo& game) {
-    return std::format("unchecked: {}: its program isn't the one this project has checked ({} version {}'s): going on with what the "
+    return std::format("experimental build: {}: its program isn't the one this project describes ({} version {}'s): going on with what the "
                        "recompiler finds by itself; it stops at the first thing it can't handle.\n{}",
                        what_disc(g, &game), game.serial, game.version, hashes(g));
 }

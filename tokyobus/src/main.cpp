@@ -97,6 +97,7 @@
 #include "qilin/host/display.hpp"
 #include "qilin/host/quit_request.hpp"
 #include "qilin/host/start_mark.hpp"
+#include "qilin/host/writes_under_way.hpp"
 #include <SDL3/SDL_cpuinfo.h>
 #include <SDL3/SDL_messagebox.h>
 #include <SDL3/SDL_platform.h>
@@ -1227,8 +1228,28 @@ int run(int argc, char** argv) {
             for (const auto& line : problems) notice += (notice.empty() ? "" : "\n") + line;
             menu.notify(notice);
         }
-        menu.set_frame_source([&vk](std::vector<uint8_t>& rgba, uint32_t& w, uint32_t& h) {  // F9's capture
-            const std::lock_guard lk(g_gs_mutex);
+        // An iPad's or a phone's app out of the front (Display::in_background): the game is paused as under the menu, and
+        // the GS's lock kept here, so that no thread hands the GPU any work, which an iPad doesn't allow there. The step
+        // runs inside poll(), where this thread holds no lock; it writes first what would be lost if the system ended
+        // the app there, as it may without another word.
+        std::unique_lock gs_kept(g_gs_mutex, std::defer_lock);
+        bool held_away = false;  // paused for that, and by nothing else
+        display.set_background_step([&menu, &gs_kept, &held_away] {
+            if (!pause_requested()) request_pause(held_away = true);
+            menu.keep_changes();
+            if (!qilin::host::settle_writes(std::chrono::seconds(2))) qilin::rt::log("saves: still being written as the app left the front");
+            for (int k = 0; !gs_kept.owns_lock() && !gs_kept.try_lock(); ++k) {
+                if (k >= 500) {
+                    qilin::rt::log("the GS was still drawing as the app left the front");
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            std::fflush(nullptr);
+        });
+        menu.set_frame_source([&vk, &gs_kept](std::vector<uint8_t>& rgba, uint32_t& w, uint32_t& h) {  // F9's capture
+            std::unique_lock lk(g_gs_mutex, std::defer_lock);
+            if (!gs_kept.owns_lock()) lk.lock();
             rgba = vk.read_picture(w, h);
             return !rgba.empty();
         });
@@ -1356,7 +1377,14 @@ int run(int argc, char** argv) {
                                static_cast<unsigned long long>(vs.tex_reused),
                                static_cast<unsigned long long>(vs.pipelines));
             }
-            if (!display.poll() || qilin::host::quit_requested() || (menu.ok() && menu.quit_requested())) {
+            bool closed = !display.poll() || qilin::host::quit_requested();
+            while (!closed && display.in_background() && !stop.load()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));  // (the system stops the app meanwhile)
+                closed = !display.poll() || qilin::host::quit_requested();
+            }
+            if (gs_kept.owns_lock()) gs_kept.unlock();
+            if (std::exchange(held_away, false) && !menu.wants_pause()) request_pause(false);
+            if (closed || (menu.ok() && menu.quit_requested())) {
                 kernel::request_exit(0);
                 break;
             }
@@ -1486,6 +1514,7 @@ int run(int argc, char** argv) {
         menu.finish_pending_capture();  // (and waits for the settings the menu was writing: written before this one)
         qilin::host::start_done();       // (closed before the first picture, by the player: no failed start)
         display.set_live_resize({});
+        display.set_background_step({});
         // Full screen switched (F11, Alt+Enter) since the menu last saved, and the window's place and size: kept for the
         // next start. Full screen was lost when the game was closed without the menu being opened.
         const Settings was = settings;

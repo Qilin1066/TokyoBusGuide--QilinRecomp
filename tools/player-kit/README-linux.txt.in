@@ -5,7 +5,7 @@
 program translated into C++ and compiled for your computer, drawn with
 Vulkan. One download plays both games. The project is being brought up: Tokyo Bus
 Guide plays; Tokyo Bus Guide 2 reaches its courses and drives them at full speed,
-but its saves aren't checked yet (the project's README on GitHub has how far each
+but its saves are experimental (the project's README on GitHub has how far each
 is).
 
 No game data is included, and no PS2 BIOS. You need your own disc of

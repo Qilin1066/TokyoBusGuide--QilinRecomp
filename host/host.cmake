@@ -290,8 +290,8 @@ function(qilin_host_tests game)
     add_test(NAME qilin_capture_test COMMAND qilin_capture_test)
 
     # No window, no GPU: the frame times, the picture's layout, the sticks' dead zone, the rumble's retries, the menu's Back+Start shortcut.
-    # The layout made for a wheel; where the window goes, devices' names, pictures that don't arrive, the sound's cushion, Linux's input devices.
-    foreach(name frame_times layout analog rumble menu_shortcut wheel window_place window_watch)
+    # The layout made for a wheel; where the window goes, devices' names, pictures that don't arrive, the sound's cushion, Linux's input devices, the app leaving the front.
+    foreach(name frame_times layout analog rumble menu_shortcut wheel window_place window_watch app_front)
         add_executable(qilin_${name}_test ${dir}/tests/${name}_test.cpp)
         target_include_directories(qilin_${name}_test PRIVATE ${dir}/include)
         target_link_libraries(qilin_${name}_test PRIVATE qilin_warnings)

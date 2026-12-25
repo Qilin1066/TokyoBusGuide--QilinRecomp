@@ -61,6 +61,7 @@ What a game's own code calls of the host layer around its loop (`dreamcast/src/p
 - `quit_request.hpp`: `take_quit_requests(window)` before the window is made, `watch_session_end()` right after it (not before: SDL couldn't set the DPI awareness any more), `quit_requested()` beside every `Display::poll()`, `quit_done()` last, once the saves and settings are on the disk.
 - `writes_under_way.hpp`: `settle_writes()` in every crash handler, after its report; a thread that writes files calls `write_posted` and `WriteRunning` (`FileWriter` does).
 - `start_mark.hpp`: `begin_start(data folder)` before the window is made, `start_done()` once a picture is shown.
+- `Display::in_background` after every `poll()` (an iPad's or a phone's app out of the front: the game, its clock and its sound stop until it is back; `app_front.hpp`), and `Display::set_background_step` for what must be written, and which other threads' GPU work must stop, as it leaves.
 - `Display::Options`' `x`, `y`, `maximized` and `controller_db_folder`, `Display::window_geometry` at the end, `Display::set_live_resize`.
 - `vulkan.hpp`: every submission goes through `queue_submit` (it waits for memory and tries again); a graphics card is chosen, saved and shown by its label (`Gpu::label`, `usable`), which tells two of one name apart; `pipeline_cache::own_file` for a renderer that writes its own cache file.
 - `audio_cushion.hpp`: the push queue (`AudioOut::push`) grows by itself; a game that paces its own queue feeds the cushion and adds its `ms()` to the target.

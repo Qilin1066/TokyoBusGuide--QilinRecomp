@@ -4,6 +4,27 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+
+- iPad: the picture no longer stands still for the rest of the run once you have left the app, or opened Control Centre
+  or taken a call over it, and come back.
+- iPad and Android: out of the app the game waits, its sound too, and goes on where it was when you come back. The
+  settings changed in an open menu and a save being written are finished as you leave, in case the system ends the app
+  meanwhile.
+- Android: the game stays sideways when the phone is held upright, where it became a strip across the middle.
+- Android: closing the app while a save is being written gives it up to five seconds to finish.
+- Another version's disc is called an experimental build in every message, and so are the memory card saves and the
+  steering wheels in the downloads' README.
+- Linux: started from a launcher that is an AppImage (Quiver's Linux download), the build and the game no longer get
+  that launcher's own programs and libraries, and an update uses the system's curl and tar, not ones packed in the
+  AppImage.
+- Linux: the bundled compiler ignores a developer's include and library settings (CPATH, LIBRARY_PATH, Nix's,
+  ZIG_LIB_DIR), which could make it build the game against the wrong headers; build.log says when it left one out.
+- Linux: when the system's security rules (SELinux, AppArmor) refuse to start the bundled compiler from where the
+  download was unpacked, the message says so, instead of saying the file isn't marked as a program.
+- Bazzite and Fedora Atomic: without Vulkan, the launcher suggests rpm-ostree, as dnf can't install there; and a disc
+  kept in the download folder is still found after the folder is moved, though /home is a link there.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added

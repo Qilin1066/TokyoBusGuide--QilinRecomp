@@ -1651,7 +1651,7 @@ int lift_unchecked(const Game& g, const std::filesystem::path& disc, const std::
         } catch (const std::exception& e) {
             throw stop(e.what());
         }
-        std::println("unchecked: the frame rate, found by its shape: the setter 0x{:08x}, the start of a frame 0x{:08x} (n at 0x{:08x}, "
+        std::println("experimental build: the frame rate, found by its shape: the setter 0x{:08x}, the start of a frame 0x{:08x} (n at 0x{:08x}, "
                      "its float at 0x{:08x})",
                      found.setter, found.frame_start, found.blanks, found.scale);
     }
@@ -1664,7 +1664,7 @@ int lift_unchecked(const Game& g, const std::filesystem::path& disc, const std::
     const LiftStats st = lift_program(*cfg, out, per_file);
     write_game_key(out, game.key);
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    std::println("{} (unchecked): {} functions, {} lifted, {} not lifted; {} files, {} lines, {} bytes; {} ms", game.key, st.functions,
+    std::println("{} (experimental build): {} functions, {} lifted, {} not lifted; {} files, {} lines, {} bytes; {} ms", game.key, st.functions,
                  st.lifted, st.failed, st.files, st.lines, st.bytes, ms);
     if (st.failed) throw stop(std::format("{} functions weren't lifted", st.failed));
     return 0;

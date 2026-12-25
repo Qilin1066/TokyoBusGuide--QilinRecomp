@@ -125,11 +125,17 @@ public:
     // Keep raw input available to the menu while gameplay waits for neutral controls.
     void wait_for_gameplay_release();
     bool gameplay_input_blocked() const;
-    // iPadOS and iOS: the app isn't in front (the system's "will enter the
-    // background" until "did enter the foreground", as of the last poll).
+    // iPadOS, iOS and Android: the app isn't in front (the system's "will enter
+    // the background" until "did enter the foreground": app_front.hpp).
     // Nothing is presented meanwhile (the system allows no GPU work there);
-    // the caller should stop its own drawing too. Always false elsewhere.
+    // the caller should stop its own drawing too, its clock and its sound, and
+    // keep polling. Always false elsewhere.
     bool in_background() const;
+    // Run as the app leaves the front, or the system ends it, from inside poll():
+    // what is only in memory is written there, and other threads' GPU work is
+    // stopped, as the system may stop the app right after without another word.
+    // In a second or two at most: the system ends an app that takes long.
+    void set_background_step(std::function<void()> step);
     // The screen's shape, width over height: the window's drawing area (the
     // desktop's, fullscreen), or the headless target's. 0 while minimised.
     float screen_aspect() const;

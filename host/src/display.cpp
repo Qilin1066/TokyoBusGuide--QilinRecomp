@@ -34,6 +34,7 @@
 
 #include "post.hpp"
 #include "qilin/host/analog.hpp"
+#include "qilin/host/app_front.hpp"
 #include "qilin/host/controller_key.hpp"
 #include "qilin/host/device_names.hpp"
 #include "qilin/host/layout.hpp"
@@ -374,21 +375,16 @@ struct Display::Impl {
     std::chrono::steady_clock::time_point first_surface_loss{}, last_surface_loss{};  // the first and the last of those
     std::chrono::steady_clock::time_point hidden_next{};  // minimised: the next present's time
     bool fullscreen_changed = false;  // (take_fullscreen_changed)
-    // iPadOS: the app isn't in front (in the background, or another app's
-    // or the system's view over it). Nothing is drawn or submitted then.
-    bool background = false;
-    // Set by an event watch the moment the system says the app is leaving the front (SDL asks
-    // for these to be handled there, inside the system's own call): read by show(), so no GPU
-    // work is submitted between then and the next poll, where `background` is set. Clear once
-    // the poll has seen the app in front again.
-    std::atomic<bool> leaving{false};
-#if defined(QILIN_IOS)
-    static bool SDLCALL leaving_watch(void* user, SDL_Event* e) {
-        if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND || e->type == SDL_EVENT_DID_ENTER_BACKGROUND)
-            static_cast<Impl*>(user)->leaving.store(true, std::memory_order_release);
-        return true;
-    }
-#endif
+    // iPadOS and Android: whether the app is in front (not in the background, nor another app's or the
+    // system's view over it). Nothing is drawn or submitted while it isn't.
+    AppFront front;
+    std::function<void()> on_background;  // (set_background_step)
+    std::thread::id loop_thread;
+    bool app_watched = false;
+    VkFence leaving_fence = VK_NULL_HANDLE;  // (finish_gpu_work)
+    bool leaving_pending = false;            // submitted, and not seen finished
+    static bool SDLCALL app_watch(void* user, SDL_Event* event);
+    bool finish_gpu_work(std::chrono::milliseconds limit);
     // With vsync, low latency and VK_KHR_present_wait: each present has an id,
     // and the next frame waits until the one before is on screen, so at most
     // one waits in the queue. 0: none yet on this swapchain.
@@ -577,7 +573,7 @@ struct Display::Impl {
     bool has_focus() const {
         if (!window) return true;
 #if defined(QILIN_IOS)
-        return !background;  // the app's only window has the input whenever the app is in front
+        return !front.away();  // the app's only window has the input whenever the app is in front
 #else
         return (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
 #endif
@@ -1150,6 +1146,14 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
         // while another window has focus.
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
         SDL_SetHint(SDL_HINT_APP_NAME, options.title);  // what the system's sound mixer and the like call it
+#if defined(__ANDROID__)
+        // Without it SDL lets a window that can be resized turn with the phone, whatever the app's manifest says: held
+        // upright, the game was a strip across the middle.
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+        // By default SDL holds this thread inside SDL_PollEvent for as long as the app is in the background, before the
+        // game can be paused: its other threads ran on. The program parks itself instead (in_background).
+        SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");
+#endif
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) die("SDL can't start: %s", SDL_GetError());
         d.log_input = std::getenv("QILIN_INPUT_LOG") != nullptr;
         use_controller_db(options.controller_db_folder);
@@ -1187,6 +1191,8 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
         d.window = SDL_CreateWindowWithProperties(props);
         SDL_DestroyProperties(props);
         if (!d.window) die("can't open a window: %s", SDL_GetError());
+        d.loop_thread = std::this_thread::get_id();
+        d.app_watched = SDL_AddEventWatch(Impl::app_watch, &d);
 #if !defined(QILIN_IOS) && !defined(__ANDROID__)
         // (Dragged down to a few pixels, the settings menu couldn't be used in it.)
         SDL_SetWindowMinimumSize(d.window, kLeastWindowWidth, kLeastWindowHeight);
@@ -1225,22 +1231,18 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
         check(vkCreateFence(d.gpu.device, &fi, nullptr, &slot.done), "vkCreateFence");
     }
     if (d.window && options.fullscreen) set_fullscreen(true);  // created borderless: now the mode that shows frames evenly
-#if defined(QILIN_IOS)
-    (void)SDL_AddEventWatch(Impl::leaving_watch, &d);
-#endif
 }
 
 Display::~Display() {
     Impl& d = *impl_;
-#if defined(QILIN_IOS)
-    SDL_RemoveEventWatch(Impl::leaving_watch, &d);
-#endif
+    if (d.app_watched) SDL_RemoveEventWatch(Impl::app_watch, &d);
     if (d.live_watched) SDL_RemoveEventWatch(Impl::live_watch, &d);
     if (d.gpu.device) {
         {
             const auto q = d.lock_queue();
             vkDeviceWaitIdle(d.gpu.device);
         }
+        if (d.leaving_fence) vkDestroyFence(d.gpu.device, d.leaving_fence, nullptr);
         d.staging.destroy(d.gpu);
         d.frame.destroy(d.gpu);
         d.staging2.destroy(d.gpu);
@@ -1281,6 +1283,75 @@ Display::~Display() {
         // output's audio subsystem, which it owns and quits itself.
         SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
     }
+}
+
+// The system's word on the app itself (iPadOS, Android): SDL queues none of these, it only tells its event watches, as
+// the system may stop the app the moment they return. poll() waited for them in the queue: the game was never paused,
+// and an iPad's picture stood still for the rest of the run once the app had been out of the front.
+bool Display::Impl::app_watch(void* user, SDL_Event* event) {
+    Impl& d = *static_cast<Impl*>(user);
+    AppFront::Word word{};
+    switch (event->type) {
+    case SDL_EVENT_WILL_ENTER_BACKGROUND: word = AppFront::Word::will_leave; break;
+    case SDL_EVENT_DID_ENTER_BACKGROUND: word = AppFront::Word::has_left; break;
+    case SDL_EVENT_WILL_ENTER_FOREGROUND: word = AppFront::Word::will_come_back; break;
+    case SDL_EVENT_DID_ENTER_FOREGROUND: word = AppFront::Word::in_front; break;
+    case SDL_EVENT_TERMINATING: word = AppFront::Word::ending; break;
+    default: return true;
+    }
+    switch (d.front.said(word)) {
+    case AppFront::Turn::left:
+        say("the app is in the background: the game is paused");
+        // (Both on the window's thread, where SDL runs this: it holds none of the display's locks here.)
+        if (std::this_thread::get_id() == d.loop_thread) {
+            // What is only in memory first: it matters more than the picture, should the system's patience end.
+            if (d.on_background) d.on_background();
+            // iPadOS allows no GPU work in the background: what was submitted is let finish.
+            if (!d.finish_gpu_work(std::chrono::seconds(1))) say("the GPU was still at work as the app left the front");
+        }
+        break;
+    case AppFront::Turn::back: say("the app is in front again: the game goes on"); break;
+    case AppFront::Turn::none: break;
+    }
+    // Into the queue, for poll and the menu, in its place among the others. (Not SDL_PushEvent, which would come back here.)
+    SDL_Event queued = *event;
+    if (!queued.common.timestamp) queued.common.timestamp = SDL_GetTicksNS();
+    (void)SDL_PeepEvents(&queued, 1, SDL_ADDEVENT, 0, 0);
+    return true;
+}
+
+// Everything submitted to the GPU so far finished, by whichever thread: true. False once `limit` has passed (the system
+// ends an app that keeps it waiting as it leaves), or if the GPU can't be asked: the next picture meets that error.
+bool Display::Impl::finish_gpu_work(std::chrono::milliseconds limit) {
+    if (!gpu.device) return true;
+    const auto deadline = PresentClock::now() + limit;
+    if (!leaving_fence) {
+        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (vkCreateFence(gpu.device, &fi, nullptr, &leaving_fence) != VK_SUCCESS) {
+            leaving_fence = VK_NULL_HANDLE;
+            return false;
+        }
+    }
+    if (leaving_pending) {  // (the last time's, given up on: a fence can't be used again before it is done)
+        if (vkWaitForFences(gpu.device, 1, &leaving_fence, VK_TRUE, remaining_ns(deadline)) != VK_SUCCESS) return false;
+        leaving_pending = false;
+    }
+    if (vkResetFences(gpu.device, 1, &leaving_fence) != VK_SUCCESS) return false;
+    {
+        // An empty submission's fence is signalled once all the work submitted before it is done.
+        std::unique_lock<std::mutex> q;
+        if (queue_lock) {
+            q = std::unique_lock<std::mutex>(*queue_lock, std::try_to_lock);
+            while (!q.owns_lock()) {
+                if (PresentClock::now() >= deadline) return false;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                (void)q.try_lock();
+            }
+        }
+        if (vkQueueSubmit(gpu.queue, 0, nullptr, leaving_fence) != VK_SUCCESS) return false;
+    }
+    leaving_pending = vkWaitForFences(gpu.device, 1, &leaving_fence, VK_TRUE, remaining_ns(deadline)) != VK_SUCCESS;
+    return !leaving_pending;
 }
 
 bool Display::poll() {
@@ -1345,7 +1416,8 @@ bool Display::poll() {
         if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_DID_ENTER_FOREGROUND)
             refresh_pads = true;
         // Clear input even when focus returns before this poll drains the queue.
-        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
+            e.type == SDL_EVENT_DID_ENTER_BACKGROUND) {
             accepts_presses = false;
             clear_focus_input();
         }
@@ -1360,27 +1432,6 @@ bool Display::poll() {
             (display_event && e.display.displayID == SDL_GetDisplayForWindow(d.window)))
             d.need_rebuild = true, d.suboptimal_rebuilds = 0;
         if (fullscreen_event) d.fullscreen_changed = true;
-#if defined(QILIN_IOS)
-        // iPadOS allows no GPU work in the background: from "will enter the
-        // background" (the app no longer in front: Control Centre, a call,
-        // the home screen) nothing is drawn, and what was submitted is let
-        // finish. The game parks until the app is in front again, when the
-        // window's images are made again (they may have changed size, or be
-        // out of date).
-        if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_DID_ENTER_BACKGROUND) {
-            if (!d.background) {
-                d.background = true;
-                clear_focus_input();
-                d.wait_idle("vkDeviceWaitIdle (the app going to the background)");
-                say("the app is in the background: the game is paused");
-            }
-        } else if (e.type == SDL_EVENT_DID_ENTER_FOREGROUND && d.background) {
-            d.background = false;
-            d.leaving.store(false, std::memory_order_release);
-            d.need_rebuild = true;
-            say("the app is in front again: the game goes on");
-        }
-#endif
         if (e.type == SDL_EVENT_JOYSTICK_ADDED && d.options.wheels_as_pads) d.map_wheel(e.jdevice.which);  // (SDL then says it is a gamepad)
         if (e.type == SDL_EVENT_JOYSTICK_ADDED && !SDL_IsGamepad(e.jdevice.which)) list_controllers();  // say why it isn't used
         if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_DID_ENTER_FOREGROUND)
@@ -1659,7 +1710,8 @@ void Display::wait_for_gameplay_release() {
     rumble(false);
 }
 bool Display::gameplay_input_blocked() const { return impl_->gameplay_release_pending; }
-bool Display::in_background() const { return impl_->background; }
+bool Display::in_background() const { return impl_->front.away(); }
+void Display::set_background_step(std::function<void()> step) { impl_->on_background = std::move(step); }
 Display::PadState Display::pad_state() const { return pad_state(0); }
 Display::PadState Display::pad_state(unsigned player) const {
     const Impl::Pad* p = player < Impl::kPlaces ? impl_->at_place(player) : nullptr;
@@ -1784,13 +1836,15 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
                    d.post.fsr_upscales(main.w, main.h, placed.extent.width, placed.extent.height);
     };
     if (d.window) {
-        if (d.background || d.leaving.load(std::memory_order_acquire) ||
-            (SDL_GetWindowFlags(d.window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
+        const bool away = d.front.away();
+        if (away || (SDL_GetWindowFlags(d.window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
             d.watch.idle();
             d.counting = false;  // the gap across a hidden window isn't a frame interval
-            if (!d.background) d.wait_hidden();
+            if (!away) d.wait_hidden();
             return false;
         }
+        // Back in front: the window's images may have changed size, or be out of date.
+        if (d.front.take_return()) d.need_rebuild = true, d.suboptimal_rebuilds = 0;
         if (d.need_rebuild || d.vsync_built != d.picture.vsync ||
             (!d.picture.vsync && d.vrr_built != d.picture.variable_refresh) || d.low_latency_built != d.picture.low_latency || !d.swapchain ||
             (d.want_copyable && !d.built_for_copy)) {

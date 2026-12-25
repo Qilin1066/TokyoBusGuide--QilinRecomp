@@ -286,7 +286,7 @@ Identity identify(const std::filesystem::path& input, std::string_view build, st
     r.exit = 0;
     r.message = r.id == g->serial && r.version == g->version
         ? "This is " + describe(*g) + ": the right disc."
-        : std::format("This is {}, {} version {}. Its boot program matches {} exactly. This release's disc data is untested.",
+        : std::format("This is {}, {} version {}. Its boot program matches {} exactly. This release is experimental.",
                       g->build, r.id, r.version.empty() ? "unknown" : r.version, describe(*g));
     if (r.truncated) r.message += " The image is trimmed, but only of padding the game never reads.";
     return r;

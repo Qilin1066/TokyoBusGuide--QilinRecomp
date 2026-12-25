@@ -72,6 +72,10 @@ public:
     bool is_open() const { return open_; }
     // Open, or opening: the game's pause is the menu's.
     bool wants_pause() const { return open_ || opening_; }
+    // What was changed in a menu still open, written as closing it would (the app leaves the front: main.cpp).
+    void keep_changes() {
+        if (open_) save();
+    }
     // Opens the menu for the player, saying why.
     void open_for(const std::string& why);
     // Once per pass of the main loop, after the display's poll: opens once

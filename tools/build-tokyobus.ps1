@@ -21,7 +21,7 @@
 # installer, a new build uses it (clang-cl, through Ninja); -Compiler msvc or clang says which. A build folder made
 # with one compiler stays with it: to change, delete build-game and build again.
 #
-# -Unchecked takes another version of either disc (its program isn't the one this project has checked: identify
+# -Unchecked takes another version of either disc (its program isn't the one this project describes: identify
 # says so), unchecked, as Ridge Racer 7's recompiler takes other releases: the recompiler finds what it needs by itself
 # (its control flow, and tbg2's frame-rate functions by their shape), and stops at the first thing it can't handle with
 # a message naming the disc, its version and its hashes. Please report that message (an issue on GitHub).
@@ -253,7 +253,7 @@ if ($identified.ok -ne $true) {
         throw $why
     }
     $uncheckedBuild = $true
-    Write-Host "$why Going on unchecked (-Unchecked): if a step stops, please report its message." -ForegroundColor Yellow
+    Write-Host "$why Going on with an experimental build (-Unchecked): if a step stops, please report its message." -ForegroundColor Yellow
 } else {
     Write-Host $identified.message
 }

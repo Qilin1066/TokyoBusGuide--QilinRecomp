@@ -32,6 +32,11 @@
 // that cannot activate a window. Display still enforces its normal focus gate.
 extern "C" bool SDL_SetKeyboardFocus(SDL_Window* window);
 extern "C" void SDL_SetMouseFocus(SDL_Window* window);
+// What SDL's iPadOS and Android sides call as the app leaves the front and comes back.
+extern "C" void SDL_OnApplicationWillEnterBackground(void);
+extern "C" void SDL_OnApplicationDidEnterBackground(void);
+extern "C" void SDL_OnApplicationWillEnterForeground(void);
+extern "C" void SDL_OnApplicationDidEnterForeground(void);
 
 namespace {
 // Whether the Vulkan loader SDL loaded offers an instance extension.
@@ -484,6 +489,25 @@ int main() {
         const auto before_visibility_gap = d.frame_times().size();
         check(show_pixel() && d.frame_times().size() == before_visibility_gap,
               "a visibility gap with no draw is not counted as a slow frame");
+        {
+            // A phone's or an iPad's app out of the front: SDL tells only its event watches. The picture stood still for
+            // the rest of an iPad's run after that.
+            int kept = 0;
+            d.set_background_step([&] { ++kept; });
+            SDL_OnApplicationWillEnterBackground();
+            SDL_OnApplicationDidEnterBackground();
+            check(d.in_background() && kept == 1, "leaving the front: what is only in memory is kept at once, and once");
+            d.poll();
+            d.present(1, 1, pixel, 16.0f / 9.0f, 0);
+            check(d.take_present_stats().presents == 0 && !d.focused(), "out of the front: no picture, no controls");
+            SDL_OnApplicationWillEnterForeground();
+            SDL_OnApplicationDidEnterForeground();
+            check(!d.in_background() && show_pixel(), "in front again: the pictures go on");
+            SDL_OnApplicationWillEnterBackground();
+            SDL_OnApplicationDidEnterForeground();
+            check(!d.in_background() && kept == 2 && show_pixel(), "a call over the game, and back before the next poll: the pictures go on");
+            d.set_background_step({});
+        }
         // A present that is dropped (its wait for the GPU, the previous
         // present or a swapchain image timed out, or the surface went out of
         // date) restarts timing, so on a loaded machine the frame after a
