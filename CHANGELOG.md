@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- RecompLauncher shows a disc image of either game that matches Redump's record as verified, and knows both games' saves.
+
 ## [0.3.1] - 2026-12-25
 
 ### Fixed

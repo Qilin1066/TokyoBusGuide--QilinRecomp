@@ -18,6 +18,13 @@
             "cue"
           ]
         }
+      ],
+      "dumps": [
+        {
+          "name": "Tokyo Bus Guide (Japan)",
+          "size": 877953024,
+          "crc32": "3dceee6c"
+        }
       ]
     },
     {
@@ -33,6 +40,13 @@
             "bin",
             "cue"
           ]
+        }
+      ],
+      "dumps": [
+        {
+          "name": "Tokyo Bus Guide 2 (Japan)",
+          "size": 4377346048,
+          "crc32": "73aa5f56"
         }
       ]
     },
@@ -328,6 +342,10 @@
         }
       ]
     }
+  ],
+  "saves": [
+    "{data}/tokyobus1/memcards",
+    "{data}/tokyobus2/memcards"
   ],
   "games": [
     {
