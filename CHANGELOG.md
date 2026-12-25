@@ -81,6 +81,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Android and iPad: the settings no longer open by themselves after the screen was off; the game goes on where it was.
 - Windows: signing out, restarting or shutting down with the game open ends it properly, the save and the settings
   written first; a sign-out you cancel leaves the game running.
 - A crash waits, two seconds at most, for a memory card save or the settings being written at that moment, which were lost

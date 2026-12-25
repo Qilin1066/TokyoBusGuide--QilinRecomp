@@ -56,6 +56,14 @@ inline constexpr unsigned kGameFrameRateOriginal = 0, kGameFrameRate60 = 1;
 // Settings::window_x and window_y for a window centred on its display (qilin::host::Display::Options).
 inline constexpr int kWindowCentered = INT32_MIN;
 
+// Whether a computer's sleep is the settings' to act on (pause_asleep). Not on a phone or tablet: the system pauses the
+// app as the screen goes dark, and it goes on where it was.
+#if defined(__ANDROID__) || defined(QILIN_IOS)
+inline constexpr bool kSleepPauses = false;
+#else
+inline constexpr bool kSleepPauses = true;
+#endif
+
 struct Settings {
     // [wheel]: a steering wheel, its pedals and force feedback (settings_wheel.hpp, docs/wheels.md).
     WheelSettings wheel;

@@ -1388,7 +1388,7 @@ int run(int argc, char** argv) {
                 const bool slept = computer_slept();
                 if (slept) {
                     qilin::rt::log("the computer slept (or the game was held for seconds): that time is left out of the game's");
-                    if (settings.pause_asleep) menu.open_for("Paused: the computer slept.");
+                    if (kSleepPauses && settings.pause_asleep) menu.open_for("Paused: the computer slept.");
                 }
                 // (Both games' pictures: tbg2 never flips, its frames are its VIF1 chains.)
                 switch (still.look(wall, g_flips.load(std::memory_order_relaxed) + dmac::starts(dmac::kVif1), pause_requested() || slept)) {

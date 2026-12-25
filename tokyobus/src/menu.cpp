@@ -1305,7 +1305,7 @@ void Menu::play_page() {
 #if !defined(QILIN_IOS) && !defined(__ANDROID__)
     ImGui::SeparatorText("Pause by itself");
     ImGui::Checkbox("Pause when another window has the focus", &s_.pause_unfocused);
-    ImGui::Checkbox("Pause when the computer sleeps", &s_.pause_asleep);
+    if (kSleepPauses) ImGui::Checkbox("Pause when the computer sleeps", &s_.pause_asleep);
 #else
     ImGui::SeparatorText("Pause by itself");
 #endif
