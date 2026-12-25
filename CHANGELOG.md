@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Added
 
 - Settings menu: "Menu size" (60 to 200%) makes the menu's text larger or smaller, "Picture settings back to the
