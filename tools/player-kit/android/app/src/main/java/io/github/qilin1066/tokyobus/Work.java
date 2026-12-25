@@ -20,6 +20,10 @@ final class Work {
         return (int) Math.max(1, jobs);
     }
 
+    // Whether a program's exit code says a signal ended it (128 + its number, as Process reports it): with several
+    // compilers running, most likely Android, short of memory. Its file is compiled again on its own.
+    static boolean killed(int code) { return code > 128 && code < 160; }
+
     // What went wrong, for the player: never an empty dialog, and a full device said as such.
     static String describe(Throwable e) {
         for (Throwable cause = e; cause != null; cause = cause.getCause()) {

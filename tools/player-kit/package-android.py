@@ -4,6 +4,8 @@ import argparse
 import hashlib
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -84,6 +86,10 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.output.parent) as temporary:
         kit = Path(temporary) / "project"
         shutil.copytree(root / "tools/player-kit/android", kit)
+        # The app's icon (the manifest's @drawable/icon): the desktop launcher's, drawn by its script.
+        icon = kit / "app/src/main/res/drawable-nodpi/icon.png"
+        icon.parent.mkdir(parents=True)
+        subprocess.run([sys.executable, str(root / "tools/player-kit/launcher/make_icon.py"), "--png", str(icon)], check=True)
         shutil.copytree(root / "runtime/include", kit / "include")
         project = args.sdl / "android-project"
         shutil.copytree(project / "app/src/main/java/org", kit / "app/src/main/java/org")

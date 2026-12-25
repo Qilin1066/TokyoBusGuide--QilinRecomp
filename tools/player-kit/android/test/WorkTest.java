@@ -23,6 +23,9 @@ public final class WorkTest {
         check(Work.compileJobs(8, 64 * gb, 3) == 3, "never more than the files");
         check(Work.compileJobs(0, 64 * gb, 3) == 1, "no core count: one");
         check(Work.compileJobs(4, 64 * gb, 0) == 1, "no files: one");
+        // A compiler ended by a signal is run again on its own; one that failed by itself isn't.
+        check(Work.killed(137) && Work.killed(143), "ended by SIGKILL or SIGTERM");
+        check(!Work.killed(0) && !Work.killed(1) && !Work.killed(128) && !Work.killed(255), "ended by itself");
         // Messages: a full device said as such, anywhere in the causes; never empty.
         check(Work.describe(new IOException("write failed", new IOException("ENOSPC (No space left on device)")))
             .startsWith("This device's storage is full"), "ENOSPC in a cause");

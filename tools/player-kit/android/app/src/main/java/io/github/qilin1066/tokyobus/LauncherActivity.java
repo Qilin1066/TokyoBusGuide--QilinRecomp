@@ -2,6 +2,7 @@ package io.github.qilin1066.tokyobus;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.FeatureInfo;
@@ -40,6 +41,7 @@ public final class LauncherActivity extends Activity {
     private static Thread worker;
     private static volatile boolean stopping;
     private static boolean askedNotifications;
+    private boolean resumed;
 
     private Button choose, log, stop, remove, backUp, restore;
     // Each game's Build or Play button (DeviceRecipe.GAMES), shown once its disc is imported.
@@ -134,6 +136,19 @@ public final class LauncherActivity extends Activity {
         remove.setOnClickListener(v -> chooseGameToRemove());
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.addView(view); setContentView(scroll);
+        // Android 15 draws apps under the status bar, the navigation bar and a camera's cut-out.
+        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.graphics.Insets bars = insets.getInsets(
+                android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            return android.view.WindowInsets.CONSUMED;
+        });
+        if (android.os.Build.VERSION.SDK_INT >= 35) {  // the bars' own icons, dark on this light screen
+            int dark = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            android.view.WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) controller.setSystemBarsAppearance(dark, dark);
+        }
         update();
         // CI's check of the toolchain in an emulator (a debug APK only): see DeviceBuild.selfTest.
         // Once per launch: not again when the activity is recreated (a rotation, say).
@@ -142,9 +157,27 @@ public final class LauncherActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         shown = this;
+        resumed = true;
         update();
         showPendingMessage();
         restartGame();
+        MAIN.postDelayed(this::tellGameExit, 1000);  // (Android notes a process's end a moment after it)
+    }
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+    // A game that has just stopped by itself, said once.
+    private void tellGameExit() {
+        if (!resumed || busy) return;
+        java.util.List<ApplicationExitInfo> runs = GameExit.last(this);
+        if (runs.isEmpty()) return;
+        ApplicationExitInfo run = runs.get(0);
+        android.content.SharedPreferences seen = getSharedPreferences("launcher", MODE_PRIVATE);
+        if (run.getTimestamp() <= seen.getLong("exit", 0)) return;
+        seen.edit().putLong("exit", run.getTimestamp()).apply();
+        String text = GameExit.text(run.getReason(), run.getStatus(), run.getImportance());
+        if (!text.isEmpty() && System.currentTimeMillis() - run.getTimestamp() < 10 * 60 * 1000) message("The game stopped", text);
     }
     // "Restore and restart" in a game's settings menu: the game ends and leaves this file with its name, to be opened
     // again (tokyobus/src/save_history.cpp, restart_program). An old one is only removed.
@@ -311,7 +344,10 @@ public final class LauncherActivity extends Activity {
                 DeviceBuild.build(app, game, LauncherActivity::setProgress);
                 endTask(null, null);
             } catch (Exception e) {
-                if (stopping) { endFailed(null, e); return; }
+                if (stopping) {
+                    endTask("Stopped", "The files compiled so far are kept: the next build goes on from there.");
+                    return;
+                }
                 // A compiler or linker that ran out of room fails with only its exit code here (its
                 // message is in the build log): a nearly full device is said beside it.
                 String text = describe(e);
@@ -362,10 +398,11 @@ public final class LauncherActivity extends Activity {
         long size = sizeOf(app, uri);
         // The copy needs the disc's size free (an earlier disc of the same game is only removed once
         // the new one is in place): said now, not as a write error a few minutes in.
-        long free = discs(app).getUsableSpace();
+        long free = DeviceBuild.freeSpace(app, discs(app));
         if (size > 0 && free > 0 && free < size + 64 * MB)
             throw new IOException("Not enough free storage to copy this disc image: it needs " + (size / MB + 64) + " MB, "
                 + free / MB + " MB are free. Free some space and try again.");
+        if (size > 0) DeviceBuild.makeRoom(app, discs(app), size + 64 * MB);
         long copied = 0;
         try (InputStream in = app.getContentResolver().openInputStream(uri);
              OutputStream out = new FileOutputStream(temporary)) {
