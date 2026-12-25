@@ -14,7 +14,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Android: a build goes on from where it was after a stop, a full phone or an app update, compiling only what is missing
   or changed; the app has its icon; and when the game has stopped by itself, the app says why and what to send.
 - The downloads' README says what to do about Windows 11's Smart App Control, drives formatted as FAT, a controller Linux
-  doesn't find, and how to set the game up on a Steam Deck (not tried on one yet).
+  doesn't find, and how to set the game up on a Steam Deck.
 - Settings menu: "Quit the game" asks first; "Copy details for a report", "Save a screenshot" and "Open the data folder"
   beside "About"; on Android the phone's Back button opens and closes the menu instead of leaving the game.
 - F12 saves the picture as a PNG in `screenshots/` in the data folder, unless F12 is one of your controls.
