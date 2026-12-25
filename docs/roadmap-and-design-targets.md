@@ -41,3 +41,24 @@ interfaces). This page holds the targets, the decisions behind them, and the roa
 3. The title screen and menus of both games, with sound (H) and the streamed music.
 4. Driving: a route played through on each game; the IPU's films if the games use them (`QILIN_FFMPEG`, off now).
 5. 0.x releases of the downloads as each game becomes playable; 1.0.0 when both are.
+
+## Later
+
+Wanted, and what each takes:
+
+- **A graphics card that is lost** (a driver update or reset): the game ends with the reason. Going on takes making
+  the device, the display, the menu's pictures and the GS renderer anew, with the drawn targets' newer pages lost (local
+  memory has what was written back), and a switch that pretends the loss to test it.
+- **Touch controls** on Android and the iPad: pedals as analog buttons, steering by a drag, doors, indicators, Start and
+  the camera, fed into the pad's state; a layout for each game, and an editor or at least a size.
+- **The menu in the player's language**: about 140 texts, each through a table, in the languages the launcher has; the
+  Android app's own texts moved to `strings.xml` with them.
+- **At most 30 pictures a second while a phone is hot**: Android's thermal status, read once a second, and the display
+  showing every other picture while the game keeps its speed.
+- **Brightness, contrast, gamma, saturation and a colour blindness aid**: a last pass in the shared display code.
+- **Sound: a night mode, mono for one ear, balance**: three steps at the end of the mixer, and their settings.
+- **A guest thread that only waits for a flag** keeps a processor core busy (docs/machine.md): the recompiler would have to
+  prove such loops (they read, compare and branch, nothing else) and wait for the next interrupt there. It changes when
+  interrupts are taken, so it wants both games compared, frame by frame, before and after.
+- **Jump tables' bounds** (`recomp/src/ee_cfg.cpp`, `read_table`): take an `sltiu` for a table's bound only where a branch
+  on its result leaves the line, and stop at a call. Wants both discs lifted before and after, and the functions compared.

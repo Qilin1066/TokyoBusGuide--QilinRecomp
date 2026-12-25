@@ -5,6 +5,7 @@ Japanese PlayStation 2 discs, to native code. Same requirements and scope as the
 QilinRecomp repositories; this one was seeded from RidgeRacer7--QilinRecomp, PS3), down to the same settings menu and
 the same players' launcher. This repository is Qilin1066/TokyoBusGuide--QilinRecomp (two hyphens).
 `docs/architecture.md` is the design, the work split and the interfaces between parts; read it first.
+Before changing anything, read [docs/shared-lessons.md](docs/shared-lessons.md): how faults are found, how improvements are judged, and what each fault taught, for all 18 sister ports.
 
 ## Requirements (non-negotiable)
 

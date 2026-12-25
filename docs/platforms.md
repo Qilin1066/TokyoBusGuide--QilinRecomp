@@ -22,7 +22,8 @@ this project's side.
 `smoke-linux.sh` (the Linux tarball: layout, `game.txt` and both `games/*.txt` read as the launcher reads them, the
 bundled zig runs, the kit linked into a stand-in game, `qilin identify`'s contract, the glibc floor; on ARM64 also the
 compiled program and the stand-in game under QEMU's Cortex-A53, without SVE or LSE, after a negative control that
-SVE is refused there), `check-macos.sh` (the disk image on Apple silicon and Intel) and
+SVE is refused there), `check-windows.ps1` (the zip on Windows, unpacked in a folder with a difficult name: its own
+compiler builds and starts the stand-in game), `check-macos.sh` (the disk image on Apple silicon and Intel) and
 `check-ios-kit.sh` (an app linked from the iOS kit for a device and for the Simulator), in the three
 `player-kit-*.yml` workflows. The stand-in game is `tools/player-kit/link_check.cpp` (empty function tables) linked
 with `libtokyobus_kit.a`, which holds the games' `main` (part I's).
