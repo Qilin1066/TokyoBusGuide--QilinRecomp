@@ -4,6 +4,7 @@ import http.client
 import io
 import os
 from pathlib import Path
+import ssl
 import stat
 import struct
 from subprocess import CompletedProcess
@@ -129,34 +130,49 @@ class ShaderBuildTest(unittest.TestCase):
         self.assertEqual({p.name: p.read_bytes() for p in staged.iterdir()},
                          {"a.h": b"first pin", "b.h": b"second pin"})
 
-    def test_downloads_try_again_only_where_it_helps(self):
-        url = "https://example.test/header"
+    def test_download_tries_again(self):
+        class Answer:
+            def __init__(self, data):
+                self.data = data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self):
+                if isinstance(self.data, Exception):
+                    raise self.data
+                return self.data
 
         def refused(code):
-            return urllib.error.HTTPError(url, code, "refused", {}, io.BytesIO())
+            return urllib.error.HTTPError("https://example.invalid/a", code, "refused", None, None)
 
-        def tried(*answers):
-            with patch.object(shaders.urllib.request, "urlopen", side_effect=answers) as request, \
-                    patch.object(shaders.time, "sleep") as sleep, patch.object(shaders.sys, "stderr", io.StringIO()):
+        def tried(answers):
+            with patch.object(shaders.urllib.request, "urlopen", side_effect=answers) as urlopen, \
+                 patch.object(shaders.time, "sleep") as sleep, patch.object(shaders.sys, "stderr", io.StringIO()):
                 try:
-                    return shaders.download(url), request.call_count, [call.args[0] for call in sleep.call_args_list]
-                except ValueError as error:
-                    self.assertIn(url, str(error))
-                    return None, request.call_count, [call.args[0] for call in sleep.call_args_list]
+                    data = shaders.download("https://example.invalid/a")
+                except OSError as error:
+                    data = error
+                return data, urlopen.call_count, [call.args[0] for call in sleep.call_args_list]
 
-        class CutShort(io.BytesIO):
-            def read(self, *_):
-                raise http.client.IncompleteRead(b"hea", 3)
-
-        self.assertEqual(tried(io.BytesIO(b"header")), (b"header", 1, []))
-        self.assertEqual(tried(refused(503), refused(429), io.BytesIO(b"header")), (b"header", 3, [2, 6]))
-        self.assertEqual(tried(urllib.error.URLError("reset"), TimeoutError(), CutShort(), io.BytesIO(b"header")),
-                         (b"header", 4, [2, 6, 18]))
-        self.assertEqual(tried(*(refused(502) for _ in range(5))), (None, 4, [2, 6, 18]))
-        self.assertEqual(tried(refused(404), io.BytesIO(b"header")), (None, 1, []))
+        # A busy server, a connection refused, one broken off in the middle: again, each time after a longer pause.
+        broken = http.client.IncompleteRead(b"par")
+        self.assertEqual(tried([refused(503), urllib.error.URLError(ConnectionResetError()), Answer(broken), Answer(b"whole")]),
+                         (b"whole", 4, [3, 10, 30]))
+        self.assertEqual(tried([refused(429), Answer(b"whole")]), (b"whole", 2, [3]))
+        # Not without end, and not for an answer that stays the same.
+        error, tries, _ = tried([refused(503)] * 9)
+        self.assertEqual((error.code, tries), (503, 4))
+        for lasting in (refused(404), refused(403), urllib.error.URLError(ssl.SSLCertVerificationError("not trusted"))):
+            error, tries, _ = tried([lasting] * 9)
+            self.assertIs(error, lasting)
+            self.assertEqual(tries, 1)
 
         # What came is still held to its checksum, and a wrong file isn't fetched again.
-        (self.root / "third_party.txt").write_text(f"{'a' * 64} file.h {url}\n", encoding="utf-8")
+        (self.root / "third_party.txt").write_text(f"{'a' * 64} file.h https://example.invalid/a\n", encoding="utf-8")
         with patch.object(shaders.urllib.request, "urlopen", return_value=io.BytesIO(b"other")) as request:
             with self.assertRaisesRegex(ValueError, "pinned SHA-256"):
                 shaders.third_party(self.root, self.root, self.root / "scratch")

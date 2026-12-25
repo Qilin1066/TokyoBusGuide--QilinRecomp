@@ -6,6 +6,8 @@ import os
 import pathlib
 import re
 import shutil
+import socket
+import ssl
 import stat
 import struct
 import subprocess
@@ -96,27 +98,28 @@ def sources_hash(src: pathlib.Path, shaders) -> str:
     return h.hexdigest()
 
 
-_PAUSES = (2, 6, 18)  # seconds before the second, third and fourth try
+def _passes(error):
+    """Whether a failed download may work a moment later: a busy server (429, 5xx) or a broken connection."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code == 429 or 500 <= error.code < 600
+    if isinstance(error, urllib.error.URLError):
+        error = error.reason
+    return isinstance(error, (ConnectionError, TimeoutError, socket.gaierror, http.client.HTTPException, ssl.SSLError)) and \
+        not isinstance(error, (ssl.SSLCertVerificationError, http.client.InvalidURL))
 
 
-def download(url):
-    """The file's bytes. A server that is busy (429, 5xx) or a connection that broke is tried again;
-    any other answer (404, 403) is final."""
-    for pause in (*_PAUSES, None):
+def download(url, agent=None, pauses=(3, 10, 30)):
+    """The bytes at `url`: tried again after each of the pauses (seconds) where the failure may pass."""
+    request = urllib.request.Request(url, headers={"User-Agent": agent} if agent else {})
+    for pause in (*pauses, None):
         try:
-            with urllib.request.urlopen(url, timeout=60) as r:
+            with urllib.request.urlopen(request, timeout=60) as r:
                 return r.read()
-        except urllib.error.HTTPError as error:
-            error.close()
-            if error.code != 429 and error.code < 500:
-                raise ValueError(f"{url}: {error}") from error
-            reason = error
-        except (OSError, http.client.HTTPException) as error:  # URLError and time-outs are OSErrors
-            reason = error
-        if pause is None:
-            raise ValueError(f"{url}: {reason or type(reason).__name__} ({len(_PAUSES) + 1} tries)") from reason
-        print(f"{url}: {reason or type(reason).__name__}; trying again in {pause} s", file=sys.stderr, flush=True)
-        time.sleep(pause)
+        except (OSError, http.client.HTTPException) as error:
+            if pause is None or not _passes(error):
+                raise
+            print(f"{url}: {error}; trying again in {pause} s", file=sys.stderr)
+            time.sleep(pause)
 
 
 def third_party(root, src, tmp):
