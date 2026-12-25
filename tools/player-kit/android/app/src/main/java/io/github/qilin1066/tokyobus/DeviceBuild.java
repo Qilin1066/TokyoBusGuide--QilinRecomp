@@ -553,7 +553,7 @@ final class DeviceBuild {
                     again.add(i);
                     return null;
                 }
-                if (cache != null) objects[i] = cache.keep(keys[i], Path.of(object)).toString();
+                if (cache != null) objects[i] = cache.keep(keys[i], new java.io.File(object).toPath()).toString();
                 progress.accept(Work.compileProgress(done.incrementAndGet(), sources.size(), jobs));
                 return null;
             });
@@ -562,7 +562,7 @@ final class DeviceBuild {
         // Those whose compiler Android ended beside the others, for want of memory: one at a time.
         for (int i : again) {
             run(context, stage, "Native compilation of " + sources.get(i).getFileName() + ", again on its own", commands.get(i));
-            if (cache != null) objects[i] = cache.keep(keys[i], Path.of(objects[i])).toString();
+            if (cache != null) objects[i] = cache.keep(keys[i], new java.io.File(objects[i]).toPath()).toString();
             progress.accept(Work.compileProgress(done.incrementAndGet(), sources.size(), 1));
         }
         progress.accept("Linking the game runtime…");
