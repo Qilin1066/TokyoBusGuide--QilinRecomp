@@ -93,11 +93,11 @@ final class DeviceRecipe {
     static void generate(Context context, String game, File disc, Path kit, Path stage, Path output)
             throws IOException, InterruptedException {
         String qilin = DeviceBuild.tool(context, "qilin_lift").getPath();
-        DeviceBuild.run(context, stage, "Game recompiler", List.of(qilin,
-            "lift", disc.getPath(), "--out", output.toString()));
+        DeviceBuild.runAgain(context, stage, "Game recompiler", List.of(qilin,
+            "lift", disc.getPath(), "--out", output.toString()), output);
         // The VU microprograms (kVuPrograms), as the desktop launcher's second step (games.sh).
-        DeviceBuild.run(context, stage, "VU recompiler", List.of(qilin,
-            "vu", disc.getPath(), "--out", output.toString()));
+        DeviceBuild.runAgain(context, stage, "VU recompiler", List.of(qilin,
+            "vu", disc.getPath(), "--out", output.toString()), null);
         // The game the translation is of (main.cpp's kTokyobusGameKey), as 40-game.cmake writes it
         // for a desktop build.
         String key = first(game) ? "tbg1" : "tbg2";

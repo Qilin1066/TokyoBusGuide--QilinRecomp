@@ -16,6 +16,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The downloads hold the full licence texts of the Vulkan headers, beside the file that only names them.
 - macOS: packaging the app and the iPad app starts as many compilers at once as the Mac has cores, not one for every
   file.
+- Android: a built game cut short on the storage (a phone that switched off just after the build) no longer counts as
+  ready to play and then never starts: the app offers to build it again, from the files it has. A finished build, and
+  a copied disc before the older copy goes, is now on the storage for certain.
+- Android: when the device runs short of memory and Android ends the recompiler or the linker, that step starts again
+  by itself, twice at most, where the whole build stopped. If it still doesn't fit, the message says so instead of
+  "failed (137)".
+- Android: a build or a copy that was cut off with the app is told the next time you open it, and what to do.
+- Android: a notification says when a build or a copy has ended while you are in another app, or why it failed.
 
 ## [0.3.1] - 2026-12-25
 

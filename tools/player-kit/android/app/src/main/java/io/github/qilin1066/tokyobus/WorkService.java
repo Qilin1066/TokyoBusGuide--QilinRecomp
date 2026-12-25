@@ -19,6 +19,8 @@ import android.os.PowerManager;
 public final class WorkService extends Service {
     private static final String CHANNEL = "work";
     private static final int NOTIFICATION = 1;
+    private static final String DONE_CHANNEL = "done";
+    private static final int DONE = 2;
     private static WorkService running;
     private static boolean wanted;
     private static String text = "";
@@ -48,6 +50,22 @@ public final class WorkService extends Service {
         if (running != null) running.end();
         // (Not started yet: onStartCommand ends it at once, after the startForeground Android requires.)
     }
+
+    // The end of the work, for a player who isn't looking at the app: a notification of its own, gone once the app is open.
+    static void done(Context c, String title, String what) {
+        NotificationManager manager = c.getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel(DONE_CHANNEL, "Finished", NotificationManager.IMPORTANCE_DEFAULT));
+        Intent open = new Intent(c, LauncherActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        manager.notify(DONE, new Notification.Builder(c, DONE_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle(title)
+            .setContentText(what)
+            .setStyle(new Notification.BigTextStyle().bigText(what))
+            .setAutoCancel(true)
+            .setContentIntent(PendingIntent.getActivity(c, 0, open, PendingIntent.FLAG_IMMUTABLE))
+            .build());
+    }
+    static void seen(Context c) { c.getSystemService(NotificationManager.class).cancel(DONE); }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         running = this;

@@ -1,0 +1,44 @@
+name: Android app
+
+# Compiles the Android app's Java (tools/player-kit/android) against the platform it is built for and runs its tests
+# when it changes: the APK itself is only built for a release (android-apk.yml), where a mistake showed first.
+on:
+  push:
+    branches: ['**']
+    paths: ['tools/player-kit/android/**', 'host/tests/android/**', '.github/workflows/android-java.yml']
+  pull_request:
+    paths: ['tools/player-kit/android/**', 'host/tests/android/**', '.github/workflows/android-java.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile and test the app's Java
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
+          sh tools/player-kit/android/check-java.sh
+      # A permission or an attribute Android doesn't know failed only a release's build.
+      - name: Check the manifest
+        run: |
+          work="$RUNNER_TEMP/manifest"; mkdir -p "$work/res/values" "$work/res/drawable"
+          [ ! -d tools/player-kit/android/app/src/main/res ] || cp -r tools/player-kit/android/app/src/main/res/. "$work/res"
+          printf '<resources><string name="app_name">app</string></resources>\n' > "$work/res/values/strings.xml"
+          printf '<shape xmlns:android="http://schemas.android.com/apk/res/android"/>\n' > "$work/res/drawable/icon.xml"   # (the release makes the real one)
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/aapt2" compile --dir "$work/res" -o "$work/res.zip"
+          sed 's/<manifest /<manifest package="io.github.qilin1066.app" /' tools/player-kit/android/app/src/main/AndroidManifest.xml > "$work/AndroidManifest.xml"
+          "$tools/aapt2" link --manifest "$work/AndroidManifest.xml" -I "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --min-sdk-version 33 --target-sdk-version 35 -o "$work/app.apk" "$work/res.zip"

@@ -42,6 +42,8 @@ public final class LauncherActivity extends Activity {
     private static volatile boolean stopping;
     private static boolean askedNotifications;
     private boolean resumed;
+    // There while a copy or a build is under way (Durable): one the app was ended in is told at the next start.
+    private static File underway(Context c) { return new File(c.getFilesDir(), "work-underway"); }
 
     private Button choose, log, stop, remove, backUp, restore;
     // Each game's Build or Play button (DeviceRecipe.GAMES), shown once its disc is imported.
@@ -68,6 +70,10 @@ public final class LauncherActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         shown = this;
+        if (!busy) {
+            String[] cut = Durable.cutOff(underway(this));
+            if (cut != null) pendingMessage = cut;
+        }
         // The Tokyo Bus Guide app before this one held both games: its disc becomes Tokyo Bus Guide's.
         if (!busy)
             DeviceBuild.adoptSingleGameInstall(this, new File(discs(this), "disc.iso"), importDestination(this, DeviceRecipe.GAMES.get(0)));
@@ -158,6 +164,7 @@ public final class LauncherActivity extends Activity {
         super.onResume();
         shown = this;
         resumed = true;
+        WorkService.seen(this);
         update();
         showPendingMessage();
         restartGame();
@@ -227,6 +234,15 @@ public final class LauncherActivity extends Activity {
                 screen.update();
                 if (!screen.isFinishing()) screen.showPendingMessage();
             }
+        });
+    }
+    // The end of a copy or a build (not one the player stopped): endTask, and a notification for a player elsewhere.
+    private static void endLong(Context app, String title, String text, String doneTitle, String doneText) {
+        Durable.end(underway(app));
+        endTask(title, text);
+        MAIN.post(() -> {
+            if (shown == null || !shown.resumed)
+                WorkService.done(app, title != null ? title : doneTitle, title != null ? text : doneText);
         });
     }
     private void begin(String text) {
@@ -340,11 +356,13 @@ public final class LauncherActivity extends Activity {
         Context app = getApplicationContext();
         begin("Building " + DeviceRecipe.title(game) + "…");
         startWorker(() -> {
+            Durable.begin(underway(app), "device-build");
             try {
                 DeviceBuild.build(app, game, LauncherActivity::setProgress);
-                endTask(null, null);
+                endLong(app, null, null, DeviceRecipe.title(game) + " is built", "Ready to play.");
             } catch (Exception e) {
                 if (stopping) {
+                    Durable.end(underway(app));
                     endTask("Stopped", "The files compiled so far are kept: the next build goes on from there.");
                     return;
                 }
@@ -354,7 +372,7 @@ public final class LauncherActivity extends Activity {
                 long free = app.getFilesDir().getUsableSpace() / MB;
                 if (free < 512 && !text.startsWith("This device's storage is full"))
                     text += "\n\nOnly " + free + " MB of storage is free on this device: the build may have run out of room.";
-                endTask("Could not build the game", text);
+                endLong(app, "Could not build the game", text, null, null);
             }
         }, "device-build");
     }
@@ -436,13 +454,15 @@ public final class LauncherActivity extends Activity {
         File logToSave = logFile();
         begin(request == IMPORT ? "Copying disc image…" : "Exporting log…");
         startWorker(() -> {
+            if (request == IMPORT) Durable.begin(underway(app), "disc-copy");
             try {
                 if (request == IMPORT) {
                     String game = DeviceBuild.importDisc(app, incoming(app), g -> importDestination(app, g), "disc.importing.iso", temporary -> {
                         copyDisc(app, uri, temporary);
                         return temporary;
                     });
-                    endTask(null, null);
+                    endLong(app, null, null, DeviceRecipe.title(game) + " is copied",
+                        DeviceBuild.ready(app, game) ? "Ready to play." : "Next: build it.");
                     onScreen(screen -> screen.status.setText("Added " + DeviceRecipe.title(game)
                         + (DeviceBuild.ready(screen, game) ? "" : ": tap Build " + DeviceRecipe.title(game))));
                 } else {
@@ -455,7 +475,12 @@ public final class LauncherActivity extends Activity {
                     endTask(null, null);
                 }
             } catch (Exception e) {
-                endFailed(request == IMPORT ? "Could not add the game image" : "Could not save the log", e);
+                if (request == IMPORT && !stopping) {
+                    endLong(app, "Could not add the game image", describe(e), null, null);
+                    return;
+                }
+                if (request == IMPORT) Durable.end(underway(app));
+                endFailed("Could not save the log", e);
             }
         }, "disc-copy");
     }
