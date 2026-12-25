@@ -9,7 +9,8 @@ name: Windows download
 on:
   push:
     branches: ['**']
-    tags: ['v[0-9]*']
+    tags: ['v[0-9]*']   # (whatever changed: GitHub applies paths-ignore to branches only)
+    paths-ignore: ['README.md', 'CHANGELOG.md', 'CLAUDE.md', 'docs/**', 'tools/build-tokyobus.ps1', 'tools/analyse-game.ps1', 'tools/player-kit/android/**', 'tools/player-kit/*android*']   # in no download
   workflow_dispatch:
 
 permissions:
@@ -33,6 +34,8 @@ jobs:
   package:
     timeout-minutes: 90
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ env.VERSION }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -108,14 +111,44 @@ jobs:
           name: ${{ env.PACKAGE }}-${{ env.VERSION }}-windows-x64
           path: ${{ env.PACKAGE }}-${{ env.VERSION }}-windows-x64.zip
           retention-days: 14
-      # The release may already be there (the Linux or macOS download's
-      # workflow made it), or be made by one of them at the same moment:
-      # upload if it exists, else create it, and once more after a pause if
-      # that lost the race.
+
+  # The download as a player gets it, on Windows (tools/player-kit/check-windows.ps1): unpacked into a folder whose
+  # name has spaces, brackets and letters outside the ANSI code page, its own qilin.exe answering the identify
+  # contract, and its own compiler building and starting the game as the launcher does, with link_check.cpp standing in
+  # for the lifted code.
+  check:
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.PACKAGE }}-${{ needs.package.outputs.version }}-windows-x64
+          path: ${{ runner.temp }}/download
+      - name: Check the download
+        shell: powershell
+        run: |
+          $zip = Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP "download") -Filter *.zip | Select-Object -First 1
+          & powershell -NoProfile -ExecutionPolicy Bypass -File tools/player-kit/check-windows.ps1 -Zip $zip.FullName -Place $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw "check-windows.ps1 failed: $LASTEXITCODE" }
+
+  # The release may already be there (the Linux or macOS download's workflow made it), or be made by one of them at the
+  # same moment: upload if it exists, else create it, and once more after a pause if that lost the race.
+  release:
+    needs: [package, check]
+    if: startsWith(github.ref, 'refs/tags/v')
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.PACKAGE }}-${{ needs.package.outputs.version }}-windows-x64
       - name: Attach to the release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.package.outputs.version }}
         run: |
           zip="$PACKAGE-$VERSION-windows-x64.zip"
           # The notes, the same whichever download's workflow creates the release

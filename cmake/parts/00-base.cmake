@@ -98,7 +98,7 @@ add_library(qilin_report STATIC ${CMAKE_SOURCE_DIR}/runtime/src/report.cpp)
 target_include_directories(qilin_report PUBLIC ${CMAKE_SOURCE_DIR}/runtime/include)
 target_link_libraries(qilin_report PUBLIC Threads::Threads PRIVATE qilin_warnings)
 
-# ---- The game's icon (Windows) ----
+# ---- The game's icon and manifest (Windows) ----
 # The launcher's icon (tools/player-kit/launcher/launcher.ico) for the games too: an object 40-game links into each
 # game executable and the player kit ships as kit/lib/icon.o. launcher.cmake (90-tests-host) declares the same option.
 if(WIN32)

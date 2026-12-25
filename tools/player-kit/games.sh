@@ -13,6 +13,9 @@ FULL_TITLE="Tokyo Bus Guide and Tokyo Bus Guide 2"
 STUDIO="Fortyfive / D3 Publisher (SuperLite 2000), PlayStation 2, 2001 and 2003"
 RELEASE="the Japanese discs: SuperLite 2000 Vol. 5, Tokyo Bus Guide (SLPM-65032, version 1.04), and SuperLite 2000 Vol. 41, Tokyo Bus Guide 2 (SLPM-65982, version 1.02)"
 BOOT="SLPM_650.32 or SLPM_659.82"
+# The oldest macOS the download is for, which README-macos.txt.in names and Finder checks (Info.plist): that of the
+# command line tools the game is compiled with (Xcode 16's). check-macos.sh sees that no part needs a newer one.
+MACOS_MINIMUM=14.5
 # The games, in the launcher's order: name, title, executable (no .exe), identify's build name, product, version, boot file.
 GAMES="tokyobus1 tokyobus2"
 game_details() {
@@ -36,6 +39,7 @@ fill() {
     sed -e "s|@GAME@|$(sed_text "$game")|g" -e "s|@FULL_TITLE@|$(sed_text "$FULL_TITLE")|g" -e "s|@TITLE@|$(sed_text "$TITLE")|g" \
         -e "s|@PACKAGE@|$(sed_text "$PACKAGE")|g" -e "s|@BOOT@|$(sed_text "$BOOT")|g" -e "s|@RELEASE@|$(sed_text "$RELEASE")|g" \
         -e "s|@STUDIO@|$(sed_text "$STUDIO")|g" -e "s|@REPO@|$(sed_text "$REPO")|g" \
+        -e "s|@MACOS_MINIMUM@|$MACOS_MINIMUM|g" \
         -e "s|@COMPILE_MEMORY_MB@|$COMPILE_MEMORY_MB|g" "$1"
 }
 # Writes kit/game.txt (the download's, with what the games share) and kit/games/<game>.txt (each game's own), one

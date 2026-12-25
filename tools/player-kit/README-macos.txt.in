@@ -66,7 +66,7 @@ an Apple developer account, so Gatekeeper can't name who made it. Check
 that you downloaded it from the project's GitHub releases page (below)
 before you open it. Nothing in it changes that check or works around it.
 
-Needs: macOS 14.5 (Sonoma) or newer, on an Apple silicon or Intel Mac,
+Needs: macOS @MACOS_MINIMUM@ (Sonoma) or newer, on an Apple silicon or Intel Mac,
 8 GB of memory or more, and Apple's command line tools from Xcode 16 or
 newer, which need that macOS (the app checks; older tools are updated with
 System Settings, General, Software Update). Graphics go through MoltenVK,
