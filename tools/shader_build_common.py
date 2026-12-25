@@ -1,6 +1,7 @@
 """Checks and publication shared by the Qilin host shader build scripts."""
 import argparse
 import hashlib
+import http.client
 import os
 import pathlib
 import re
@@ -10,6 +11,8 @@ import struct
 import subprocess
 import tempfile
 import sys
+import time
+import urllib.error
 import urllib.request
 
 _ARRAY = re.compile(r"inline constexpr uint32_t (\w+)\[\] = \{([^}]*)\};")
@@ -93,6 +96,29 @@ def sources_hash(src: pathlib.Path, shaders) -> str:
     return h.hexdigest()
 
 
+_PAUSES = (2, 6, 18)  # seconds before the second, third and fourth try
+
+
+def download(url):
+    """The file's bytes. A server that is busy (429, 5xx) or a connection that broke is tried again;
+    any other answer (404, 403) is final."""
+    for pause in (*_PAUSES, None):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                return r.read()
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code != 429 and error.code < 500:
+                raise ValueError(f"{url}: {error}") from error
+            reason = error
+        except (OSError, http.client.HTTPException) as error:  # URLError and time-outs are OSErrors
+            reason = error
+        if pause is None:
+            raise ValueError(f"{url}: {reason or type(reason).__name__} ({len(_PAUSES) + 1} tries)") from reason
+        print(f"{url}: {reason or type(reason).__name__}; trying again in {pause} s", file=sys.stderr, flush=True)
+        time.sleep(pause)
+
+
 def third_party(root, src, tmp):
     """Stage verified headers in an include tree isolated from build caches."""
     pins = src / "third_party.txt"
@@ -129,8 +155,7 @@ def third_party(root, src, tmp):
             if hashlib.sha256(data).hexdigest() == digest:
                 break
         else:
-            with urllib.request.urlopen(url, timeout=60) as r:
-                data = r.read()
+            data = download(url)
             if hashlib.sha256(data).hexdigest() != digest:
                 raise ValueError(f"{url} does not match its pinned SHA-256")
         staged = tmp / "third_party" / relative

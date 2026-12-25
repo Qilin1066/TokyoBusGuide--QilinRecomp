@@ -1,5 +1,7 @@
 """Offline regressions for the shared host shader generator."""
 import hashlib
+import http.client
+import io
 import os
 from pathlib import Path
 import stat
@@ -8,6 +10,7 @@ from subprocess import CompletedProcess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -125,6 +128,39 @@ class ShaderBuildTest(unittest.TestCase):
         staged = Path(includes[0][2:])
         self.assertEqual({p.name: p.read_bytes() for p in staged.iterdir()},
                          {"a.h": b"first pin", "b.h": b"second pin"})
+
+    def test_downloads_try_again_only_where_it_helps(self):
+        url = "https://example.test/header"
+
+        def refused(code):
+            return urllib.error.HTTPError(url, code, "refused", {}, io.BytesIO())
+
+        def tried(*answers):
+            with patch.object(shaders.urllib.request, "urlopen", side_effect=answers) as request, \
+                    patch.object(shaders.time, "sleep") as sleep, patch.object(shaders.sys, "stderr", io.StringIO()):
+                try:
+                    return shaders.download(url), request.call_count, [call.args[0] for call in sleep.call_args_list]
+                except ValueError as error:
+                    self.assertIn(url, str(error))
+                    return None, request.call_count, [call.args[0] for call in sleep.call_args_list]
+
+        class CutShort(io.BytesIO):
+            def read(self, *_):
+                raise http.client.IncompleteRead(b"hea", 3)
+
+        self.assertEqual(tried(io.BytesIO(b"header")), (b"header", 1, []))
+        self.assertEqual(tried(refused(503), refused(429), io.BytesIO(b"header")), (b"header", 3, [2, 6]))
+        self.assertEqual(tried(urllib.error.URLError("reset"), TimeoutError(), CutShort(), io.BytesIO(b"header")),
+                         (b"header", 4, [2, 6, 18]))
+        self.assertEqual(tried(*(refused(502) for _ in range(5))), (None, 4, [2, 6, 18]))
+        self.assertEqual(tried(refused(404), io.BytesIO(b"header")), (None, 1, []))
+
+        # What came is still held to its checksum, and a wrong file isn't fetched again.
+        (self.root / "third_party.txt").write_text(f"{'a' * 64} file.h {url}\n", encoding="utf-8")
+        with patch.object(shaders.urllib.request, "urlopen", return_value=io.BytesIO(b"other")) as request:
+            with self.assertRaisesRegex(ValueError, "pinned SHA-256"):
+                shaders.third_party(self.root, self.root, self.root / "scratch")
+            request.assert_called_once()
 
     def test_conflicting_pins_preflight(self):
         pin = self.root / "third_party.txt"
