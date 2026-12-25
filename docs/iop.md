@@ -231,7 +231,8 @@ answer off in the guest's time instead of stopping the guest, its other threads 
 `next_due()` asks again in half a millisecond for such an answer. A reboot, the sound modules' end and `~Iop` wait for
 the thread; a read that fails stops the game at delivery with the same message as before. The program's end, which
 doesn't destroy the Iop (`_Exit`), waits for the work handed over so far (`wait_host_done`: 10 s at the exit, 2 s at
-a fatal stop), so a save just made is written whole. If the system won't start the thread, the work is done inside
+a fatal stop), so a save just made is written whole; a crash, which can take no lock, waits 2 s at most for the same
+work by its count (`host/include/qilin/host/writes_under_way.hpp`). If the system won't start the thread, the work is done inside
 the calls (as `TOKYOBUS_IOP_HOST_THREAD=0`).
 
 Measured on Tokyo Bus Guide 2's Options save (run_smoke.ps1 -Mode Tbg2Card, TOKYOBUS_SPEED=2, a disc image copied

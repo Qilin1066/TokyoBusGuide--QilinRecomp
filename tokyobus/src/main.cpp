@@ -1118,6 +1118,9 @@ int run(int argc, char** argv) {
         if (const std::string why = qilin::host::begin_start(folder); !why.empty())
             qilin::rt::log("other programs' Vulkan overlays are left out of the game: %s", why.c_str());
         qilin::host::Display display(opt);
+        // Windows: signing out or shutting down, which ends as the window's close does. (After the window: SDL sets the
+        // program's DPI awareness as it makes it.)
+        qilin::host::watch_session_end();
         log_computer(display, settings);
         display.set_stick_deadzone(settings.stick_deadzone);
         std::mutex queue;
@@ -1645,6 +1648,7 @@ int run(int argc, char** argv) {
     if (!qilin::host::wait_for_file_writes()) qilin::rt::log("settings: still being written at the exit");
     wait_for_iop_saves(std::chrono::seconds(10));
     std::fflush(nullptr);
+    qilin::host::quit_done();  // (signing out of Windows waited for the saves and settings above)
     // Guest threads are still parked on their host threads: end the process without unwinding them.
     std::_Exit(exit_code);
 }

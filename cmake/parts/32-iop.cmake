@@ -34,7 +34,7 @@ target_link_libraries(tokyobus_wheel_core PRIVATE qilin_warnings)
 
 if(BUILD_TESTING OR NOT DEFINED BUILD_TESTING)
     add_executable(iop_test ${CMAKE_SOURCE_DIR}/tokyobus/tests/iop_test.cpp)
-    target_link_libraries(iop_test PRIVATE tokyobus_iop qilin_warnings)
+    target_link_libraries(iop_test PRIVATE tokyobus_iop qilin_file_store qilin_warnings)
     add_test(NAME iop_test COMMAND iop_test "${CMAKE_CURRENT_BINARY_DIR}/iop_test_work")
     # A disc the game can't read stops it with a clear message (rt::fatal), never a drive left "not ready".
     foreach(fatal_case IN ITEMS

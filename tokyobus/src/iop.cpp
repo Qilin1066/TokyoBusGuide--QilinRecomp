@@ -16,6 +16,7 @@
 #include "iop_lgdev.hpp"
 #include "memcard.hpp"
 #include "pad.hpp"
+#include "qilin/host/writes_under_way.hpp"
 #include "qilin/rt/report.hpp"
 
 namespace tokyobus::iop {
@@ -565,6 +566,8 @@ void Iop::submit(const std::shared_ptr<HostTask>& task) {
             }
         }
         if (config_.host_thread) {
+            // (A crash waits for it, fault.cpp's end_report: it may be a memory card save.)
+            qilin::host::write_posted();
             host_queue_.push_back(task);
             ++host_busy_;
             ++host_submitted_;
@@ -587,7 +590,10 @@ void Iop::host_main() {
         host_queue_.pop_front();
         lock.unlock();
         const auto t0 = std::chrono::steady_clock::now();
-        task->run();
+        {
+            const qilin::host::WriteRunning running;
+            task->run();
+        }
         host_times_note(task->what, task->server, task->fn,
                         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         lock.lock();

@@ -81,6 +81,21 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Windows: signing out, restarting or shutting down with the game open ends it properly, the save and the settings
+  written first; a sign-out you cancel leaves the game running.
+- A crash waits, two seconds at most, for a memory card save or the settings being written at that moment, which were lost
+  with it.
+- A window whose picture is refused for a moment (the screen changing mode, the graphics driver restarting, another
+  program in full screen) no longer ends the game: it is asked for again; and the log says when no picture has reached the
+  window for three seconds.
+- Two graphics cards of the same name can be told apart in the menu, and each card keeps its own file of compiled shaders,
+  so changing between two no longer brings the first start's stutter back.
+- Without a graphics driver the menu and the log say plainly that the picture is drawn by the processor, and slow isn't
+  taken for hung; the menu says when the graphics device you chose isn't there.
+- At exactly the window's size the picture is no longer softened in places; on a phone held sideways it can't come out
+  squeezed; on a Mac, full screen with vsync never takes a mode with a quarter of the desktop's sharpness.
+- Windows: a save, memory card or settings file copied with a read-only mark is written all the same; every save to it
+  failed.
 - A graphics card with little memory free no longer ends the game. It lets go of pictures it can load again, leaves out
   the largest sizes of a texture pack's pictures, and at last draws at a lower render resolution, and says so.
 - Settings lost to a power cut come back: a `tokyobus.ini` left empty or filled with zeros is replaced by the one of the

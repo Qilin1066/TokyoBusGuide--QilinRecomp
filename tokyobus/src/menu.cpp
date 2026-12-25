@@ -1090,6 +1090,12 @@ void Menu::picture_page() {
         ImGui::EndCombo();
     }
     ImGui::TextDisabled("In use: %s. A change takes effect the next time the game starts.", display_.device_name().c_str());
+    const auto& usable = display_.gpu().usable;
+    if (display_.gpu().software())
+        ImGui::TextWrapped("The picture is drawn by the processor, which is slow: no graphics card with a working driver was found. "
+                           "Install your graphics card's driver, then start the game again.");
+    else if (!s_.gpu.empty() && std::find(usable.begin(), usable.end(), s_.gpu) == usable.end())
+        ImGui::TextWrapped("%s isn't there now, or its driver has no Vulkan 1.3 the game can use: the best one is used.", s_.gpu.c_str());
 }
 
 void Menu::performance_page() {

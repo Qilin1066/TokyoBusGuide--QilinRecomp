@@ -16,6 +16,7 @@
 
 #include "fault.hpp"
 #include "host_profile.hpp"
+#include "qilin/host/writes_under_way.hpp"
 #include "qilin/rt/report.hpp"
 
 #if defined(_WIN32)
@@ -88,6 +89,8 @@ void begin_report() {
 char g_what[1024] = "";
 [[noreturn]] void end_report(bool tell = true) {
     std::fflush(nullptr);
+    // A save or the settings another thread is writing: they were lost with the crash. (Two seconds at most.)
+    (void)qilin::host::settle_writes();
     if (tell) {
         g_telling = true;
         qilin::rt::tell_stop(g_what);

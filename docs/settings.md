@@ -89,7 +89,8 @@ and the request kept (said in the log). Checked by `tokyobus_save_history_test`.
 
 - `fault.*`: `report_faults(FaultContext)` installs the crash handler; `FaultContext` gives the guest memory's base and
   size, the lifted function table (to name the function a fault is in), a resolver for guarded pages and a thread
-  describer. `TOKYOBUS_DUMP` writes a dump.
+  describer. `TOKYOBUS_DUMP` writes a dump. A report ends the program only once the saves and settings being written
+  are done, or after two seconds (`settle_writes`).
 - `trace.*`: the recorder for `TOKYOBUS_TRACE=<vertical blanks>` (enter/leave, threads, waits, vertical blanks, DMA
   and frames to a `TBGTRACE` file, `trace.bin`, written at the last blank asked for or at the run's end;
   docs/machine.md).

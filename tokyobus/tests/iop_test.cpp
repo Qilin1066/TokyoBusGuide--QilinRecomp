@@ -24,6 +24,7 @@
 #include "iop_lgdev.hpp"
 #include "memcard.hpp"
 #include "pad.hpp"
+#include "qilin/host/writes_under_way.hpp"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -1441,8 +1442,10 @@ void test_host_thread(const fs::path& iso) {
         const auto w0 = std::chrono::steady_clock::now();
         CHECK(!ee.iop->wait_host_done(std::chrono::milliseconds(30)));
         CHECK(std::chrono::steady_clock::now() - w0 >= std::chrono::milliseconds(25));
+        CHECK(!qilin::host::settle_writes(std::chrono::milliseconds(30)));  // (a crash's wait, without the IOP's lock)
         gate.release();
         CHECK(ee.iop->wait_host_done(std::chrono::seconds(10)) && ee.iop->host_tasks_pending() == 0);
+        CHECK(qilin::host::settle_writes(std::chrono::seconds(10)));
         CHECK(pump_for(ee, 2000));
         CHECK(!ee.got.empty() && rd32(ee.got.back().data() + 0x24) == slow.server);
         CHECK(ee.r32(FakeEe::kRecv) == 7 && ee.r32(kAfter) == 0x600D && ee.r32(kData) == 0xA3A2A1A0u);
