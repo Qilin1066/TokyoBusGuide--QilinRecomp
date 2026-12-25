@@ -8,6 +8,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- The launcher's Update button finishes (launcher 43): the new version was put in place, but the launcher then stayed at "Unpacking and installing..." for good. 0.3.0 still does that when it updates to this version: end it (on Windows with Task Manager; restarting the computer does it too), then start the launcher again, and the new version is there.
 - Windows: a save that a virus scanner or a cloud folder is using at that moment is waited for, two seconds at most,
   where the game was told at once that it can't be read. If it is still in use then, the picture says so, and nothing is
   saved over it until the game has read it. The picture also says when a save couldn't be written.
