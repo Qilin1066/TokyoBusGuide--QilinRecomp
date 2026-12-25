@@ -58,12 +58,17 @@ void check(bool ok, const char* what) {
 }
 
 int* volatile g_nowhere = nullptr;
+// The fault itself, which UBSan's check of the pointer would otherwise end the program before.
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline, gnu::no_sanitize("undefined")]]
+#endif
+void store_nowhere() { *g_nowhere = 1; }
 bool g_crash_again = false;
 
 #if defined(_WIN32)
 LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
     host::begin_crash_report();
-    if (g_crash_again) *g_nowhere = 1;
+    if (g_crash_again) store_nowhere();
     char what[512];
     host::describe_exception(e, what, sizeof what);
     std::fprintf(stderr, "crashed: %s\n", what);
@@ -76,7 +81,7 @@ void stopped(const char* what) { std::fprintf(stderr, "stopped: %s\n", what); }
 #else
 void crashed(int number, siginfo_t* info, void* context) {
     host::begin_crash_report();
-    if (g_crash_again) *g_nowhere = 1;
+    if (g_crash_again) store_nowhere();
     static char what[512];
     host::describe_signal(number, info, context, what, sizeof what);
     (void)!write(2, "crashed: ", 9);
@@ -108,7 +113,7 @@ int child(const char* mode) {
             std::fputs("the save is written\n", stderr);
             std::fflush(stderr);
         });
-    *g_nowhere = 1;
+    store_nowhere();
     return 0;
 }
 
