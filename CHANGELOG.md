@@ -8,6 +8,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Windows: a save that a virus scanner or a cloud folder is using at that moment is waited for, two seconds at most,
+  where the game was told at once that it can't be read. If it is still in use then, the picture says so, and nothing is
+  saved over it until the game has read it. The picture also says when a save couldn't be written.
 - iPad: the picture no longer stands still for the rest of the run once you have left the app, or opened Control Centre
   or taken a call over it, and come back.
 - iPad and Android: out of the app the game waits, its sound too, and goes on where it was when you come back. The

@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <system_error>
+#include <thread>
 #include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -33,6 +34,43 @@ bool valid_path(const std::filesystem::path& path) {
 }
 }
 
+bool retry_while_held(const std::filesystem::path& path, const std::function<bool()>& open, std::chrono::milliseconds wait, bool* held) {
+    if (held) *held = false;
+#ifdef _WIN32
+    const auto deadline = std::chrono::steady_clock::now() + wait;
+    for (;;) {
+        if (open()) return true;
+        // (The C and C++ libraries say only that it failed: the system is asked why.)
+        const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle);  // let go between the two, or `open` fails for a reason of its own
+            return open();
+        }
+        const DWORD error = GetLastError();
+        if (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION) return false;
+        if (std::chrono::steady_clock::now() >= deadline) {
+            if (held) *held = true;
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+#else
+    (void)path, (void)wait;
+    return open();
+#endif
+}
+
+namespace {
+bool open_to_read(const std::filesystem::path& path, std::ifstream& input) {
+    return retry_while_held(path, [&] {
+        input.clear();
+        input.open(path, std::ios::binary);
+        return input.is_open();
+    });
+}
+}
+
 bool read_file(const std::filesystem::path& path, std::string& bytes, bool* missing, size_t limit) {
     if (missing) *missing = false;
     if (!valid_path(path)) return false;
@@ -48,8 +86,8 @@ bool read_file(const std::filesystem::path& path, std::string& bytes, bool* miss
     if (ec) return false;
     if (!std::filesystem::is_regular_file(path, ec) || ec) return false;
     if (std::filesystem::file_size(path, ec) > limit || ec) return false;
-    std::ifstream input(path, std::ios::binary);
-    if (!input) return false;
+    std::ifstream input;
+    if (!open_to_read(path, input)) return false;
     std::string candidate;
     char block[65536];
     for (;;) {
@@ -370,8 +408,8 @@ bool atomic_copy(const std::filesystem::path& source, const std::filesystem::pat
     if (!valid_path(source)) return false;
     std::error_code ec;
     if (!std::filesystem::is_regular_file(source, ec) || ec) return false;
-    std::ifstream input(source, std::ios::binary);
-    if (!input) return false;
+    std::ifstream input;
+    if (!open_to_read(source, input)) return false;
     return replace_file(destination, [&](std::FILE* file) {
         std::array<char, 65536> buffer;
         for (;;) {

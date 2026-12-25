@@ -101,8 +101,8 @@ void sync_folder(const fs::path& folder) {
 
 // One file copied and flushed to the disk, its modification time kept (the card's dates are its files').
 bool copy_file_flushed(const fs::path& from, const fs::path& to, uintmax_t& remaining, std::string& error) {
-    std::FILE* in = qilin::open_file(from, "rb");
-    if (!in) return fail(error, "cannot read " + qilin::utf8_path(from));
+    std::FILE* in = nullptr;  // (waited for while another program holds it: the change it comes before was refused)
+    if (!qilin::host::retry_while_held(from, [&] { return (in = qilin::open_file(from, "rb")) != nullptr; })) return fail(error, "cannot read " + qilin::utf8_path(from));
     std::FILE* out = qilin::open_file(to, "wbx");
     if (!out) {
         std::fclose(in);

@@ -66,6 +66,40 @@ int main() {
         CloseHandle(locked);
         check(io::read_file(file, bytes) && bytes == "two", "locked replacement preserves original bytes");
     }
+    {
+        // A save held without sharing (a virus scanner, a cloud folder's upload): there, so waited for, and never
+        // taken for a missing one.
+        const auto held_file = dir / "held-card.bin";
+        check(io::atomic_write(held_file, "the save"), "held file fixture contents");
+        const auto hold = [&] { return CreateFileW(held_file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr); };
+        const auto for_a_moment = [&](auto&& use) {
+            const HANDLE holder = hold();
+            check(holder != INVALID_HANDLE_VALUE, "held file fixture handle");
+            std::thread release([&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                if (holder != INVALID_HANDLE_VALUE) CloseHandle(holder);
+            });
+            use();
+            release.join();
+        };
+        for_a_moment([&] {
+            bytes.clear();
+            check(io::read_file(held_file, bytes, &missing) && !missing && bytes == "the save", "a save held for a moment is read");
+        });
+        for_a_moment([&] {
+            check(io::atomic_copy(held_file, dir / "held-copy.bin") && io::read_file(dir / "held-copy.bin", bytes) && bytes == "the save",
+                  "a save held for a moment is copied");
+        });
+        const HANDLE holder = hold();
+        bytes = "unchanged";
+        const auto start = std::chrono::steady_clock::now();
+        check(!io::read_file(held_file, bytes, &missing) && !missing && bytes == "unchanged", "a save held for good is there, but not read");
+        const auto waited = std::chrono::steady_clock::now() - start;
+        check(waited >= io::kHeldWait && waited < io::kHeldWait * 5, "and the wait for it ends");
+        if (holder != INVALID_HANDLE_VALUE) CloseHandle(holder);
+        bool held = true;
+        check(!io::retry_while_held(dir / "none.bin", [] { return false; }, io::kHeldWait, &held) && !held, "a file that isn't there isn't held");
+    }
     const auto briefly_locked = dir / "briefly-locked.bin";
     check(io::atomic_write(briefly_locked, "before"), "brief lock fixture contents");
     const HANDLE reader = CreateFileW(briefly_locked.c_str(), GENERIC_READ, FILE_SHARE_READ,

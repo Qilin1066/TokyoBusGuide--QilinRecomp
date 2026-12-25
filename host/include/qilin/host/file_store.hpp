@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <cstdio>
 #include <cstdint>
 #include <limits>
@@ -8,9 +9,17 @@
 #include <string>
 
 namespace qilin::host {
+// read_file and atomic_copy wait for a file another program holds (kHeldWait).
 // Unique sibling temporary, checked write/flush/close, then atomic replacement.
 // Failure before replacement preserves the destination, including on Windows.
 bool read_file(const std::filesystem::path& path, std::string& bytes, bool* missing = nullptr, size_t limit = std::numeric_limits<size_t>::max());
+// How long a file another program holds is waited for before it is given up on.
+inline constexpr std::chrono::milliseconds kHeldWait{2000};
+// `open`, which opens `path` for reading, tried again while another program holds that file without sharing it (a virus
+// scanner, a cloud folder's upload, a backup: on Windows, usually for a moment). False: `open` failed; `held` says
+// whether the file was still held after `wait`: it is there, and must not be taken for missing or damaged.
+bool retry_while_held(const std::filesystem::path& path, const std::function<bool()>& open, std::chrono::milliseconds wait = kHeldWait,
+                      bool* held = nullptr);
 // Publish an already flushed regular file by renaming it over its destination.
 bool atomic_replace_staged(const std::filesystem::path& staged, const std::filesystem::path& destination);
 // Stream a regular file through the same checked replacement path.

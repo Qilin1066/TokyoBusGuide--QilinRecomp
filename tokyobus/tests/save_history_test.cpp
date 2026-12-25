@@ -6,6 +6,8 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
+#include <chrono>
 #include <vector>
 
 #if defined(_WIN32)
@@ -95,6 +97,20 @@ int main(int argc, char** argv) {
               "same-second card backups have distinct labels ordered newest first");
     }
 #ifdef _WIN32
+    {
+        // A save another program holds for a moment (a virus scanner): the card's copy waits for it.
+        const auto folder = root / "held-save";
+        const auto live = tokyobus::card_folder_of(folder);
+        write(live / "SAVE", "held");
+        const HANDLE holder = CreateFileW((live / "SAVE").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        check(holder != INVALID_HANDLE_VALUE, "hold a save");
+        std::thread release([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            CloseHandle(holder);
+        });
+        check(tokyobus::backup_card(folder, error) && tokyobus::save_backups(folder).size() == 1, "a save held for a moment is copied into the history");
+        release.join();
+    }
     {
         const auto folder = root / "locked-retention";
         const auto live = tokyobus::card_folder_of(folder);

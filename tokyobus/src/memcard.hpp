@@ -13,6 +13,11 @@
 // through any handle see the copy meanwhile. Every mcserv call is served on the IOP's host thread (serve), in order,
 // its answer delivered when it is done: the host's disk never holds up the guest.
 //
+// A file of the card another program holds (a virus scanner, a cloud folder's upload) is waited for, two seconds at most.
+// Still held, the game is told "denied", never that there is no such file, and nothing goes over that file, deletes or
+// renames it in this run until the game has read it (keep_unread): a game that answers an unreadable save by making a new
+// one would otherwise put it over the player's.
+//
 // Runtime code: no std::format here.
 #pragma once
 
@@ -22,6 +27,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -50,6 +56,9 @@ public:
     // Called once a run, before the first change to the card (a folder or file made, written, renamed or deleted, the
     // card formatted). False: the change is refused (the game is told kMcDenied) and it is asked again at the next.
     void set_before_change(std::function<bool()> before) { before_change_ = std::move(before); }
+
+    // Told, on the IOP's host thread, what the player should know: a save on the card that can't be read, a save refused.
+    void set_tell_player(std::function<void(const std::string&)> tell) { tell_player_ = std::move(tell); }
 
     static constexpr uint32_t kTotalClusters = 8000;  // what an empty 8 MiB card reports free
 
@@ -83,6 +92,10 @@ private:
     int32_t get_dir(RpcCall& c);
     std::vector<uint8_t> table_entry(const Entry& e) const;
     bool changing();
+    void read_failed(const std::filesystem::path& host);  // the game couldn't read it: kept from changes, the player told
+    // A change to `host` (or, a folder, to what is in it) refused: a file there couldn't be read yet. The player is told.
+    bool keep_unread(const std::filesystem::path& host);
+    void tell_player(const std::string& text) const;
     // The handle's file on the card now (empty if the path no longer leads to it), and what its reads see: the
     // pending copy of a handle writing it, else the file.
     std::filesystem::path backing(const Handle& h) const;
@@ -94,6 +107,8 @@ private:
     void drop_stale_pending() const;    // copies left by a run that ended in the middle of a save
 
     std::function<bool()> before_change_;
+    std::function<void(const std::string&)> tell_player_;
+    std::set<std::filesystem::path> unread_;  // this run: files the game couldn't read, and hasn't since
     bool changed_ = false;  // this run: the card changed (before_change_ said yes)
 
     Iop& iop_;

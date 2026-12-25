@@ -50,6 +50,19 @@ static void host_refused(const char* what, const fs::path& path, const std::erro
             utf8_of(path).c_str(), ec ? ": " : "", ec ? ec.message().c_str() : "");
 }
 
+// Whether the host can't say if anything is at `path` now (a file another program holds, or has marked deleted): it
+// must not be taken for missing.
+static bool cannot_tell(const fs::path& path) {
+    std::error_code ec;
+    const auto type = fs::symlink_status(path, ec).type();
+    return type == fs::file_type::none || type == fs::file_type::unknown;
+}
+
+// An error on a file that was there: only one that has gone since is "no such entry".
+static int32_t lost_or_denied(const std::error_code& ec) {
+    return ec == std::errc::no_such_file_or_directory ? kMcNoEntry : kMcDenied;
+}
+
 // The pending copies of files being written (memcard.hpp), beside the cards in the save folder.
 inline constexpr std::string_view kPendingPrefix = ".qilin-mc-pending-";
 
@@ -130,8 +143,42 @@ void MemoryCards::drop_stale_pending() const {
 
 bool MemoryCards::changing() {
     if (changed_) return true;
-    if (before_change_ && !before_change_()) return false;
+    if (before_change_ && !before_change_()) {
+        tell_player("The game's save was refused: the memory card couldn't be copied into the saves' history first.\n"
+                    "Another program may be using its files, or the disk is full. Save again.");
+        return false;
+    }
     return changed_ = true;
+}
+
+void MemoryCards::tell_player(const std::string& text) const {
+    if (tell_player_) tell_player_(text);
+}
+
+void MemoryCards::read_failed(const fs::path& host) {
+    host_refused("read", host);
+    unread_.insert(host);
+    tell_player("The save " + utf8_of(host.filename()) + " can't be read now: another program is using it (a virus scanner, a cloud folder).\n"
+                "It is still there, and nothing will be saved over it. Wait a moment, then load again.");
+}
+
+bool MemoryCards::keep_unread(const fs::path& host) {
+    for (auto it = unread_.begin(); it != unread_.end();) {
+        std::error_code ec;
+        if (fs::symlink_status(*it, ec).type() == fs::file_type::not_found) {
+            it = unread_.erase(it);  // (taken away by the player)
+            continue;
+        }
+        const auto within = it->lexically_relative(host);
+        if (!within.empty() && *within.begin() != "..") {
+            rt::log("IOP: memory card: a change to %s refused: the game couldn't read %s before", utf8_of(host).c_str(), utf8_of(*it).c_str());
+            tell_player("Not saved: the save " + utf8_of(it->filename()) + " couldn't be read before, so it is kept as it is.\n"
+                        "Load it first, or start the game again.");
+            return true;
+        }
+        ++it;
+    }
+    return false;
 }
 
 void MemoryCards::reset() {
@@ -180,7 +227,7 @@ bool MemoryCards::stage(Handle& h, bool empty) {
             host_refused("start writing", host);
             return false;
         }
-    } else if (!fs::copy_file(host, copy, ec)) {
+    } else if (!qilin::host::retry_while_held(host, [&] { return fs::copy_file(host, copy, ec); })) {
         host_refused("start writing", host, ec);
         fs::remove(copy, ec);
         return false;
@@ -195,8 +242,13 @@ bool MemoryCards::commit(Handle& h) {
     const fs::path host = backing(h);
     // The replacement itself made durable too: written through on Windows (retried while a scanner or a backup tool
     // holds the file a moment), the folder's entry flushed elsewhere, so a power cut after the close keeps the save.
-    if (!host.empty() && flush_to_disk(copy) && qilin::host::atomic_replace_staged(copy, host)) return true;
+    if (!host.empty() && flush_to_disk(copy)) {
+        for (int tries = 0; tries < 4; ++tries)  // (each waits half a second for a file held so)
+            if (qilin::host::atomic_replace_staged(copy, host)) return true;
+    }
     host_refused("save", host.empty() ? h.host : host);
+    tell_player("The game's save " + utf8_of(h.host.filename()) + " couldn't be written: another program may be using it, or the disk is full.\n"
+                "The save before it is unchanged. Save again.");
     std::error_code ec;
     fs::remove(copy, ec);
     return false;
@@ -370,6 +422,7 @@ fs::path MemoryCards::host_of(unsigned port, const std::string& card_path) const
         std::error_code ec;
         const auto status = fs::symlink_status(path, ec);
         if (status.type() == fs::file_type::not_found) return true;
+        if (leaf && (status.type() == fs::file_type::none || status.type() == fs::file_type::unknown)) return true;  // (cannot_tell)
         return !ec && (fs::is_directory(status) || (leaf && fs::is_regular_file(status)));
     };
     fs::path p = card_folder(port);
@@ -403,6 +456,10 @@ int32_t MemoryCards::open(unsigned port, unsigned slot, const std::string& name,
         return kMcDenied;
     }
     if (handles_.size() >= kHandleLimit) return kMcUpLimitHandle;
+    if (cannot_tell(host)) {
+        host_refused("open", host);
+        return kMcDenied;
+    }
     const bool directory = fs::is_directory(host, ec);
     const bool exists = directory || fs::exists(host, ec);
     if (directory) {
@@ -417,6 +474,7 @@ int32_t MemoryCards::open(unsigned port, unsigned slot, const std::string& name,
             }
         }
         if (!exists && !create) return kMcNoEntry;
+        if (exists && (flags & kMcWrite) && keep_unread(host)) return kMcDenied;
         if (create) {
             if (!exists) {
                 const auto spare = spare_directory_entries(host.parent_path());
@@ -514,8 +572,16 @@ int32_t MemoryCards::get_dir(RpcCall& c) {
             std::error_code entry_error;
             const auto& e = *it;
             const auto status = e.symlink_status(entry_error);
+            // (One that is there and can't be looked at fails the list: left out, its save would seem gone.)
+            const auto unlisted = [&] {
+                if (entry_error == std::errc::no_such_file_or_directory || !card_entry(e.path())) return false;
+                host_refused("list", e.path(), entry_error);
+                return true;
+            };
+            if (entry_error && unlisted()) return kMcDenied;
             if (entry_error || !(fs::is_directory(status) || fs::is_regular_file(status))) continue;
             Entry en{utf8_of(e.path().filename()), fs::is_directory(status), 0, e.last_write_time(entry_error)};
+            if (entry_error && unlisted()) return kMcDenied;
             if (entry_error || !card_name(en.name) || host_clutter(en.name)) continue;
             if (!en.directory) {
                 // A file being written reads as its pending copy (as sceMcRead and sceMcSeek see it), not as the
@@ -525,10 +591,11 @@ int32_t MemoryCards::get_dir(RpcCall& c) {
                     if (!h.pending.empty() && h.port == port && h.host == e.path()) sized = h.pending;
                 en.size = static_cast<uint32_t>(fs::file_size(sized, entry_error));
             }
+            if (entry_error && unlisted()) return kMcDenied;
             if (entry_error) continue;
             sorted.push_back(std::move(en));
         }
-        if (ec) return kMcNoEntry;
+        if (ec) return lost_or_denied(ec);
         std::ranges::sort(sorted, {}, &Entry::name);
         all.insert(all.end(), sorted.begin(), sorted.end());
         for (const Entry& e : all)
@@ -617,7 +684,7 @@ void MemoryCards::mcserv(RpcCall& c, std::span<const uint8_t> ee_input) {
                 const auto size = fs::file_size(host, ec);
                 if (!ec) pos = size > UINT32_MAX ? 0 : pos + static_cast<int64_t>(size);
             }
-            if (ec) { result(kMcNoEntry); return; }
+            if (ec) { result(lost_or_denied(ec)); return; }
             break;
         }
         default: pos += h->pos; break;  // mcman falls back to SEEK_CUR
@@ -633,7 +700,7 @@ void MemoryCards::mcserv(RpcCall& c, std::span<const uint8_t> ee_input) {
         const auto host = content(*h);
         if (host.empty()) { fail_io(kMcNoEntry); return; }
         const uint64_t size = fs::file_size(host, ec);
-        if (ec) { fail_io(kMcNoEntry); return; }
+        if (ec) { fail_io(lost_or_denied(ec)); return; }
         const uint64_t available = size > h->pos ? size - h->pos : 0;
         const uint32_t wanted = static_cast<uint32_t>(std::min<uint64_t>(available, c.arg(0xC)));
         const auto output = c.arg(0x18), fixup = c.arg(0x1C);
@@ -643,11 +710,20 @@ void MemoryCards::mcserv(RpcCall& c, std::span<const uint8_t> ee_input) {
         }
         std::vector<uint8_t> data(wanted);
         if (wanted) {
-            std::ifstream in(host, std::ios::binary);
-            if (!in.seekg(h->pos)) { fail_io(kMcDenied); return; }
-            in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
-            if (!in && !in.eof()) { fail_io(kMcDenied); return; }
+            std::ifstream in;
+            const bool opened = qilin::host::retry_while_held(host, [&] {
+                in.clear();
+                in.open(host, std::ios::binary);
+                return in.is_open();
+            });
+            if (opened && in.seekg(h->pos)) in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
+            if (!opened || (!in && !in.eof())) {
+                read_failed(host);
+                fail_io(kMcDenied);
+                return;
+            }
             data.resize(static_cast<size_t>(in.gcount()));
+            unread_.erase(host);
         }
         if (!data.empty()) c.ee_write(output, data);
         if (fixup) {
@@ -676,13 +752,13 @@ void MemoryCards::mcserv(RpcCall& c, std::span<const uint8_t> ee_input) {
             data.insert(data.end(), ee_input.begin(), ee_input.end());
         }
         const uint64_t saved = fs::file_size(host, ec);  // the file as the card holds it now
-        if (ec) { fail_io(kMcNoEntry); return; }
+        if (ec) { fail_io(lost_or_denied(ec)); return; }
         const uint64_t current = h->pending.empty() ? saved : fs::file_size(h->pending, ec);
         if (ec) { fail_io(kMcDenied); return; }
         const uint64_t final_size = std::max(current, h->pos + uint64_t(data.size()));
         const uint64_t growth = file_clusters(final_size) > file_clusters(saved) ? file_clusters(final_size) - file_clusters(saved) : 0;
         if (growth + pending_clusters(h->port, h) > free_clusters(h->port)) { fail_io(kMcFull); return; }
-        if (!changing()) { result(kMcDenied); return; }
+        if (keep_unread(host) || !changing()) { result(kMcDenied); return; }
         if (!stage(*h, false)) { fail_io(kMcDenied); return; }
         std::fstream out(h->pending, std::ios::binary | std::ios::in | std::ios::out);
         out.seekp(h->pos);
@@ -730,7 +806,7 @@ void MemoryCards::mcserv(RpcCall& c, std::span<const uint8_t> ee_input) {
         std::string path;
         if (!inserted(port, c.arg(4))) { result(kMcNoCard); return; }
         if (!resolve(port, c.str(0x14, 1024), path) || !fs::exists(host_of(port, path), ec)) {
-            result(kMcNoEntry);
+            result(ec ? lost_or_denied(ec) : kMcNoEntry);
             return;
         }
         if (c.arg(8) & 0x10) {  // rename to the entry's name
@@ -746,7 +822,7 @@ void MemoryCards::mcserv(RpcCall& c, std::span<const uint8_t> ee_input) {
             // A name differing only in case is the same file on a case-insensitive disk (Windows, macOS): exists() is
             // true of the file itself, which refused the rename. Only another file stops it.
             if (fs::exists(to, ec) && !fs::equivalent(from, to, ec)) { result(kMcNoEntry); return; }
-            if (!changing()) { result(kMcDenied); return; }
+            if (keep_unread(from) || !changing()) { result(kMcDenied); return; }
             fs::rename(from, to, ec);
             if (ec) {
                 host_refused("rename", from, ec);
@@ -772,7 +848,7 @@ void MemoryCards::mcserv(RpcCall& c, std::span<const uint8_t> ee_input) {
         if (!inserted(port, c.arg(4))) { result(kMcNoCard); return; }
         if (!resolve(port, c.str(0x14, 1024), path) || path == "/") { result(kMcNoEntry); return; }
         const fs::path host = host_of(port, path);
-        if (!fs::exists(host, ec)) { result(kMcNoEntry); return; }
+        if (!fs::exists(host, ec)) { result(ec ? lost_or_denied(ec) : kMcNoEntry); return; }
         // A folder holding only the host's clutter (memcard.cpp's host_clutter) is empty to the game: that goes with
         // it. Anything else in it, a save or a file the card can't name, keeps it (-6).
         const bool directory = fs::is_directory(host, ec);
@@ -790,7 +866,7 @@ void MemoryCards::mcserv(RpcCall& c, std::span<const uint8_t> ee_input) {
         }
         for (const auto& [fd, h] : handles_)
             if (h.host == host) { result(kMcDenied); return; }
-        if (!changing()) { result(kMcDenied); return; }
+        if (keep_unread(host) || !changing()) { result(kMcDenied); return; }
         for (const fs::path& junk : clutter) fs::remove(junk, ec);
         if (fs::remove(host, ec)) {
             result(kMcOk);
@@ -804,7 +880,7 @@ void MemoryCards::mcserv(RpcCall& c, std::span<const uint8_t> ee_input) {
         const unsigned port = c.arg(4);
         if (!inserted(port, c.arg(8))) { result(kMcNoCard); return; }
         const fs::path root = host_of(port, "/");
-        if (root.empty() || !changing()) { result(kMcDenied); return; }
+        if (root.empty() || keep_unread(root) || !changing()) { result(kMcDenied); return; }
         if (!format_card(root)) {
             host_refused("format (empty)", root);
             result(kMcDenied);

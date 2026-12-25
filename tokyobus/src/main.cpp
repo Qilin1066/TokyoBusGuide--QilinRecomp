@@ -160,6 +160,9 @@ double env_seconds(const char* name) {
 // The GS isn't made for two threads at once: the guest's (GIF transfers, its registers) and the clock thread's
 // (the vertical blank). One lock around every call into it.
 std::mutex g_gs_mutex;
+// What the memory card has to tell the player (MemoryCards::set_tell_player, on the IOP's host thread): shown by the main loop.
+std::mutex g_card_notice_mutex;
+std::string g_card_notice;
 
 std::atomic<uint64_t> g_frames{0};  // pictures produced by the GS
 
@@ -995,6 +998,10 @@ int run(int argc, char** argv) {
     g_exit_iop.store(&iop, std::memory_order_release);
     // The card copied into the saves' history before its first change in this run (a save cut short can be undone from
     // the menu). A copy that can't be made refuses the change: the game says its save failed.
+    iop.memory_cards().set_tell_player([](const std::string& text) {
+        const std::lock_guard lk(g_card_notice_mutex);
+        g_card_notice = text;
+    });
     iop.memory_cards().set_before_change([&folder] {
         std::string error;
         if (backup_card(folder, error)) return true;
@@ -1397,6 +1404,12 @@ int run(int argc, char** argv) {
                 }
             }
             if (menu.ok()) {
+                std::string card_notice;
+                {
+                    const std::lock_guard lk(g_card_notice_mutex);
+                    card_notice.swap(g_card_notice);
+                }
+                if (!card_notice.empty()) menu.notify(card_notice);
                 // The menu's pause is its own: closing it ends any, and this one is taken again if it is still wanted.
                 const bool away = settings.pause_unfocused && !display.focused();
                 if (menu.wants_pause()) held_unfocused = false;

@@ -916,6 +916,69 @@ void test_memcard_pending(const fs::path& work) {
     }
 }
 
+#ifdef _WIN32
+// A save another program holds without sharing it: waited for; still held, "denied" and never "no such file", and kept
+// from every change until the game has read it.
+void test_memcard_held(const fs::path& work) {
+    Config cfg;
+    cfg.memory_cards = work / "held-cards";
+    const fs::path root = cfg.memory_cards / "card0", save = root / "DIR" / "SAVE";
+    fs::create_directories(root / "DIR");
+    std::ofstream(save, std::ios::binary) << "progress";
+    FakeEe ee(cfg);
+    ee.iop->load_module("cdrom0:\\MODULES\\MCSERV.IRX", "");
+    std::string told;
+    ee.iop->memory_cards().set_tell_player([&](const std::string& text) { told = text; });
+    auto call = [&](uint32_t fn, const std::vector<uint8_t>& send) {
+        std::vector<uint8_t> recv(0xC);
+        ee.iop->rpc_call(0x80000400, fn, send, recv);
+        return static_cast<int32_t>(rd32(recv.data()));
+    };
+    auto name = [](uint32_t flags, const std::string& n) {
+        auto v = words({0, 0, flags}, 0x414);
+        put_str(v, 0x14, n);
+        return v;
+    };
+    auto hold = [&] { return CreateFileW(save.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr); };
+    auto read = [&](uint32_t flags) {
+        const int32_t fd = call(2, name(flags, "/DIR/SAVE"));
+        if (fd < 0) return fd;
+        const int32_t n = call(5, words({static_cast<uint32_t>(fd), 0, 0, 16, 0, 0, 0x00220000, 0}, 0x30));
+        (void)call(3, words({static_cast<uint32_t>(fd)}, 0x30));
+        return n;
+    };
+    auto contents = [&] {
+        std::ifstream in(save, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+
+    HANDLE holder = hold();
+    CHECK(holder != INVALID_HANDLE_VALUE);
+    std::thread release([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CloseHandle(holder);
+    });
+    CHECK(read(1) == 8 && std::memcmp(ee.ram.data() + 0x00220000, "progress", 8) == 0);  // held for a moment: read
+    release.join();
+    CHECK(told.empty());
+
+    holder = hold();
+    CHECK(read(1) == kMcDenied && told.find("SAVE can't be read") != std::string::npos);
+    told.clear();
+    CHECK(call(2, name(0x203, "/DIR/SAVE")) == kMcDenied && told.find("Not saved") != std::string::npos);
+    CloseHandle(holder);
+    // Let go, and still not read: the new save a game makes for one it couldn't read goes nowhere.
+    CHECK(call(2, name(0x203, "/DIR/SAVE")) == kMcDenied && call(2, name(2, "/DIR/SAVE")) == kMcDenied);
+    CHECK(call(0xF, name(0, "/DIR/SAVE")) == kMcDenied && call(0x10, words({0, 0, 0}, 0x30)) == kMcDenied);
+    CHECK(contents() == "progress");
+    const int32_t other = call(2, name(0x203, "/DIR/OTHER"));  // another file is saved as ever
+    CHECK(other >= 0 && call(3, words({static_cast<uint32_t>(other)}, 0x30)) == kMcOk);
+    CHECK(read(1) == 8);  // read now: the game may save over it again
+    const int32_t fd = call(2, name(0x203, "/DIR/SAVE"));
+    CHECK(fd >= 0 && call(3, words({static_cast<uint32_t>(fd)}, 0x30)) == kMcOk && contents().empty());
+}
+#endif
+
 void test_lgdev() {
     Config cfg;
     cfg.game = Game::kTbg2;
@@ -1670,6 +1733,9 @@ int main(int argc, char** argv) {
     test_protocol(iso, work);
     test_memcard(work);
     test_memcard_pending(work);
+#ifdef _WIN32
+    test_memcard_held(work);
+#endif
     test_lgdev();
     test_fileio_3000(iso);
     test_fileio_3000(raw_mode2);
