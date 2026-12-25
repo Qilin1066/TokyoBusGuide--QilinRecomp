@@ -1,4 +1,5 @@
 #include "qilin/host/file_writer.hpp"
+#include "qilin/host/writes_under_way.hpp"
 
 #include <system_error>
 #include <utility>
@@ -27,12 +28,15 @@ void FileWriter::post(std::function<void()> job, std::string key) {
         }
         if (thread_.joinable()) {
             jobs_.push_back(Job{std::move(key), std::move(job)});
+            write_posted();
             ++posted_;
             hold.unlock();
             wake_.notify_one();
             return;
         }
     }
+    write_posted();
+    const WriteRunning running;
     try {  // no thread to be had: here, as before
         job();
     } catch (...) {
@@ -48,9 +52,12 @@ void FileWriter::loop() {
         jobs_.pop_front();
         running_ = true;
         hold.unlock();
-        try {
-            job();
-        } catch (...) {
+        {
+            const WriteRunning running;
+            try {
+                job();
+            } catch (...) {
+            }
         }
         job = nullptr;
         hold.lock();

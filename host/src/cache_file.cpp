@@ -42,6 +42,18 @@ bool valid_path(const std::filesystem::path& path) {
     return !path.empty() && path.native().find(std::filesystem::path::value_type{}) == std::filesystem::path::string_type::npos;
 }
 
+// Whether a file's name is one replace() gives a temporary: ".qilin.tmp.cache.<process>.<number>".
+bool is_temporary_name(std::u8string_view name) {
+    constexpr std::u8string_view prefix = u8".qilin.tmp.cache.";
+    if (!name.starts_with(prefix)) return false;
+    name.remove_prefix(prefix.size());
+    const size_t dot = name.find(u8'.');
+    if (dot == 0 || dot == name.npos || dot + 1 == name.size()) return false;
+    for (size_t k = 0; k < name.size(); ++k)
+        if (k != dot && (name[k] < u8'0' || name[k] > u8'9')) return false;
+    return true;
+}
+
 // The temporaries a crash or a power cut left beside `path` (a pipeline cache's can be tens of
 // megabytes, and nothing else ever took them away): removed once they are ten minutes old, so a
 // second copy of the game writing one now keeps its own.
@@ -52,10 +64,11 @@ void remove_stale_temporaries(const std::filesystem::path& path) {
     const auto now = fs::file_time_type::clock::now();
     std::vector<fs::path> stale;
     for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
-        if (!it->path().filename().u8string().starts_with(u8".qilin.tmp.cache.")) continue;
+        if (!is_temporary_name(it->path().filename().u8string())) continue;
         std::error_code status;
         const auto written = fs::last_write_time(it->path(), status);
-        if (!status && it->is_regular_file(status) && now - written > std::chrono::minutes(10)) stale.push_back(it->path());
+        // (Not what a link of that name leads to.)
+        if (!status && fs::is_regular_file(it->symlink_status(status)) && now - written > std::chrono::minutes(10)) stale.push_back(it->path());
     }
     for (const fs::path& file : stale) fs::remove(file, ec);
 }
@@ -97,16 +110,25 @@ bool replace(const std::filesystem::path& path, Write write_contents) {
         // replaces is held: by another writer's rename to the same name (two at once fail this way on
         // some volumes every time), a virus scanner or the search indexer reading the new file. Tried
         // again for up to a second, not for a folder in its place. (One such moment failed the write.)
+        // A read-only cache (a data folder copied from a disc or an archive) is replaced too, as elsewhere.
+        DWORD cleared = 0;
         for (int tries = 0;; ++tries) {
             ok = MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
             if (ok || tries == 100) break;
             const DWORD error = GetLastError();
             const DWORD attributes = GetFileAttributesW(path.c_str());
+            if (!cleared && error == ERROR_ACCESS_DENIED && attributes != INVALID_FILE_ATTRIBUTES &&
+                (attributes & FILE_ATTRIBUTE_READONLY) && !(attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                SetFileAttributesW(path.c_str(), attributes & ~DWORD{FILE_ATTRIBUTE_READONLY})) {
+                cleared = attributes;
+                continue;
+            }
             if ((error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION) ||
                 (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)))
                 break;
             Sleep(10);
         }
+        if (!ok && cleared) (void)SetFileAttributesW(path.c_str(), cleared);
 #else
         std::error_code ec;
         std::filesystem::rename(temporary, path, ec);

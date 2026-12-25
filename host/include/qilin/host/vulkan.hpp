@@ -11,6 +11,7 @@
 #include <volk.h>
 
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string>
 #include <vector>
@@ -24,6 +25,14 @@ const char* result_name(VkResult r);       // "VK_ERROR_DEVICE_LOST", or "an unk
 // after 30 with what a player can do (a hung driver, or another program's overlay holding the GPU,
 // was an endless wait: a frozen window). `what`: the work, "a frame".
 void wait_fence(VkDevice device, VkFence fence, const char* what);
+// One submission. Without the memory for it just now (on Windows a card another program has filled says
+// so here), the work before is waited for, `make_room` gives back what it can, and it is tried again for
+// three seconds, said in the log, before the program ends. The queue is the caller's meanwhile, as for
+// vkQueueSubmit2 itself.
+struct Gpu;
+void queue_submit(const Gpu& gpu, const VkSubmitInfo2& info, VkFence fence, const std::function<void()>& make_room = {});
+// Tests: the next `count` submissions' tries are refused for want of memory.
+void refuse_submits_for_test(int count);
 // Where die's message goes instead of only stderr: the program's own fatal
 // path (its log), which doesn't return. Unset, die writes to stderr and exits.
 void set_fatal_handler(void (*handler)(const char* message));
@@ -62,6 +71,7 @@ struct Gpu {
     VkPhysicalDeviceProperties properties{};
     VkPhysicalDeviceMemoryProperties memory{};
     std::string name;
+    std::string label;   // the name it is chosen by, among `usable`
     std::string driver;  // "NVIDIA 566.36 (driver version 0x...), Vulkan 1.3.280, loader 1.3.296"
     std::vector<std::string> layers;  // the Vulkan layers offered here, other programs' overlays named as such (the log's)
     // Optional features, enabled where the device has them (the renderer
@@ -106,7 +116,10 @@ struct Gpu {
             if (takes_samples(s)) most = s;
         return most;
     }
-    // Every device here that could draw (the settings menu offers them).
+    // The processor draws (no graphics driver, a virtual machine): it works, slowly.
+    bool software() const { return properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU; }
+    // Every device here that could draw (the settings menu offers them), by what tells them apart: two
+    // of one name are "X" and "X (2)" (card_choice.hpp).
     std::vector<std::string> usable;
 
     // `instance_extensions`: what the window system needs (none when headless).
@@ -116,7 +129,7 @@ struct Gpu {
                       VkSurfaceKHR* surface_out = nullptr);
     void destroy();
 
-    // The device to use when it's there (by its name; empty: the best one).
+    // The device to use when it's there (by its label in `usable`; empty: the best one).
     // Set before create.
     static void prefer(const std::string& name);
 

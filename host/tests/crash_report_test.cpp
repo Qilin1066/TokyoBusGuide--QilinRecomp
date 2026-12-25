@@ -1,12 +1,17 @@
 // What a crash says (crash_report.hpp), each crash in a child process whose messages are read here;
-// the system's request to end (quit_request.hpp), a start that never showed its picture
+// what is being written then (writes_under_way.hpp), the system's request to end (quit_request.hpp;
+// Windows' messages go to this program's own hidden window only), a start that never showed its picture
 // (start_mark.hpp) and memory refused (short_memory.hpp). Nothing is shown: the messages go to a
 // pipe, and no box comes then.
 #include "qilin/host/crash_report.hpp"
+#include "qilin/host/file_writer.hpp"
 #include "qilin/host/quit_request.hpp"
 #include "qilin/host/short_memory.hpp"
 #include "qilin/host/start_mark.hpp"
+#include "qilin/host/writes_under_way.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -32,6 +37,19 @@
 
 namespace host = qilin::host;
 
+// The address and thread sanitizers bring an operator new of their own, which ends the process at a
+// size nothing could serve instead of throwing: that request is left out under them.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define QILIN_TEST_SANITIZED_NEW 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define QILIN_TEST_SANITIZED_NEW 1
+#endif
+#endif
+#ifndef QILIN_TEST_SANITIZED_NEW
+#define QILIN_TEST_SANITIZED_NEW 0
+#endif
+
 namespace {
 int failures = 0;
 void check(bool ok, const char* what) {
@@ -51,6 +69,7 @@ LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
     std::fprintf(stderr, "crashed: %s\n", what);
     host::show_stop_reason("test", what);  // (nothing: the messages go to a pipe)
     std::fflush(stderr);
+    host::settle_writes();
     std::_Exit(70);
 }
 void stopped(const char* what) { std::fprintf(stderr, "stopped: %s\n", what); }
@@ -63,6 +82,7 @@ void crashed(int number, siginfo_t* info, void* context) {
     (void)!write(2, "crashed: ", 9);
     (void)!write(2, what, std::strlen(what));
     (void)!write(2, "\n", 1);
+    host::settle_writes();
     host::end_with_signal(number);
 }
 #endif
@@ -82,6 +102,12 @@ int child(const char* mode) {
 #endif
     g_crash_again = std::strcmp(mode, "again") == 0;
     if (std::strcmp(mode, "abort") == 0) std::abort();
+    if (std::strcmp(mode, "saving") == 0)
+        host::file_writer().post([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            std::fputs("the save is written\n", stderr);
+            std::fflush(stderr);
+        });
     *g_nowhere = 1;
     return 0;
 }
@@ -115,6 +141,9 @@ void crashes(const std::string& program) {
     const std::string aborted = run(program, "abort", clean);
     std::printf("%s", aborted.c_str());
     check(!clean && has(aborted, "an abort"), "an abort is reported");
+    const std::string saving = run(program, "saving", clean);
+    std::printf("%s", saving.c_str());
+    check(!clean && has(saving, "crashed: ") && has(saving, "the save is written"), "a crash waits for the save another thread is writing");
     const std::string again = run(program, "again", clean);
 #if defined(_WIN32)
     check(!clean, "a crash inside the report ends the program");  // (the system's doing: no filter is asked twice)
@@ -136,6 +165,88 @@ void quitting() {
     check(host::quit_requested(&soon) && !soon, "the system's request is counted, and the program goes on");
     host::request_quit(true);
     check(host::quit_requested(&soon) && soon, "one that ends it soon");
+}
+
+using Clock = std::chrono::steady_clock;
+long long ms_since(Clock::time_point start) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+}
+
+void writes() {
+    using std::chrono::milliseconds;
+    check(host::settle_writes(), "nothing is being written");
+    host::write_posted();
+    auto start = Clock::now();
+    check(!host::settle_writes(milliseconds(200)) && ms_since(start) >= 190 && ms_since(start) < 2000, "a write that never ends is waited for no longer than the limit");
+    {
+        const host::WriteRunning running;
+        start = Clock::now();
+        check(!host::settle_writes(milliseconds(5000)) && ms_since(start) < 2000, "the thread that crashed while it wrote doesn't wait for itself");
+    }
+    check(host::settle_writes(), "and nothing is left after it");
+}
+
+// Windows signing out: its messages, sent to this program's own hidden window and to nothing else.
+void session_end() {
+    using std::chrono::milliseconds;
+#if defined(_WIN32)
+    const auto window_there = [] {
+        for (int k = 0; k < 400 && !host::session_window(); ++k) Sleep(5);
+        return static_cast<HWND>(host::session_window());
+    };
+    // Refused: the class's name is taken.
+    WNDCLASSW taken{};
+    taken.lpfnWndProc = DefWindowProcW;
+    taken.hInstance = GetModuleHandleW(nullptr);
+    taken.lpszClassName = L"QilinSessionEnd";
+    check(RegisterClassW(&taken) != 0, "(the window's class is taken)");
+    host::watch_session_end();
+    host::quit_done();
+    check(!host::session_window() && !host::quit_requested(), "a window that can't be made: the program goes on");
+    UnregisterClassW(taken.lpszClassName, taken.hInstance);
+
+    host::watch_session_end(milliseconds(300));
+    HWND window = window_there();
+    DWORD process = 0;
+    const DWORD thread = window ? GetWindowThreadProcessId(window, &process) : 0;
+    check(window && process == GetCurrentProcessId() && thread != GetCurrentThreadId(), "the hidden window is there, on a thread of its own");
+    if (!window || process != GetCurrentProcessId()) return;
+    check(!IsWindowVisible(window) && GetAncestor(window, GA_PARENT) == GetDesktopWindow(), "not shown, and top-level");
+    check(SendMessageW(window, WM_QUERYENDSESSION, 0, 0) == TRUE && !host::quit_requested(), "asked whether the session may end: yes, and the game goes on");
+    SendMessageW(window, WM_ENDSESSION, FALSE, 0);
+    SendMessageW(window, WM_CLOSE, 0, 0);
+    check(!host::quit_requested() && IsWindow(window), "a cancelled sign-out leaves the game running");
+    auto start = Clock::now();
+    SendMessageW(window, WM_ENDSESSION, TRUE, 0);
+    const long long waited = ms_since(start);
+    bool soon = false;
+    check(host::quit_requested(&soon) && soon, "the session ends: the ordinary quit is asked for");
+    check(waited >= 290 && waited < 2000, "a program that doesn't answer is waited for no longer than the limit");
+    host::quit_done();
+    check(!IsWindow(window) && !host::session_window(), "the window goes at the end");
+
+    host::watch_session_end(milliseconds(20000));
+    window = window_there();
+    if (!window) return check(false, "a second window");
+    start = Clock::now();
+    std::atomic<long long> let_go{-1};
+    std::thread system([&] {
+        SendMessageW(window, WM_ENDSESSION, TRUE, 0);
+        let_go = ms_since(start);
+    });
+    std::this_thread::sleep_for(milliseconds(300));
+    check(let_go < 0, "the system is held while the game saves");
+    const auto done = Clock::now();
+    host::quit_done();
+    check(ms_since(done) < 900, "the end doesn't wait for the window that waits for it");
+    system.join();
+    check(let_go >= 290 && let_go < 5000, "and let go once the saves are on the disk");
+    host::quit_done();  // (twice: nothing)
+#else
+    host::watch_session_end(milliseconds(1));
+    host::quit_done();
+    check(!host::session_window() && !host::quit_requested(), "no such window outside Windows");
+#endif
 }
 
 void set_variable(const char* name, const char* value) {
@@ -173,6 +284,7 @@ void starts() {
 void memory() {
     host::watch_memory();
     const host::MayFail may_fail;
+#if !QILIN_TEST_SANITIZED_NEW
     volatile std::size_t too_much = std::size_t(1) << (sizeof(std::size_t) * 8 - 2);
     bool refused = false;
     try {
@@ -181,16 +293,26 @@ void memory() {
         refused = true;
     }
     check(refused, "an allocation nothing could serve is refused, without a wait where it may be");
+#endif
     std::thread thread = host::needed_thread([] {});
     thread.join();
 }
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 3 && std::strcmp(argv[1], "--child") == 0) return child(argv[2]);
+    if (argc == 3 && std::strcmp(argv[1], "--child") == 0) {
+        if (std::strcmp(argv[2], "session") != 0) return child(argv[2]);
+        session_end();
+        return failures ? 1 : 0;
+    }
     crashes(argv[0]);
     starts();
     memory();
+    writes();
+    bool clean = false;  // (a program of its own: what it is asked can't be taken back)
+    const std::string session = run(argv[0], "session", clean);
+    std::printf("%s", session.c_str());
+    check(clean, "the session's end");
     quitting();
     return failures ? 1 : 0;
 }

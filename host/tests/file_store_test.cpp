@@ -201,6 +201,30 @@ int main() {
     }
     check(io::atomic_write(copy, "") && io::read_file(copy, bytes) && bytes.empty(), "empty files");
     {
+        // A save or a settings file copied from a disc or an archive can keep a read-only mark:
+        // written all the same (on Windows every later write of it failed).
+        const auto marked = dir / "read-only.bin", staged = dir / "staged.bin";
+        const auto mark = [&] {
+            fs::permissions(marked, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove);
+        };
+        check(io::atomic_write(marked, "old"), "a file to mark");
+        mark();
+        check(io::atomic_write(marked, "new") && io::read_file(marked, bytes) && bytes == "new", "a read-only file is replaced");
+        check(io::atomic_write(staged, "staged"), "a staged file");
+        mark();
+        check(io::atomic_replace_staged(staged, marked) && io::read_file(marked, bytes) && bytes == "staged", "by a staged one too");
+#ifdef _WIN32
+        mark();
+        const uint8_t whole[6] = {'S', 't', 'a', 'g', 'e', 'd'};
+        check(io::write_range(marked, whole, sizeof whole, 0, 1) && io::read_file(marked, bytes) && bytes == "Staged", "and written in place");
+        mark();
+        check(!io::atomic_create(marked, [](std::FILE*) { return true; }) && (GetFileAttributesW(marked.c_str()) & FILE_ATTRIBUTE_READONLY),
+              "a file that must not be replaced keeps its mark");
+        fs::permissions(marked, fs::perms::owner_write, fs::perm_options::add);
+#endif
+        fs::remove(marked);
+    }
+    {
         auto parent = dir;
 #ifdef _WIN32
         const auto native = parent.native();

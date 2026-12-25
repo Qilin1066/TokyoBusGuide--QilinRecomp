@@ -64,6 +64,22 @@ void header_checks() {
     other = p;
     other.deviceID = 0x1b07;
     expect(pc::payload(other, view(file)).empty(), "another device's refused");
+
+    // Two cards in one computer have a file each.
+    namespace fs = std::filesystem;
+    const fs::path at = fs::temp_directory_path() /
+                        ("qilin-pipeline-file-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".bin");
+    constexpr std::string_view magic = "QHPCACHE";
+    expect(pc::own_file(p, at, magic) == at, "no file yet: the plain name");
+    write(at, {file.begin(), file.end()});
+    expect(pc::own_file(p, at, magic) == at, "this card's own: the plain name");
+    char suffix[24];
+    std::snprintf(suffix, sizeof suffix, "-%04x-1b07.bin", unsigned(p.vendorID));
+    expect(pc::own_file(other, at, magic) == at.parent_path() / (at.stem().string() + suffix), "another card's: one of its own");
+    write(at, {1, 2, 3});
+    expect(pc::own_file(other, at, magic) == at, "a damaged one is written over");
+    std::error_code ignored;
+    fs::remove(at, ignored);
 }
 
 bool vulkan_13_device() {

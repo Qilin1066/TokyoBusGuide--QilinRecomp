@@ -18,6 +18,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "qilin/host/vulkan.hpp"
@@ -33,6 +34,11 @@ std::string file_bytes(const VkPhysicalDeviceProperties& p, std::span<const uint
 // The driver's data in a file's bytes, if its header names device `p` and its driver and the data is whole; empty
 // otherwise.
 std::span<const uint8_t> payload(const VkPhysicalDeviceProperties& p, std::span<const uint8_t> file);
+// The file to use for device `p`: `file`, or where the header there names another card (`magic`: what its
+// format starts with, then a version, the vendor and the device), one beside it named for this card,
+// "pipelines-10de-2684.bin". Two cards in one computer else threw each other's away at every change, and
+// the first start's stutter came back. The same card's other driver writes over its own.
+std::filesystem::path own_file(const VkPhysicalDeviceProperties& p, const std::filesystem::path& file, std::string_view magic);
 }  // namespace pipeline_cache
 
 class PipelineCache {

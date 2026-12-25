@@ -38,6 +38,9 @@ int main() {
     check(!cache::append(bad_path, "bad") && read(path) == "newtail",
           "a journal path with an embedded NUL does not append to the file before it");
     check(cache::write(path, "newtail"), "restore the fixture after checking invalid paths");
+    // (Copied from a disc or an archive, a file keeps its read-only mark.)
+    fs::permissions(path, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove, ec);
+    check(cache::write(path, "newtail") && read(path) == "newtail", "a read-only cache is replaced");
     check(fs::create_directory(blocked), "create blocked destination");
     check(!cache::write(blocked, "bad") && !cache::append(blocked, "bad") && fs::is_directory(blocked),
           "failed writes preserve their destination");
@@ -69,12 +72,17 @@ int main() {
     {
         // What a process that ended in the middle of a write left behind goes at the next write; one
         // being written now by another copy stays.
-        const auto old_one = root / ".qilin.tmp.cache.1-2-3", new_one = root / ".qilin.tmp.cache.4-5-6";
+        const auto old_one = root / ".qilin.tmp.cache.12.3", new_one = root / ".qilin.tmp.cache.45.6",
+                   other = root / ".qilin.tmp.cache.notes.txt";
         std::ofstream(old_one) << "old";
         std::ofstream(new_one) << "new";
+        std::ofstream(other) << "the player's";
         fs::last_write_time(old_one, fs::file_time_type::clock::now() - std::chrono::hours(1), ec);
+        fs::last_write_time(other, fs::file_time_type::clock::now() - std::chrono::hours(1), ec);
         check(cache::write(path, "tidy") && !fs::exists(old_one) && fs::exists(new_one), "old temporaries are removed, new ones kept");
+        check(fs::exists(other), "and a file only named alike is left alone");
         fs::remove(new_one, ec);
+        fs::remove(other, ec);
     }
     for (const auto& entry : fs::directory_iterator(root))
         check(entry.path().filename().native().find(fs::path(".tmp.").native()) == fs::path::string_type::npos, "no temporary files remain");

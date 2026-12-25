@@ -109,21 +109,35 @@ enum class WriteResult { failed, written, already_exists };
 bool publish_windows(const std::filesystem::path& source, const std::filesystem::path& destination,
                      bool replace) {
     const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
+    // A read-only file in the way (a save or settings file copied from a disc, an archive or another
+    // PC keeps the attribute) is replaced as elsewhere, where a rename doesn't ask the file it
+    // replaces: here every later write of that file failed. Its attribute is put back if the
+    // replacement still fails. (From Wii Party's.)
+    DWORD cleared = 0;
+    const auto refused = [&](DWORD error) {
+        if (cleared) (void)SetFileAttributesW(destination.c_str(), cleared);
+        SetLastError(error);
+        return false;
+    };
     // Indexers and sync clients can briefly hold either file without delete sharing.
     for (int tries = 0;; ++tries) {
         if (MoveFileExW(source.c_str(), destination.c_str(), flags)) return true;
         const DWORD error = GetLastError();
         if (tries == 50 ||
             (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION))
-            return false;
+            return refused(error);
         const DWORD attributes = GetFileAttributesW(destination.c_str());
-        const bool can_retry = attributes == INVALID_FILE_ATTRIBUTES
-            ? GetLastError() == ERROR_FILE_NOT_FOUND
-            : replace && !(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY));
-        if (!can_retry) {
-            SetLastError(error);
-            return false;
+        const bool gone = attributes == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
+        if (replace && !cleared && error == ERROR_ACCESS_DENIED && attributes != INVALID_FILE_ATTRIBUTES &&
+            (attributes & FILE_ATTRIBUTE_READONLY) && !(attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+            SetFileAttributesW(destination.c_str(), attributes & ~DWORD{FILE_ATTRIBUTE_READONLY})) {
+            cleared = attributes;
+            continue;
         }
+        const bool can_retry = attributes == INVALID_FILE_ATTRIBUTES
+            ? gone
+            : replace && !(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY));
+        if (!can_retry) return refused(error);
         Sleep(10);
     }
 }
@@ -242,7 +256,7 @@ std::FILE* open_existing_range(const std::filesystem::path& destination, bool& m
                             error != ERROR_DELETE_PENDING))
             return nullptr;
         if (error == ERROR_ACCESS_DENIED) {
-            // Also a folder or a read-only file, which waiting doesn't change. A file
+            // Also a folder, which waiting doesn't change, or a read-only file. A file
             // deleted while something still holds it open (delete pending) fails with
             // ERROR_ACCESS_DENIED both here and in GetFileAttributesW until its last
             // handle closes; then it is gone, and the next try finds it missing.
@@ -252,8 +266,13 @@ std::FILE* open_existing_range(const std::filesystem::path& destination, bool& m
                 if (why != ERROR_FILE_NOT_FOUND && why != ERROR_PATH_NOT_FOUND && why != ERROR_ACCESS_DENIED &&
                     why != ERROR_DELETE_PENDING)
                     return nullptr;
-            } else if ((attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)) != 0) {
+            } else if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
                 return nullptr;
+            } else if ((attributes & FILE_ATTRIBUTE_READONLY) != 0) {
+                // (A memory card copied from a disc or an archive: taken as a replacement takes it,
+                // publish_windows. No save to it ever reached the disk.)
+                if (!SetFileAttributesW(destination.c_str(), attributes & ~DWORD{FILE_ATTRIBUTE_READONLY})) return nullptr;
+                continue;
             }
         }
         Sleep(10);

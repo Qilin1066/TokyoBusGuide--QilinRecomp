@@ -16,7 +16,9 @@ void main() {
     // The frame's pixels per window pixel, across and down (uv runs 0..1 over the picture's place).
     const vec2 size = vec2(textureSize(frame, 0));
     const vec2 texels = abs(vec2(dFdx(uv.x), dFdy(uv.y))) * size;
-    if (texels.x <= 1.0 && texels.y <= 1.0) {
+    // (A hair over 1 is still 1:1: the derivatives round, and the average of one tap blurred a picture shown
+    // at its own size through the power curve and back.)
+    if (texels.x <= 1.001 && texels.y <= 1.001) {
         colour = vec4(textureLod(frame, uv, 0.0).rgb, 1.0);
         return;
     }

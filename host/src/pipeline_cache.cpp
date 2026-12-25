@@ -3,8 +3,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <exception>
+#include <fstream>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -89,6 +92,21 @@ std::span<const uint8_t> payload(const VkPhysicalDeviceProperties& p, std::span<
     return data;
 }
 
+std::filesystem::path own_file(const VkPhysicalDeviceProperties& p, const std::filesystem::path& file, std::string_view magic) {
+    std::ifstream input(file, std::ios::binary);
+    std::string head(magic.size() + 12, '\0');
+    if (file.empty() || !input.read(head.data(), static_cast<std::streamsize>(head.size())) || !std::string_view(head).starts_with(magic)) return file;
+    uint32_t there[3];  // version, vendor, device
+    std::memcpy(there, head.data() + magic.size(), sizeof there);
+    if (there[1] == p.vendorID && there[2] == p.deviceID) return file;
+    char card[24];
+    std::snprintf(card, sizeof card, "-%04x-%04x", static_cast<unsigned>(p.vendorID), static_cast<unsigned>(p.deviceID));
+    auto name = file.stem();
+    name += card;
+    name += file.extension();
+    return file.parent_path() / name;
+}
+
 }  // namespace pipeline_cache
 
 namespace {
@@ -112,6 +130,7 @@ PipelineCache::PipelineCache(const Gpu& gpu, std::filesystem::path file, std::ch
     check(vkCreatePipelineCache(gpu_.device, &ci, nullptr, &cache_), "vkCreatePipelineCache");
     if (file_.empty()) return;
     try {
+        file_ = pipeline_cache::own_file(gpu_.properties, file_, {pipeline_cache::kMagic, sizeof pipeline_cache::kMagic});
         std::string bytes;
         (void)read_file(file_, bytes, nullptr, pipeline_cache::kHeaderBytes + pipeline_cache::kMaxPayloadBytes);
         const auto contents = std::span(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());

@@ -488,6 +488,14 @@ int main() {
         const auto refused = d.take_present_stats();
         make(refused.uploads == 1 && refused.smaa_passes == 0, "a picture without the effect there is no memory for");
         Image::refuse_for_test(0, 0);
+        // The driver without memory for a frame's work twice (pretended): shown all the same.
+        d.set_picture({});
+        qilin::host::refuse_submits_for_test(2);
+        d.present(12, 6, small.data(), 2.0f, 6);
+        qilin::host::refuse_submits_for_test(0);
+        const std::vector<uint8_t> shown = d.read_back();
+        make(d.take_present_stats().uploads == 1 && std::any_of(shown.begin(), shown.end(), [](uint8_t v) { return v == 200; }),
+             "a submission refused for want of memory is tried again");
     }
     if (!qilin::host::Gpu::overlay_layer("VK_LAYER_VALVE_steam_overlay_64") || qilin::host::Gpu::overlay_layer("VK_LAYER_KHRONOS_validation")) {
         std::puts("vktest: which Vulkan layers are other programs' overlays");
