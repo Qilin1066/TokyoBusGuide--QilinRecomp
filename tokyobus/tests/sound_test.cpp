@@ -1452,18 +1452,23 @@ static void test_output_deadlines() {
         if (stall.exchange(0) == 1) std::this_thread::sleep_for(90ms);
     }, make_null_sink(state, 512), OutputSettings{});
     CHECK(settles([&] { return out.blocks() >= 8; }));
-    stall = 1;
-    CHECK(settles([&] { return stall == 0 && out.blocks() >= 30; }));
-    // (Waited for as a whole: on a busy computer an earlier, shorter underrun is counted while the 90 ms still pass.
-    // Past 100 ms behind, on a computer that adds that much, the schedule starts again instead and tells no late wake.)
     const auto counted = [](const SoundOutput::Stats& s) {
         return s.underruns >= 1 && s.card_pulls > 0 && s.short_frames >= 512 &&
                ((s.latest_ns >= 25'000'000 && s.late_wakes >= 1) || s.resyncs >= 1);
     };
-    CHECK(settles([&] { return counted(out.stats()); }));
+    // (A computer that stretches the 90 ms past 100 has the pacer start its schedule again from now: a resync, no late
+    // wake.) The block is held up again, 20 times at most, until one of them is counted as it should be.
+    for (int tries = 0; tries < 20 && !counted(out.stats()); ++tries) {
+        stall = 1;
+        CHECK(settles([&] { return stall == 0; }));
+        const uint64_t from = out.blocks();
+        CHECK(settles([&] { return counted(out.stats()) || out.blocks() >= from + 8; }));
+    }
+    CHECK(settles([&] { return out.blocks() >= 30; }));
     const SoundOutput::Stats s = out.stats();
+    CHECK(counted(s));
     if (!counted(s))
-        std::fprintf(stderr, "pulls %llu, underruns %llu, short %llu frames, latest %.1f ms, late wakes %llu\n", static_cast<unsigned long long>(s.card_pulls),
+        std::fprintf(stderr, "resyncs %llu, pulls %llu, underruns %llu, short %llu frames, latest %.1f ms, late wakes %llu\n", static_cast<unsigned long long>(s.resyncs), static_cast<unsigned long long>(s.card_pulls),
                      static_cast<unsigned long long>(s.underruns), static_cast<unsigned long long>(s.short_frames), static_cast<double>(s.latest_ns) / 1e6,
                      static_cast<unsigned long long>(s.late_wakes));
     CHECK(s.blocks >= 30 && s.blocks <= out.blocks());

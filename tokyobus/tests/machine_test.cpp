@@ -264,9 +264,10 @@ void alarm_handler(Cpu& c) {
     c.gpr[2].d[0] = 0;
 }
 
-// The handler a spinning loop waits for (SBUS): counts its calls in a word.
+// The handler a spinning loop waits for (SBUS): counts its calls (atomically: the clock thread may run it, lent, beside the loop).
+std::atomic<uint32_t> g_spin_count{0};
 void spin_handler(Cpu& c) {
-    put32(kParam + 0x500, get32(kParam + 0x500) + 1);
+    g_spin_count.fetch_add(1, std::memory_order_relaxed);
     c.gpr[2].d[0] = 0;
 }
 
@@ -362,47 +363,47 @@ void main_thread(Cpu& c) {
     sys(c, 0x15, intc::kVblankStart);  // DisableIntc
     sys(c, 0x11, intc::kVblankStart, static_cast<uint32_t>(h));
 
-    // A loop with no kernel call or hardware access (a lifted loop's back-edge check alone) spinning on a word a
-    // handler writes: the handler runs at the loop's back-edge, counted by its address, and not lent by the clock
+    // A loop with no kernel call or hardware access (a lifted loop's back-edge check alone) spinning on a count a
+    // handler keeps: the handler runs at the loop's back-edge, counted by its address, and not lent by the clock
     // thread 0.3 ms on. With the guest's interrupts off it waits (the back-edges unchecked) until EI.
     {
         namespace ee = qilin::rt::ee;
         kernel::set_interrupts_enabled(true);  // (ei: test_eret leaves them off for the rest)
-        put32(kParam + 0x500, 0);
+        g_spin_count.store(0, std::memory_order_relaxed);
         const int32_t sh = sys(c, 0x10, intc::kSbus, 0x00300500, 0, 0);  // AddIntcHandler
         CHECK(sh > 0);
         sys(c, 0x14, intc::kSbus);  // EnableIntc
         const auto spin = [&](int64_t ns) {
             const int64_t until = now_ns() + ns;
-            while (get32(kParam + 0x500) == 0 && now_ns() < until) ee::back_edge(c, 0x00300604);
+            while (g_spin_count.load(std::memory_order_relaxed) == 0 && now_ns() < until) ee::back_edge(c, 0x00300604);
         };
         const kernel::Stats before = kernel::stats();
         intc::raise(intc::kSbus);
         CHECK(ee::g_attention.load() != 0);
         spin(2'000'000'000);
         const kernel::Stats after = kernel::stats();
-        CHECK(get32(kParam + 0x500) == 1);
+        CHECK(g_spin_count.load(std::memory_order_relaxed) == 1);
         CHECK(after.loop_delivered == before.loop_delivered + 1);
         CHECK(after.loops[0].pc == 0x00300604 && after.loops[0].n == after.loop_delivered);
         CHECK(ee::g_attention.load() == 0);  // nothing left: the loop runs on unchecked
         kernel::set_interrupts_enabled(false);
-        put32(kParam + 0x500, 0);
+        g_spin_count.store(0, std::memory_order_relaxed);
         intc::raise(intc::kSbus);
         CHECK(ee::g_attention.load() == 0);
         spin(1'000'000);  // a millisecond: nothing taken (nor lent: the guest's interrupts are off)
-        CHECK(get32(kParam + 0x500) == 0);
+        CHECK(g_spin_count.load(std::memory_order_relaxed) == 0);
         kernel::set_interrupts_enabled(true);
         CHECK(ee::g_attention.load() != 0);
         spin(2'000'000'000);
-        CHECK(get32(kParam + 0x500) == 1);
+        CHECK(g_spin_count.load(std::memory_order_relaxed) == 1);
         // Switched off (TOKYOBUS_LOOP_CHECKS=0): a raise leaves the word clear, and the clock thread lends it.
         kernel::set_loop_checks(false);
-        put32(kParam + 0x500, 0);
+        g_spin_count.store(0, std::memory_order_relaxed);
         const uint64_t lent = kernel::stats().lent;
         intc::raise(intc::kSbus);
         CHECK(ee::g_attention.load() == 0);
         spin(2'000'000'000);
-        CHECK(get32(kParam + 0x500) == 1 && kernel::stats().lent > lent);
+        CHECK(g_spin_count.load(std::memory_order_relaxed) == 1 && kernel::stats().lent > lent);
         kernel::set_loop_checks(true);
         sys(c, 0x15, intc::kSbus);  // DisableIntc
         sys(c, 0x11, intc::kSbus, static_cast<uint32_t>(sh));  // RemoveIntcHandler
