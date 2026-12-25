@@ -11,6 +11,8 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -211,6 +213,10 @@ struct GsVk::Impl {
     LocalMemory& mem;
     GsVk& self;
     unsigned scale = 1;
+    // The render resolution asked for (0: none yet) and the most of it there was graphics memory for; asking for
+    // another one tries again from the top.
+    unsigned scale_asked = 0, scale_most = 4;
+    bool short_said = false;  // "graphics memory is short", once a run
     uint64_t use_clock = 0;
 
     VkDescriptorSetLayout prim_dsl = VK_NULL_HANDLE, comp_dsl = VK_NULL_HANDLE;
@@ -251,6 +257,8 @@ struct GsVk::Impl {
     unsigned out_idx = 0;
     uint32_t shown_w = 0, shown_h = 0;  // the last picture's size (1x): black at it while both circuits are off
     bool dummy_ready = false;
+
+    Tex* tex_kept = nullptr;  // the texture of the draw being set up
 
     BatchKey batch{};
     std::vector<GpuVertex> verts;
@@ -300,21 +308,44 @@ struct GsVk::Impl {
         s.dead_samplers.clear();
     }
 
+    // The slot's commands to the queue. On Windows a submission is where a card another program has filled says so: what
+    // it draws with doesn't fit all at once. Nothing of it has run then, and it may go through once the work before it
+    // is done, or in a moment: tried again for three seconds (the game ended at the first refusal).
+    void queue_submit(Slot& s) {
+        constexpr int kTries = 60;
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &s.cb;
+        const auto once = [&] {
+            std::unique_lock<std::mutex> l;
+            if (self.queue_lock) l = std::unique_lock(*self.queue_lock);
+            return vkQueueSubmit(gpu.queue, 1, &si, s.fence);
+        };
+        VkResult r = once();
+        for (int k = 0; (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) && k < kTries; ++k) {
+            if (k == 0) {
+                qilin::rt::log("GS (Vulkan): %s has no memory for this work just now: trying again for %d seconds",
+                               gpu.name.c_str(), kTries / 20);
+                for (Slot& o : slots)
+                    if (&o != &s && o.submitted) {
+                        qilin::host::wait_fence(gpu.device, o.fence, "the game's drawing");
+                        retire_slot(o);  // (what only that work still used: its memory goes back)
+                    }
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            r = once();
+        }
+        check(r, "vkQueueSubmit");
+    }
+
     // Submit what is recorded; `wait`: until it is done. Moves to the next slot (waiting for its last use).
     void submit(bool wait) {
         end_rendering();
         Slot& s = slots[cur];
         if (recording) {
             check(vkEndCommandBuffer(s.cb), "vkEndCommandBuffer");
-            VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-            si.commandBufferCount = 1;
-            si.pCommandBuffers = &s.cb;
-            if (self.queue_lock) {
-                std::lock_guard<std::mutex> l(*self.queue_lock);
-                check(vkQueueSubmit(gpu.queue, 1, &si, s.fence), "vkQueueSubmit");
-            } else {
-                check(vkQueueSubmit(gpu.queue, 1, &si, s.fence), "vkQueueSubmit");
-            }
+            queue_submit(s);
             s.submitted = true;
             recording = false;
         }
@@ -370,13 +401,80 @@ struct GsVk::Impl {
         vkCmdPipelineBarrier2(cb(), &d);
     }
 
-    Image new_image(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage, uint32_t levels = 1) {
+    // An image in GENERAL, or none (Image::image null) where the graphics card has no memory for it even after what can
+    // be spared went (free_spares): the caller does without it or asks for less (lower_scale). `shared`: its memory may be
+    // a range of a block shared with other images (the textures', of which there are hundreds: a card allows only so
+    // many allocations). `layout`: false leaves it UNDEFINED.
+    Image new_image(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage, uint32_t levels = 1, bool shared = false,
+                    bool layout = true) {
         flush();
         end_rendering();
-        Image im = Image::create(gpu, w, h, f, usage, levels);
-        qilin::host::transition(cb(), im.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-                                f == kDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
+        Image im;
+        if (!Image::try_create(im, gpu, w, h, f, usage, levels, 1, shared)) {
+            free_spares();
+            if (!Image::try_create(im, gpu, w, h, f, usage, levels, 1, shared)) return {};
+        }
+        if (layout)
+            qilin::host::transition(cb(), im.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                                    f == kDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
         return im;
+    }
+
+    // What is dropped so far destroyed now, not when its slot comes round: everything recorded submitted and waited for.
+    void destroy_dropped() {
+        end_rendering();
+        (void)cb();  // (so that there is a submission: its fence is behind the display's use of the pictures too)
+        submit(true);   // to the other slot, whose own dropped images go,
+        submit(false);  // and back to this one, whose go now
+    }
+
+    // Graphics memory is short: what can be made again goes (the textures not used by the draw being set up, the texture
+    // packs' replacements, the targets' upload stages). The targets hold the picture and stay.
+    void free_spares() {
+        for (auto& t : textures) {
+            if (t.get() == tex_kept) continue;
+            if (!t->img.image && !t->rep.image) continue;
+            forget(*t);
+        }
+        for (auto& t : targets) drop(t->stage);
+        destroy_dropped();
+    }
+
+    // A texture's entry emptied: decoded again when the game next draws with it.
+    void forget(Tex& t) {
+        unindex(t);
+        drop(t.img);
+        drop(t.rep);
+        t.key = ~uint64_t(0);
+        t.pack.clear();
+        t.pack_gen = 0;
+        t.redo = false;
+    }
+    void unindex(Tex& t) {
+        if (t.key == ~uint64_t(0)) return;
+        const auto range = tex_index.equal_range(tex_index_key(t.key, t.texa, t.clut));
+        for (auto it = range.first; it != range.second; ++it)
+            if (it->second == &t) { tex_index.erase(it); break; }
+    }
+
+    // The render resolution asked for, or the most of it there was memory for since it was asked.
+    void set_scale(unsigned want) {
+        if (want != scale_asked) scale_asked = want, scale_most = 4;
+        if (const unsigned s = std::min(want, scale_most); s != scale) rescale(s);
+    }
+
+    // No memory for something the picture needs, with every spare gone: every target at the next lower resolution, what
+    // they hold kept (through local memory). At the game's own there is nothing left to give up: the game ends, said.
+    void lower_scale() {
+        if (scale <= 1) check(VK_ERROR_OUT_OF_DEVICE_MEMORY, "the game's picture at its own resolution");
+        const unsigned next = scale - 1;
+        qilin::rt::log("GS (Vulkan): %s has no memory for the picture at %ux: drawn at %ux from here (choose the render "
+                       "resolution again in the settings, F1, to try the higher one)", gpu.name.c_str(), scale, next);
+        if (!scale_asked) scale_asked = scale;
+        scale_most = next;
+        self.lowered_.store(next, std::memory_order_relaxed);
+        rescale(next);
+        destroy_dropped();
     }
     void drop(Image& im) {
         if (im.image) slots[cur].dead_images.push_back(im);
@@ -519,6 +617,7 @@ struct GsVk::Impl {
         comp_pipe = make_pipeline(full_vert, comp_frag, comp_layout, nullptr, nullptr, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
                                   false, VK_COMPARE_OP_ALWAYS, false, nullptr, 0xF, false);
         dummy = new_image(1, 1, kColor, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        if (!dummy.image) check(VK_ERROR_OUT_OF_DEVICE_MEMORY, "the renderer's first image");
         VkClearColorValue zero{};
         VkImageSubresourceRange rr{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb(), dummy.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rr);
@@ -529,7 +628,7 @@ struct GsVk::Impl {
         submit(true);
         for (unsigned i = 0; i < kSlots; ++i) {
             Slot& s = slots[i];
-            if (s.submitted) vkWaitForFences(gpu.device, 1, &s.fence, VK_TRUE, UINT64_MAX);
+            if (s.submitted) qilin::host::wait_fence(gpu.device, s.fence, "the game's last drawing");
         }
         vkDeviceWaitIdle(gpu.device);
         for (auto& t : targets) { t->img.destroy(gpu); t->copy.destroy(gpu); t->stage.destroy(gpu); }
@@ -817,17 +916,19 @@ struct GsVk::Impl {
     void upload(Target& t, const std::vector<uint32_t>& pages) {
         flush();
         end_rendering();
-        const uint32_t s = t.depth ? scale : 1;  // depth is widened here; colour by a blit
-        VkDeviceSize total = 0;
-        for (uint32_t i : pages) {
-            Rect r = t.page_rect(i);
-            total += VkDeviceSize(r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1) * s * s * 4;
-        }
         if (scale > 1 && !t.depth && !t.stage.image)
             // (Sampled too, though only blitted: every Image gets a view, and a view of a transfer-only image is
             // invalid, VUID-VkImageViewCreateInfo-image-04441.)
             t.stage = new_image(t.w, t.h, kColor,
                                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        // Colour is widened by a blit from the stage; depth, and colour where there was no memory for a stage, here.
+        const bool blit = scale > 1 && !t.depth && t.stage.image;
+        const uint32_t s = blit ? 1 : scale;
+        VkDeviceSize total = 0;
+        for (uint32_t i : pages) {
+            Rect r = t.page_rect(i);
+            total += VkDeviceSize(r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1) * s * s * 4;
+        }
         VkDeviceSize base = alloc(total), off = base;
         std::vector<VkBufferImageCopy> regions;
         std::vector<VkImageBlit> blits;
@@ -839,14 +940,14 @@ struct GsVk::Impl {
                 for (uint32_t x = 0; x < w; ++x) {
                     uint32_t v = mem.read(t.layout, t.bp, t.fbw, uint32_t(r.x0) + x, uint32_t(r.y0) + y);
                     if (t.depth) {
-                        float f = static_cast<float>(double(v & t.zmask) * kZScale);
-                        for (uint32_t yy = 0; yy < s; ++yy)
-                            for (uint32_t xx = 0; xx < s; ++xx)
-                                std::memcpy(dst + ((size_t(y * s + yy) * w * s) + x * s + xx) * 4, &f, 4);
-                    } else {
-                        if (psm_bits(t.layout) == 16) v = widen16(v);
-                        std::memcpy(dst + (size_t(y) * w + x) * 4, &v, 4);
+                        const float f = static_cast<float>(double(v & t.zmask) * kZScale);
+                        std::memcpy(&v, &f, 4);
+                    } else if (psm_bits(t.layout) == 16) {
+                        v = widen16(v);
                     }
+                    for (uint32_t yy = 0; yy < s; ++yy)
+                        for (uint32_t xx = 0; xx < s; ++xx)
+                            std::memcpy(dst + ((size_t(y * s + yy) * w * s) + x * s + xx) * 4, &v, 4);
                 }
             VkBufferImageCopy c{};
             c.bufferOffset = off;
@@ -856,7 +957,7 @@ struct GsVk::Impl {
             c.imageExtent = {w * s, h * s, 1};
             regions.push_back(c);
             off += VkDeviceSize(w) * h * s * s * 4;
-            if (scale > 1 && !t.depth) {
+            if (blit) {
                 VkImageBlit b{};
                 b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
                 b.dstSubresource = b.srcSubresource;
@@ -871,7 +972,7 @@ struct GsVk::Impl {
             t.invalid[i] = 0;
         }
         barrier();
-        VkImage into = (scale > 1 && !t.depth) ? t.stage.image : t.img.image;
+        VkImage into = blit ? t.stage.image : t.img.image;
         vkCmdCopyBufferToImage(cb(), slots[cur].staging.buffer, into, VK_IMAGE_LAYOUT_GENERAL,
                                static_cast<uint32_t>(regions.size()), regions.data());
         if (!blits.empty()) {
@@ -884,6 +985,7 @@ struct GsVk::Impl {
         ++self.stats.target_uploads;
     }
 
+    // The target at `bp`, made if there is none; null: no memory for it at this resolution (lower_scale, then again).
     Target* get_target(uint32_t bp, uint32_t fbw, uint32_t psm, bool depth, uint32_t need_h) {
         uint32_t layout = layout_of(psm);
         fbw = std::max<uint32_t>(fbw, 1);
@@ -926,6 +1028,7 @@ struct GsVk::Impl {
                                        VK_IMAGE_USAGE_TRANSFER_DST_BIT
                                  : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        if (!t->img.image) return nullptr;
         Target* raw = t.get();
         for (uint32_t i = 0; i < raw->count(); ++i) page_users[raw->page(i)].push_back(raw);
         targets.push_back(std::move(t));
@@ -942,6 +1045,7 @@ struct GsVk::Impl {
 
     // ---- Textures -------------------------------------------------------------------------------------------
 
+    // (A bind without a view: no memory for the texture, or for the copy a draw from its own target needs.)
     TexBind texture(const Gs::DrawCall& c, const RendererOptions& o, Target* draw_t, bool fst) {
         uint64_t tex0 = c.tex0;
         uint32_t tbp = bits(tex0, 0, 14), tbw = bits(tex0, 14, 6), psm = bits(tex0, 20, 6);
@@ -965,7 +1069,7 @@ struct GsVk::Impl {
                 b.oy = static_cast<int>((off / t.cols) * t.ph);
                 b.feedback = &t == draw_t;
                 if (b.feedback) {
-                    if (!t.copy.image)
+                    if (!t.copy.image)  // (none: no memory for it, and no view below)
                         t.copy = new_image(t.img.width, t.img.height, kColor,
                                            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
                     b.view = t.copy.view;
@@ -1061,16 +1165,16 @@ struct GsVk::Impl {
                 slot = textures.back().get();
             }
             Tex& t = *slot;
+            tex_kept = &t;  // (free_spares leaves it alone)
             if (t.img.image && (t.w != w || t.h != h)) drop(t.img);
             drop(t.rep);  // (another texture's replacement, or this one's again from the packs)
             t.pack.clear();
             t.pack_gen = 0;
             t.redo = false;
-            if (t.key != ~uint64_t(0) || t.img.image) {  // (a slot in use: out of the index under its old registers)
-                auto range = tex_index.equal_range(tex_index_key(t.key, t.texa, t.clut));
-                for (auto it = range.first; it != range.second; ++it)
-                    if (it->second == &t) { tex_index.erase(it); break; }
-            }
+            unindex(t);  // (a slot in use: out of the index under its old registers)
+            t.key = ~uint64_t(0);
+            if (!t.img.image) t.img = new_image(w, h, kColor, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 1, true);
+            if (!t.img.image) return b;
             tex_index.emplace(ikey, &t);
             t.key = key;
             t.texa = texa;
@@ -1082,7 +1186,6 @@ struct GsVk::Impl {
             t.page_count = page_count;
             t.built = mem.stamp;
             ++mem.stamp;
-            if (!t.img.image) t.img = new_image(w, h, kColor, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
             flush();
             end_rendering();
             VkDeviceSize off = alloc(VkDeviceSize(w) * h * 4);
@@ -1168,6 +1271,7 @@ struct GsVk::Impl {
             hit = &t;
         }
         hit->last_use = ++use_clock;
+        tex_kept = hit;
         b.view = hit->img.view;
         b.hw = hit->img.view;
         b.max_alpha = static_cast<int>(hit->max_alpha);
@@ -1229,21 +1333,34 @@ struct GsVk::Impl {
         size_t total = 0;
         for (uint32_t l = 0; l < levels; ++l) total += size_t(std::max(r.width >> l, 1u)) * std::max(r.height >> l, 1u);
         if (!r.width || !r.height || r.pixels.size() < total) return;
-        t.rep = new_image(r.width, r.height, kColor, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, levels);
+        // Where there is no memory for all of it: without its largest levels (half the size, a quarter), else the game's
+        // own texture stays.
+        uint32_t first = 0;
+        size_t skipped = 0;
+        for (;; ++first) {
+            const uint32_t w = std::max(r.width >> first, 1u), h = std::max(r.height >> first, 1u);
+            t.rep = new_image(w, h, kColor, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, levels - first, true);
+            if (t.rep.image) break;
+            if (!std::exchange(short_said, true))
+                qilin::rt::log("GS (Vulkan): graphics memory is short: texture packs' pictures are drawn smaller, or left out");
+            if (first == 2 || first + 1 >= levels) return;
+            skipped += size_t(w) * h;
+        }
+        total -= skipped;
         const VkDeviceSize off = alloc(VkDeviceSize(total) * 4);
         uint8_t* dst = staging_at(off);
         uint32_t amax = 0;
         for (size_t i = 0; i < total; ++i) {
-            const uint32_t a = ((r.pixels[i] >> 24) + 1) / 2, v = (r.pixels[i] & 0xFFFFFFu) | a << 24;
+            const uint32_t from = r.pixels[skipped + i], a = ((from >> 24) + 1) / 2, v = (from & 0xFFFFFFu) | a << 24;
             amax = std::max(amax, a);
             std::memcpy(dst + i * 4, &v, 4);
         }
         std::vector<VkBufferImageCopy> regions;
         VkDeviceSize at = off;
-        for (uint32_t l = 0; l < levels; ++l) {
+        for (uint32_t l = first; l < levels; ++l) {
             VkBufferImageCopy c{};
             c.bufferOffset = at;
-            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1};
+            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l - first, 0, 1};
             c.imageExtent = {std::max(r.width >> l, 1u), std::max(r.height >> l, 1u), 1};
             regions.push_back(c);
             at += VkDeviceSize(c.imageExtent.width) * c.imageExtent.height * 4;
@@ -1349,8 +1466,14 @@ struct GsVk::Impl {
         ++self.stats.batches;
     }
 
+    // One primitive; short of graphics memory, again at a lower resolution until it fits.
     void draw(const Gs::DrawCall& c, const RendererOptions& o) {
-        if (o.resolution && std::min(o.resolution, 4u) != scale) rescale(std::min(o.resolution, 4u));
+        while (!try_draw(c, o)) lower_scale();
+    }
+
+    // False: no memory for an image the draw needs. Nothing of it was drawn or marked then.
+    bool try_draw(const Gs::DrawCall& c, const RendererOptions& o) {
+        if (o.resolution) set_scale(std::min(o.resolution, 4u));
         if (o.anisotropy != hw_aniso) {
             flush();
             make_hw_samplers(o.anisotropy);
@@ -1370,12 +1493,12 @@ struct GsVk::Impl {
                    zte = bits(c.test, 16, 1);
         const uint32_t atst = bits(c.test, 1, 3), aref = bits(c.test, 4, 8), afail = bits(c.test, 12, 2),
                        ztst = bits(c.test, 17, 2);
-        if (zte && ztst == 0) return;
+        if (zte && ztst == 0) return true;
         const uint32_t sa = bits(c.alpha, 0, 2), sb = bits(c.alpha, 2, 2), sc = bits(c.alpha, 4, 2),
                        sd = bits(c.alpha, 6, 2), fix = bits(c.alpha, 32, 8);
         const int scx0 = static_cast<int>(bits(c.scissor, 0, 11)), scx1 = static_cast<int>(bits(c.scissor, 16, 11));
         const int scy0 = static_cast<int>(bits(c.scissor, 32, 11)), scy1 = static_cast<int>(bits(c.scissor, 48, 11));
-        if (scx0 > scx1 || scy0 > scy1) return;
+        if (scx0 > scx1 || scy0 > scy1) return true;
         const unsigned fbits = psm_bits(fpsm);
         const bool colclamp = c.colclamp & 1, pabe = c.pabe & 1, fba = c.fba & 1;
         const bool dthe = (c.dthe & 1) && o.dither && fbits == 16;
@@ -1400,7 +1523,7 @@ struct GsVk::Impl {
         if (ate && atst != 1) {
             if (atst == 0) {
                 switch (afail) {
-                case 0: return;
+                case 0: return true;
                 case 1: passes[0] = {0, false, base_mask}; break;
                 case 2: passes[0] = {0, !zmsk, 0}; break;
                 default: passes[0] = {0, false, base_mask & 7u}; break;
@@ -1416,13 +1539,15 @@ struct GsVk::Impl {
         // Targets: the Z buffer is as tall as the frame's.
         const bool need_z = (zte && ztst >= 2) || passes[0].zwrite || passes[1].zwrite;
         Target* t = get_target(fbp, fbw, fpsm, false, static_cast<uint32_t>(scy1) + 1);
+        if (!t) return false;
         Target* z = need_z ? get_target(zbp, fbw, zpsm, true, t->h) : nullptr;
+        if (need_z && !z) return false;
         if (z) refresh(*t);  // a Z target's write-back may have touched the frame's pages
         t->last_use = ++use_clock;
 
         TexBind tb;
         if (tme) tb = texture(c, o, t, fst);
-        if (tme && tb.feedback && !t->copy.image) qilin::rt::fatal("GS (Vulkan): feedback texture without a copy");
+        if (tme && !tb.view) return false;
 
         // Blending: fixed-function where Vulkan's equation expresses it, otherwise in the shader.
         bool accurate = (date && fbits != 24) || fbmsk_shader;
@@ -1479,6 +1604,7 @@ struct GsVk::Impl {
         if (accurate && !t->copy.image)
             t->copy = new_image(t->img.width, t->img.height, kColor,
                                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        if (accurate && !t->copy.image) return false;
 
         // Vertices.
         GpuVertex gv[6];
@@ -1522,7 +1648,7 @@ struct GsVk::Impl {
             const float dx = x1 - x0, dy = y1 - y0;
             const bool x_major = std::abs(dx) >= std::abs(dy);
             const float major = std::max(std::abs(dx), std::abs(dy));
-            if (major == 0) return;  // (no pixel)
+            if (major == 0) return true;  // (no pixel)
             constexpr float kNudge = 1.0f / 64;
             const float back = (-0.5f + kNudge) / major;  // along the line: the first pixel's half before it
             const float ax = x0 + dx * back, ay = y0 + dy * back, bx = x1 + dx * back, by = y1 + dy * back;
@@ -1579,7 +1705,7 @@ struct GsVk::Impl {
         box.x0 = std::max(box.x0, scx0); box.y0 = std::max(box.y0, scy0);
         box.x1 = std::min({box.x1, scx1, static_cast<int>(t->w) - 1});
         box.y1 = std::min({box.y1, scy1, static_cast<int>(t->h) - 1});
-        if (box.empty()) return;
+        if (box.empty()) return true;
 
         // The variant.
         std::array<int32_t, 33> pk{};
@@ -1613,7 +1739,7 @@ struct GsVk::Impl {
             pk[31] = static_cast<int32_t>(p.mask);
             k.pass[i] = pipeline(pk);
         }
-        if (!k.pass[0] && !k.pass[1]) return;
+        if (!k.pass[0] && !k.pass[1]) return true;
         k.tex = tme ? tb.view : dummy.view;
         k.hw = tme && tb.use_hw ? tb.hw : dummy.view;
         k.hw_sampler = hw[(bits(c.clamp, 0, 2) == 1 ? 1 : 0) | (bits(c.clamp, 2, 2) == 1 ? 2 : 0)];
@@ -1672,6 +1798,7 @@ struct GsVk::Impl {
         if (accurate) ++self.stats.accurate_draws;
         if (passes[0].mask || passes[1].mask) mark_newer(*t, box);
         if (z && (passes[0].zwrite || passes[1].zwrite)) mark_newer(*z, box);
+        return true;
     }
 
     // ---- Display --------------------------------------------------------------------------------------------
@@ -1679,6 +1806,12 @@ struct GsVk::Impl {
     bool vsync(const Gs::DisplayRegs& r, const RendererOptions& o, uint32_t window_h) {
         flush();
         update_packs();
+        while (!try_vsync(r, o, window_h)) lower_scale();
+        return true;
+    }
+
+    // False: no memory for the picture at this resolution (or for what is read from local memory).
+    bool try_vsync(const Gs::DisplayRegs& r, const RendererOptions& o, uint32_t window_h) {
         bool en[2] = {bits(r.pmode, 0, 1) != 0, bits(r.pmode, 1, 1) != 0};
         bool field_mode = bits(r.smode2, 0, 1) && bits(r.smode2, 1, 1);
         struct Circ {
@@ -1700,7 +1833,7 @@ struct GsVk::Impl {
         shown_w = w, shown_h = h;
         unsigned want = o.resolution ? std::min(o.resolution, 4u)
                                      : std::clamp<unsigned>(window_h ? (window_h + h / 2) / h : 1, 1, 4);
-        if (want != scale) rescale(want);
+        set_scale(want);
 
         VkImageView src[2] = {dummy.view, dummy.view};
         ComposePush cp{};
@@ -1734,6 +1867,7 @@ struct GsVk::Impl {
             Image& im = display_src[i];
             if (im.image && (im.width != k.w || im.height != k.h)) drop(im);
             if (!im.image) im = new_image(k.w, k.h, kColor, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            if (!im.image) return false;
             flush();
             end_rendering();
             VkDeviceSize off = alloc(VkDeviceSize(k.w) * k.h * 4);
@@ -1767,11 +1901,13 @@ struct GsVk::Impl {
             out_presented[out_idx] = false;
         }
         if (!im.image) {
-            flush();
-            end_rendering();
-            im = Image::create(gpu, ow, oh, kColor, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                                                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            im = new_image(ow, oh, kColor, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                               VK_IMAGE_USAGE_TRANSFER_SRC_BIT, 1, false, false);
             out_presented[out_idx] = false;
+            if (!im.image) {
+                out_idx ^= 1;  // (the picture shown last stays the one it was)
+                return false;
+            }
         }
         end_rendering();
         qilin::host::transition(cb(), im.image,

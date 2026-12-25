@@ -1275,14 +1275,23 @@ int run(int argc, char** argv) {
             presented_n = n;
             ++window_presents;
             qilin::host::start_done();
-            if (menu.ok()) menu.frame_shown();  // (F9: a capture takes it)
             return true;
+        };
+        // F9: a capture takes the picture shown. Not under `shown_use`: it waits for the GS's lock, and the GS's thread,
+        // holding that, may be waiting for `shown_use` to drop a picture (the render resolution changed).
+        const auto capture_shown = [&](bool shown) {
+            if (shown && menu.ok()) menu.frame_shown();
         };
         // Windows holds the poll for as long as the window is moved or resized: the pictures go on from inside it.
         display.set_live_resize([&] {
-            const std::lock_guard use(shown_use);
-            uint64_t attempted_n = 0;
-            if (!show_newest(attempted_n) && menu.ok() && menu.is_open()) display.present_again(true);
+            bool shown = false;
+            {
+                const std::lock_guard use(shown_use);
+                uint64_t attempted_n = 0;
+                shown = show_newest(attempted_n);
+                if (!shown && menu.ok() && menu.is_open()) display.present_again(true);
+            }
+            capture_shown(shown);
         });
         frame_tools::StillWatch still;
         double watched = 0.0;
@@ -1370,6 +1379,9 @@ int run(int argc, char** argv) {
             }
             if (wall - watched >= 0.5) {
                 watched = wall;
+                if (const unsigned lowered = vk.take_lowered(); lowered && menu.ok())
+                    menu.notify("The graphics card's memory is full: the picture is drawn at " + std::to_string(lowered) +
+                                "x for now.\nClose other programs, or choose a lower render resolution (F1, Picture).");
                 const bool slept = computer_slept();
                 if (slept) {
                     qilin::rt::log("the computer slept (or the game was held for seconds): that time is left out of the game's");
@@ -1440,8 +1452,9 @@ int run(int argc, char** argv) {
             const iop::Rumble r = iop.pads().rumble(0);
             iop_lock.unlock();
             float low = 0, high = 0;
-            rumble_strengths(settings, r.small_motor, r.large_motor, low, high);
-            display.rumble(block_pad ? 0.0f : low, block_pad ? 0.0f : high);
+            const bool trying = menu.ok() && menu.trying_rumble();  // (the menu's "Try it", both motors)
+            rumble_strengths(settings, trying || r.small_motor, trying ? uint8_t{255} : r.large_motor, low, high);
+            display.rumble(block_pad && !trying ? 0.0f : low, block_pad && !trying ? 0.0f : high);
             bool presented = false;
             uint64_t attempted_n = presented_n;
             {
@@ -1450,6 +1463,7 @@ int run(int argc, char** argv) {
                 if (attempted_n == presented_n && !presented && menu.ok() && menu.is_open())
                     display.present_again(true);  // (the last picture is GsVk's drawn image, kept as it is)
             }
+            capture_shown(presented);
             // (Presenting waits for the display.) Otherwise until the GS's thread composes the next picture, presented as
             // soon as it is, not up to a sleep's granularity later (1 ms asked, often 2 on Windows); at most 2 ms, so
             // the window and the pads are still polled while no picture comes (a pause, the menu).

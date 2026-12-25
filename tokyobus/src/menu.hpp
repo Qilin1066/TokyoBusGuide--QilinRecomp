@@ -84,6 +84,8 @@ public:
     void set_restore_note(const std::string& text) { restore_note_ = text; }
     // Whether the controls changed since the last call (the main loop's table of them is rebuilt).
     bool take_controls_changed();
+    // "Try it" beside the rumble's strength was pressed a moment ago: the main loop drives the motors.
+    bool trying_rumble() const;
     // The pads' buttons (qilin::host::kPad*, every controller's together: Display::buttons) as the game may see them:
     // Back and Start held back while they may be the menu's shortcut, and hidden once it has fired (menu_shortcut.hpp).
     uint32_t game_pad_buttons(uint32_t buttons);
@@ -141,6 +143,8 @@ private:
     bool sdl_backend_ = false, vulkan_backend_ = false;
     bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false;
     float dpi_ = 1.0f;
+    unsigned sized_ = 100;       // Settings::menu_size as the style has it
+    uint64_t rumble_until_ = 0;  // "Try it" (SDL ticks)
     uint64_t hint_until_ = 0;  // SDL ticks (ms)
     // F9: the frames still wanted, those taken (PNG), when it was pressed (SDL ticks, and the frames shown by then), and
     // the banner that says where the capture went, until when.

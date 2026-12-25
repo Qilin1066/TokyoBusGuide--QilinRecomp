@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- Settings menu: "Menu size" (60 to 200%) makes the menu's text larger or smaller, "Picture settings back to the
+  defaults" undoes the Picture page alone, and "Try it" beside the rumble's strength shakes the controller. Going back
+  to the default controls now asks first, as one click threw away every key and button you had set.
+- Android: a build goes on from where it was after a stop, a full phone or an app update, compiling only what is missing
+  or changed; the app has its icon; and when the game has stopped by itself, the app says why and what to send.
+- The downloads' README says what to do about Windows 11's Smart App Control, drives formatted as FAT, a controller Linux
+  doesn't find, and how to set the game up on a Steam Deck (not tried on one yet).
 - Settings menu: "Quit the game" asks first; "Copy details for a report", "Save a screenshot" and "Open the data folder"
   beside "About"; on Android the phone's Back button opens and closes the menu instead of leaving the game.
 - F12 saves the picture as a PNG in `screenshots/` in the data folder, unless F12 is one of your controls.
@@ -74,6 +81,17 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- A graphics card with little memory free no longer ends the game. It lets go of pictures it can load again, leaves out
+  the largest sizes of a texture pack's pictures, and at last draws at a lower render resolution, and says so.
+- Settings lost to a power cut come back: a `tokyobus.ini` left empty or filled with zeros is replaced by the one of the
+  last good start (the damaged file is kept beside it as `tokyobus.ini.damaged`).
+- F9 (a capture for a problem report) could lock the game up if the render resolution changed at the same moment.
+- Turning vsync on in full screen takes effect at once on a display set to another rate, without leaving full screen.
+- Android: a compiler the phone ended for want of memory is run again on its own instead of failing the build; a phone
+  with room by its own count is no longer refused; the app's screen keeps clear of Android 15's status and navigation
+  bars; and the app may use a controller's rumble.
+- The Mac app says at once that it needs macOS 14.5, instead of failing later, when it compiles the game.
+- Windows: the game opens its files in folders with very long paths, where Windows allows them.
 - After the computer has slept the game goes on where it was; its clock used to jump ahead by the whole time.
 - Crash reports also cover a library's own stop (an abort), say what the system calls the fault and where it was, and are
   no longer mixed up when two threads fail at once; on Windows a box gives the reason when the game was started without

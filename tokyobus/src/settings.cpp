@@ -226,6 +226,28 @@ Settings default_settings() {
     return s;
 }
 
+void default_picture(Settings& s) {
+    const Settings d = default_settings();
+    s.scaling = d.scaling;
+    s.smooth = d.smooth;
+    s.look = d.look;
+    s.scanlines = d.scanlines;
+    s.mask = d.mask;
+    s.render_resolution = d.render_resolution;
+    s.aspect_ratio = d.aspect_ratio;
+    s.hud = d.hud;
+    s.hud_placement = d.hud_placement;
+    s.hud_inset_x = d.hud_inset_x;
+    s.hud_inset_y = d.hud_inset_y;
+    s.draw_distance = d.draw_distance;
+    s.anisotropy = d.anisotropy;
+    s.texture_packs = d.texture_packs;
+    s.dump_textures = d.dump_textures;
+    s.smaa = d.smaa;
+    s.fsr = d.fsr;
+    s.sharpness = d.sharpness;
+}
+
 void set_original_display(Settings& s, bool original) {
     if (original == bool(s.enhanced_display)) return;
     if (original) {
@@ -403,6 +425,8 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 }
             } else if (name == "window_maximized") {
                 if (!boolean(s.window_maximized)) return false;
+            } else if (name == "menu_size") {
+                if (!number(s.menu_size, Settings::kMenuSizeLeast, Settings::kMenuSizeMost)) return false;
             } else if (name == "pause_unfocused") {
                 if (!boolean(s.pause_unfocused)) return false;
             } else if (name == "pause_asleep") {
@@ -463,7 +487,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 s.gpu = value;
             } else {
                 return fail("[display] has no '" + name +
-                            "' (fullscreen monitor window_width window_height window_x window_y window_maximized pause_unfocused pause_asleep scaling smooth look scanlines mask render_resolution aspect_ratio hud "
+                            "' (fullscreen monitor window_width window_height window_x window_y window_maximized menu_size pause_unfocused pause_asleep scaling smooth look scanlines mask render_resolution aspect_ratio hud "
                             "hud_placement hud_inset_x hud_inset_y draw_distance anisotropy texture_packs dump_textures smaa fsr sharpness gpu)");
             }
             return true;
@@ -637,6 +661,8 @@ std::string settings_text(const Settings& s) {
         "window_x = " + (s.window_x == kWindowCentered ? std::string("center") : std::to_string(s.window_x)) + "\n"
         "window_y = " + (s.window_y == kWindowCentered ? std::string("center") : std::to_string(s.window_y)) + "\n"
         "window_maximized = " + b(s.window_maximized) + "\n"
+        "# The settings menu's and the overlays' size, 60 to 200 percent.\n"
+        "menu_size = " + std::to_string(s.menu_size) + "\n"
         "# Pause the game while another window has the focus (it goes on when this one has it again); and when\n"
         "# the computer slept (the settings menu is open when it wakes).\n"
         "pause_unfocused = " + b(s.pause_unfocused) + "\n"
@@ -851,10 +877,33 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     bool missing = false;
     if (qilin::settings_io::read_text(file, text, missing)) {
         seen(file, text);
+        // Damaged (a power cut as it was written: nothing in it, or zeros), every setting was at its default, the controls
+        // too: the file as it was at the last good start instead, the damaged one kept aside.
+        const auto beside = [&file](const char* ending) {
+            std::filesystem::path p = file;
+            p += ending;
+            return p;
+        };
+        const auto damaged = [](const std::string& t) {
+            return t.find('\0') != std::string::npos || t.find_first_not_of(" \t\r\n") == std::string::npos;
+        };
+        const std::filesystem::path good = beside(".last");
+        bool no_last = false;
+        if (std::string last; damaged(text) && qilin::settings_io::read_text(good, last, no_last) && !damaged(last)) {
+            const bool aside = host::atomic_write(beside(".damaged"), text);
+            qilin::rt::log("settings: %s was damaged%s: the settings of the last start are used", name.c_str(),
+                           aside ? " (kept beside it, .damaged)" : "");
+            if (problems) problems->push_back("tokyobus.ini was damaged: the settings of the last start are used.");
+            text = std::move(last);
+            if (host::atomic_write(file, text)) seen(file, text);
+        }
         Settings s;
         std::string error;
         if (parse_settings(text, s, error)) {
             qilin::rt::log("settings: read %s", name.c_str());
+            // (Written only when it changed since: most starts write nothing.)
+            if (std::string last; !damaged(text) && (!qilin::settings_io::read_text(good, last, no_last) || last != text))
+                (void)host::atomic_write(good, text);
             return s;
         }
         // A mistake in the file (an edit, a setting from another version) needn't stop the game: the

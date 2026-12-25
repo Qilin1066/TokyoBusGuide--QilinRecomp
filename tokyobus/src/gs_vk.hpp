@@ -11,6 +11,7 @@
 // Runtime code: no std::format.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -60,6 +61,9 @@ public:
     // For RendererOptions::resolution 0: the window's height in pixels.
     void set_window_height(uint32_t height) { window_height_ = height; }
     unsigned scale() const;
+    // The render resolution the picture was lowered to for want of graphics memory since the last call; 0: it wasn't.
+    // Any thread.
+    unsigned take_lowered() { return lowered_.exchange(0, std::memory_order_relaxed); }
     // Texture packs (texture_packs.hpp; null: none): each texture decoded is named by its contents, saved to the
     // dump folder when dumping, and drawn from its replacement once that has been read. The packs are updated at
     // each vsync, on the thread that draws (theirs: "the renderer's thread"); configure()/reload() from any thread.
@@ -89,6 +93,7 @@ public:
 private:
     std::unique_ptr<Impl> d_;
     uint32_t window_height_ = 0;
+    std::atomic<unsigned> lowered_{0};
 };
 
 }  // namespace tokyobus

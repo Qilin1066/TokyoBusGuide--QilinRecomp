@@ -349,6 +349,22 @@ int main() {
         check(save_settings(folder, changed), "saved");
         check(settings_text(load_settings(folder)) == settings_text(changed), "loaded as saved");
         check(!std::filesystem::exists(settings_file(folder).string() + ".tmp"), "no temporary file left");
+        // Damaged by a power cut (zeros, or nothing): the settings of the last good start, the damaged file kept aside.
+        for (const std::string& left : {std::string(500, '\0'), std::string()}) {
+            { std::ofstream(settings_file(folder), std::ios::binary) << left; }
+            std::vector<std::string> said;
+            check(settings_text(load_settings(folder, &said)) == settings_text(changed) && said.size() == 1, "a damaged file: the last start's settings, said");
+            check(std::filesystem::file_size(settings_file(folder).string() + ".damaged", ec) == left.size(), "the damaged file is kept aside");
+            check(settings_text(load_settings(folder)) == settings_text(changed), "and the file is whole again");
+        }
+        {   // The picture's settings back to the defaults: nothing else of the player's.
+            Settings s = changed;
+            s.gpu = "A card", s.monitor = "A display", s.fullscreen = true, s.volume = 7, s.render_resolution = 4, s.fsr = true;
+            default_picture(s);
+            check(s.render_resolution == 1 && !s.fsr && s.gpu == "A card" && s.monitor == "A display" && s.fullscreen && s.volume == 7 &&
+                      s.controls == changed.controls,
+                  "the picture's settings go back, the window, the card, the sound and the controls stay");
+        }
         std::filesystem::remove_all(folder, ec);
     }
 
@@ -575,10 +591,10 @@ int main() {
         check(changed_settings(placed) == "none", "the defaults: nothing changed");
         placed.window_width = 1600, placed.window_height = 900, placed.window_x = -1200, placed.window_y = 40, placed.window_maximized = true;
         placed.pause_unfocused = placed.pause_on_disconnect = true, placed.pause_asleep = false;
-        placed.monitor = "My own display", placed.volume = 60;
+        placed.monitor = "My own display", placed.volume = 60, placed.menu_size = 150;
         placed.controls[0] = {{Binding::kPad, host::kPadP1, {}}, {Binding::kPad, host::kPadTouchpad, {}}};
         check(parse_settings(settings_text(placed), read, why) && read.window_width == 1600 && read.window_height == 900 && read.window_x == -1200 &&
-                  read.window_y == 40 && read.window_maximized && read.pause_unfocused && !read.pause_asleep && read.pause_on_disconnect &&
+                  read.window_y == 40 && read.window_maximized && read.pause_unfocused && !read.pause_asleep && read.pause_on_disconnect && read.menu_size == 150 &&
                   read.controls[0] == placed.controls[0],
               "the window's place, the pauses and the paddles are read back");
         const std::string differ = changed_settings(placed);

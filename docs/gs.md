@@ -375,6 +375,18 @@ two images, which are left in TRANSFER_SRC_OPTIMAL for `present_image`. SMAA/FSR
 - Write-backs submit and wait, which is the only CPU/GPU stall.
 - vsync submits without waiting.
 
+### Short of graphics memory
+
+- An image is asked for with `host::Image::try_create`. Refused, the renderer waits for the work under way, lets go of
+  what it can make again (images dropped but not yet destroyed, textures and pack pictures the frame doesn't use) and asks once more.
+- Still refused: a pack picture goes without its two largest levels, then the game's own texture is drawn; an upload's
+  staging image is done without (the pixels are widened on the CPU); a target makes the renderer draw at one step less
+  (`lower_scale`: 4x, 3x, 2x, 1x), after which the draw or the vsync is done again. At 1x there is nothing left to give
+  up, and the game stops with the reason.
+- The menu's setting stays as it was; `take_lowered()` tells the game of it once, for its notice.
+- A submit refused for want of memory is tried again for three seconds.
+- `Image::refuse_for_test` refuses allocations in `gs_vk_test`, whose picture must be the same.
+
 ### Anti-aliasing
 
 The renderer's own: supersampling by `render_resolution` (2-4x, or as the window holds), shown at the window's size

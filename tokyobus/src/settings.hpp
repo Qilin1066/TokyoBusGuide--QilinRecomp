@@ -60,6 +60,7 @@ struct Settings {
     // [wheel]: a steering wheel, its pedals and force feedback (settings_wheel.hpp, docs/wheels.md).
     WheelSettings wheel;
     // [display]
+    static constexpr unsigned kMenuSizeLeast = 60, kMenuSizeMost = 200;
     std::shared_ptr<const Settings> enhanced_display;  // set only during Original comparison
     bool fullscreen = false;          // borderless, at the desktop's mode (F11 or Alt+Enter switch it)
     std::string monitor;              // the display's name (empty: the main one)
@@ -67,6 +68,7 @@ struct Settings {
     unsigned window_width = 0, window_height = 0;
     int window_x = kWindowCentered, window_y = kWindowCentered;
     bool window_maximized = false;
+    unsigned menu_size = 100;         // this menu's text and controls, percent (kMenuSizeLeast to kMenuSizeMost)
     bool pause_unfocused = false;     // the game held while another window has the focus
     bool pause_asleep = true;         // the menu open when the computer wakes
     qilin::host::Scaling scaling = qilin::host::Scaling::fit;
@@ -141,6 +143,8 @@ bool parse_settings(const std::string& text, Settings& out, std::string& error);
 // every good one kept.
 Settings parse_settings_keeping_going(const std::string& text, std::vector<std::string>& errors);
 void set_original_display(Settings& s, bool original);
+// The Picture page's settings as a new file has them; the window, the display and the graphics device stay as they are.
+void default_picture(Settings& s);
 // The file's text for the given settings, with comments explaining each part.
 std::string settings_text(const Settings& s);
 // The vertical blanks' pace for frame_rate (Hz): with display, the display's refresh where it is near 60 Hz (59.5 to 60.5,
@@ -156,7 +160,9 @@ const char* game_frame_rate_text(unsigned game_frame_rate);
 // defaults, said in the log). Lines that don't read are left at their defaults: the file as it was is copied to
 // tokyobus.ini.bad, the rest written back, and what was wrong added to `problems` (for the screen) and the log. A file
 // that is there but can't be read at all (another program has it, a failing disk): the defaults, with saving turned
-// off for the run (Settings::save_allowed) so that it isn't overwritten, and said in `problems` and the log.
+// off for the run (Settings::save_allowed) so that it isn't overwritten, and said in `problems` and the log. A file that
+// reads whole is kept as tokyobus.ini.last; one a power cut left empty or full of zeros is put aside as
+// tokyobus.ini.damaged and that one read in its place.
 Settings load_settings(const std::filesystem::path& folder, std::vector<std::string>* problems = nullptr);
 // Write it back (through a temporary file, flushed to the disk before it takes the old one's place, so a failure leaves
 // the old one); false if it can't be written.

@@ -95,20 +95,42 @@ float menu_scale(SDL_Window* window) {
     return dpi;
 }
 
-void scale_style(float dpi) {
+// `size`: the settings' menu_size, percent.
+void scale_style(float dpi, unsigned size) {
     ImGuiStyle style;
     ImGui::StyleColorsDark(&style);
-    style.ScaleAllSizes(1.25f * dpi);
-    style.FontScaleMain = 1.25f;
+    style.FontScaleMain = 1.25f * float(size) / 100.0f;
+    style.ScaleAllSizes(style.FontScaleMain * dpi);
     style.FontScaleDpi = dpi;
     ImGui::GetStyle() = style;
 }
 
-void follow_scale(SDL_Window* window, float& dpi) {
+void follow_scale(SDL_Window* window, float& dpi, unsigned& sized, unsigned size) {
     const float current = menu_scale(window);
-    if (current == dpi) return;
-    scale_style(current);
-    dpi = current;
+    size = std::clamp(size, Settings::kMenuSizeLeast, Settings::kMenuSizeMost);
+    if (current == dpi && size == sized) return;
+    scale_style(current, size);
+    dpi = current, sized = size;
+}
+
+// A button that asks first: true once "do it" is chosen. `question`: what would be lost.
+bool asked(const char* button, const char* question, const char* keep, const char* go) {
+    bool yes = false;
+    ImGui::PushID(button);
+    if (ImGui::Button(button)) ImGui::OpenPopup("Sure?");
+    if (ImGui::BeginPopupModal("Sure?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::TextUnformatted(question);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (ImGui::Button(keep) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+        ImGui::SameLine();
+        if (ImGui::Button(go)) {
+            yes = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+    return yes;
 }
 
 }  // namespace
@@ -125,7 +147,8 @@ Menu::Menu(host::Display& display, Settings& settings, std::filesystem::path fol
     io.LogFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     dpi_ = menu_scale(window);
-    scale_style(dpi_);
+    sized_ = std::clamp(s_.menu_size, Settings::kMenuSizeLeast, Settings::kMenuSizeMost);
+    scale_style(dpi_, sized_);
 
     sdl_backend_ = ImGui_ImplSDL3_InitForVulkan(window);
     // Every controller works the menu, not only the first one SDL lists (which can be a virtual pad, or a wheel's base).
@@ -238,6 +261,8 @@ uint32_t Menu::game_pad_buttons(uint32_t buttons) {
     }
     return (buttons & ~placed) | shown_bits;
 }
+
+bool Menu::trying_rumble() const { return open_ && SDL_GetTicks() < rumble_until_; }
 
 bool Menu::take_controls_changed() {
     const bool was = controls_changed_;
@@ -525,7 +550,8 @@ void Menu::tick() {
         return;
     }
     ImGui_ImplVulkan_NewFrame();
-    follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_);
+    // (Not while a slider is held: the menu's own size, dragged, would move from under the mouse.)
+    if (!ImGui::IsAnyItemActive()) follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_, sized_, s_.menu_size);
     // SDL's ImGui backend shows the cursor again at every NewFrame: not while it is hidden for resting.
     if (display_.cursor_hidden()) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
     else ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
@@ -1031,6 +1057,16 @@ void Menu::picture_page() {
     if (ImGui::Button("Look at the picture")) peek_ = true;
     ImGui::SameLine();
     ImGui::TextDisabled("(any key or button comes back)");
+    {
+        int size = int(s_.menu_size);
+        if (ImGui::SliderInt("Menu size", &size, int(Settings::kMenuSizeLeast), int(Settings::kMenuSizeMost), "%d%%", ImGuiSliderFlags_AlwaysClamp))
+            s_.menu_size = unsigned(size);
+    }
+    if (asked("Picture settings back to the defaults", "Every setting of this page goes back to its default,\nbut the window, the display and the graphics device.",
+              "Keep mine", "Back to the defaults")) {
+        default_picture(s_);
+        render_changed();
+    }
 
     ImGui::SeparatorText("Texture packs");
     // The two ticks reach the GS renderer at once through render_changed, as the other Picture settings do; Reload reads
@@ -1083,6 +1119,7 @@ void Menu::performance_page() {
         ImGui::EndDisabled();
     }
     ImGui::SeparatorText("Latency");
+    [[maybe_unused]] const bool was_vsync = s_.vsync;
     ImGui::Checkbox("Vsync (off: the lowest latency, may tear)", &s_.vsync);
     ImGui::BeginDisabled(!s_.vsync);
     ImGui::Checkbox("Low latency (with vsync: at most one frame waiting)", &s_.low_latency);
@@ -1091,7 +1128,9 @@ void Menu::performance_page() {
     const bool was_match = s_.match_refresh, was_vrr = s_.variable_refresh;
     ImGui::Checkbox("Fullscreen at a multiple of 60 Hz (120 Hz on a 144 Hz monitor)", &s_.match_refresh);
     ImGui::Checkbox("Variable refresh (G-Sync, FreeSync: on in the driver too)", &s_.variable_refresh);
-    if ((was_match != s_.match_refresh || was_vrr != s_.variable_refresh) && display_.fullscreen()) {
+    // (Vsync too: without it full screen keeps the desktop's mode, so turned on it stayed at 144 Hz with uneven frames
+    // until full screen was left and entered again.)
+    if ((was_match != s_.match_refresh || was_vrr != s_.variable_refresh || was_vsync != s_.vsync) && display_.fullscreen()) {
         display_.set_picture(picture_of(s_));
         display_.set_fullscreen(true);  // the mode for the new choice
     }
@@ -1125,6 +1164,8 @@ void Menu::play_page() {
         ImGui::SameLine();
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
         if (ImGui::SliderInt("Strength", &strength, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.rumble_strength = unsigned(strength);
+        ImGui::SameLine();
+        if (ImGui::Button("Try it")) rumble_until_ = SDL_GetTicks() + 700;
     }
     ImGui::EndDisabled();
     {
@@ -1187,7 +1228,7 @@ void Menu::play_page() {
         ImGui::EndTable();
     }
     if (!note_.empty()) ImGui::TextUnformatted(note_.c_str());
-    if (ImGui::Button("Back to the defaults")) {
+    if (asked("Back to the default controls", "Every key and button set here goes back to its default.", "Keep mine", "Back to the defaults")) {
         s_.controls = default_settings().controls;
         controls_changed_ = true;
         note_.clear();

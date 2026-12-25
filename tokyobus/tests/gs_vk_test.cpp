@@ -5,7 +5,7 @@
 // (one sample per GS pixel) is held to the same bounds.
 //
 // Then the display switched off (black, at the picture's size), and texture packs: a texture dumped, and a
-// replacement read and drawn in its place.
+// replacement read and drawn in its place. And images refused for want of graphics memory.
 //
 // Exit 77 (skipped) where there's no Vulkan 1.3 device; QILIN_REQUIRE_GRAPHICS makes that a failure.
 #include <chrono>
@@ -315,7 +315,10 @@ int differing(const LocalMemory& a, const LocalMemory& b, uint32_t psm, uint32_t
 }
 
 // `pipelines`: the pipeline cache's file (empty: none); `loaded`: the bytes it gave back.
-int run(qilin::host::Gpu& gpu, unsigned resolution, const std::filesystem::path& pipelines = {}, size_t* loaded = nullptr) {
+// `refuse_after`: that many images made, then the next two asked for refused (one again after the spares went), as a card
+// without memory for them does: a target's makes the renderer go down to `left` times the resolution.
+int run(qilin::host::Gpu& gpu, unsigned resolution, const std::filesystem::path& pipelines = {}, size_t* loaded = nullptr,
+        int refuse_after = -1, unsigned left = 0) {
     auto soft = std::make_unique<Gs>();
     auto hard = std::make_unique<Gs>();
     soft->options.backend = RendererBackend::software;
@@ -325,7 +328,13 @@ int run(qilin::host::Gpu& gpu, unsigned resolution, const std::filesystem::path&
     hard->renderer = &vk;
     std::vector<uint8_t> rb_soft, rb_hard;
     scenes(*soft, rb_soft);
+    if (refuse_after >= 0) qilin::host::Image::refuse_for_test(refuse_after, 2);
     scenes(*hard, rb_hard);
+    if (refuse_after >= 0) {
+        qilin::host::Image::refuse_for_test(-1, 0);
+        CHECK(vk.scale() == left && vk.take_lowered() == (left == resolution ? 0 : left), "short of memory: drawn at %ux, not %ux", vk.scale(), left);
+        resolution = left;
+    }
     CHECK(rb_soft.size() == rb_hard.size() && !rb_soft.empty(), "readback sizes %zu / %zu", rb_soft.size(), rb_hard.size());
     int rb_bad = 0;
     for (size_t i = 0; i < std::min(rb_soft.size(), rb_hard.size()); ++i)
@@ -485,6 +494,10 @@ int main() {
     std::printf("gs_vk_test: %s\n", gpu.name.c_str());
     run(gpu, 1);
     run(gpu, 2);
+    // Graphics memory short: the first target's image refused (2x goes down to 1x, and the same pictures come of it), and
+    // the second image's, the stage its colours are widened from (done without: the resolution stays).
+    run(gpu, 2, {}, nullptr, 0, 1);
+    run(gpu, 2, {}, nullptr, 1, 2);
     // The pipeline cache kept in a file: written when the renderer goes, given back to the next on the same device,
     // and the same pictures drawn from it.
     namespace fs = std::filesystem;
