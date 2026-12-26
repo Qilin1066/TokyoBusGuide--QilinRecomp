@@ -6,10 +6,13 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- The settings menu, its notices and its questions speak German, French, Spanish and Italian as well as English: your system's language, or the one you choose under "The menu's language" on the Play page. If a wording reads wrong in your language, tell us and it is corrected.
 - RecompLauncher shows a disc image of either game that matches Redump's record as verified, and knows both games' saves.
 
 ### Changed
 
+- Long texts and buttons in the settings menu stay inside the window, on small screens too.
+- Phones and tablets: the settings menu leaves out what only a computer has (full screen, the choice of display, refresh rates of monitors, other windows).
 - Both games use far less of the processor: about a quarter of one core at Tokyo Bus Guide's title and a sixth at Tokyo Bus Guide 2's, where a whole one was kept busy. Laptops and phones stay cooler and their batteries last longer; the games run and look as before.
 
 ### Fixed

@@ -592,16 +592,17 @@ int main() {
         check(changed_settings(placed) == "none", "the defaults: nothing changed");
         placed.window_width = 1600, placed.window_height = 900, placed.window_x = -1200, placed.window_y = 40, placed.window_maximized = true;
         placed.pause_unfocused = placed.pause_on_disconnect = true, placed.pause_asleep = false;
-        placed.monitor = "My own display", placed.volume = 60, placed.menu_size = 150;
+        placed.monitor = "My own display", placed.volume = 60, placed.menu_size = 150, placed.menu_language = 3;
         placed.controls[0] = {{Binding::kPad, host::kPadP1, {}}, {Binding::kPad, host::kPadTouchpad, {}}};
         check(parse_settings(settings_text(placed), read, why) && read.window_width == 1600 && read.window_height == 900 && read.window_x == -1200 &&
-                  read.window_y == 40 && read.window_maximized && read.pause_unfocused && !read.pause_asleep && read.pause_on_disconnect && read.menu_size == 150 &&
+                  read.window_y == 40 && read.window_maximized && read.pause_unfocused && !read.pause_asleep && read.pause_on_disconnect && read.menu_size == 150 && read.menu_language == 3 &&
                   read.controls[0] == placed.controls[0],
               "the window's place, the pauses and the paddles are read back");
         const std::string differ = changed_settings(placed);
         check(differ.find("volume = 60") != std::string::npos && differ.find("monitor = (set)") != std::string::npos &&
                   differ.find("My own") == std::string::npos && differ.find("window_") == std::string::npos,
               "the changed settings, without the display's name");
+        check(!parse_settings("[display]\nmenu_language = klingon\n", read, why), "a language the menu doesn't have");
         check(parse_settings("[display]\nwindow_x = center\nwindow_width = 0\n", read, why) && read.window_x == kWindowCentered &&
                   !parse_settings("[display]\nwindow_width = 20\n", read, why) && !parse_settings("[display]\nwindow_x = 1.5\n", read, why),
               "the window's place is checked");

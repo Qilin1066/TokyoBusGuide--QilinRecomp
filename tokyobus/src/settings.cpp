@@ -425,6 +425,12 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 }
             } else if (name == "window_maximized") {
                 if (!boolean(s.window_maximized)) return false;
+            } else if (name == "menu_language") {
+                bool known = v == "system";
+                if (known) s.menu_language = 0;
+                for (unsigned i = 0; i < std::size(kMenuLanguages); ++i)
+                    if (v == kMenuLanguages[i]) s.menu_language = i + 1, known = true;
+                if (!known) return fail("menu_language is system, english, german, french, spanish or italian");
             } else if (name == "menu_size") {
                 if (!number(s.menu_size, Settings::kMenuSizeLeast, Settings::kMenuSizeMost)) return false;
             } else if (name == "pause_unfocused") {
@@ -487,7 +493,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 s.gpu = value;
             } else {
                 return fail("[display] has no '" + name +
-                            "' (fullscreen monitor window_width window_height window_x window_y window_maximized menu_size pause_unfocused pause_asleep scaling smooth look scanlines mask render_resolution aspect_ratio hud "
+                            "' (fullscreen monitor window_width window_height window_x window_y window_maximized menu_size menu_language pause_unfocused pause_asleep scaling smooth look scanlines mask render_resolution aspect_ratio hud "
                             "hud_placement hud_inset_x hud_inset_y draw_distance anisotropy texture_packs dump_textures smaa fsr sharpness gpu)");
             }
             return true;
@@ -663,6 +669,8 @@ std::string settings_text(const Settings& s) {
         "window_maximized = " + b(s.window_maximized) + "\n"
         "# The settings menu's and the overlays' size, 60 to 200 percent.\n"
         "menu_size = " + std::to_string(s.menu_size) + "\n"
+        "# The menu's own language: system, english, german, french, spanish or italian.\n"
+        "menu_language = " + std::string(s.menu_language >= 1 && s.menu_language <= std::size(kMenuLanguages) ? kMenuLanguages[s.menu_language - 1] : "system") + "\n"
         "# Pause the game while another window has the focus (it goes on when this one has it again); and when\n"
         "# the computer slept (the settings menu is open when it wakes).\n"
         "pause_unfocused = " + b(s.pause_unfocused) + "\n"

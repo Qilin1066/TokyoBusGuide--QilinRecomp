@@ -57,6 +57,28 @@ add_test(NAME tokyobus_texture_cache_test COMMAND tokyobus_texture_cache_test "$
 set_tests_properties(tokyobus_texture_cache_test PROPERTIES TIMEOUT 60)
 # The saves' history (a copy of the memory card's folder before it changes, five kept, a restore at the next start) and
 # the run's scripting by picture (TOKYOBUS_PRESS's events, TOKYOBUS_SHOT_AT).
+# The settings menu in its languages: every text has its phrase (menu_text.hpp), and every page fits a
+# computer's window and, drawn as a phone or tablet has it, theirs. No window and no graphics card.
+if(TARGET tokyobus_window AND NOT QILIN_IOS AND NOT ANDROID)
+    add_executable(tokyobus_menu_text_test ${qilin_src}/tokyobus/tests/menu_text_test.cpp)
+    target_include_directories(tokyobus_menu_text_test PRIVATE ${qilin_src}/tokyobus/src)
+    target_link_libraries(tokyobus_menu_text_test PRIVATE qilin_imgui qilin_warnings)
+    qilin_tool(tokyobus_menu_text_test)
+    add_test(NAME tokyobus_menu_text_test COMMAND tokyobus_menu_text_test ${qilin_src}/tokyobus/src ${qilin_src}/host ${qilin_src}/runtime)
+    set_tests_properties(tokyobus_menu_text_test PROPERTIES TIMEOUT 60)
+    foreach(test tokyobus_menu_layout_test tokyobus_menu_layout_phone_test)
+        add_executable(${test} ${qilin_src}/tokyobus/tests/menu_layout_test.cpp)
+        target_link_libraries(${test} PRIVATE tokyobus_settings tokyobus_wheel qilin_host_tokyobus qilin_file_store qilin_imgui SDL3::SDL3-static qilin_warnings)
+        qilin_tool(${test})
+        add_test(NAME ${test} COMMAND ${test})
+        set_tests_properties(${test} PROPERTIES TIMEOUT 60)
+        if(NOT QILIN_REAL_MSVC)  # menu.cpp's Vulkan structures, {sType} with the rest zeroed
+            target_compile_options(${test} PRIVATE -Wno-missing-field-initializers)
+        endif()
+    endforeach()
+    target_compile_definitions(tokyobus_menu_layout_phone_test PRIVATE QILIN_MENU_HANDHELD=1)
+endif()
+
 add_executable(tokyobus_save_history_test ${qilin_src}/tokyobus/tests/save_history_test.cpp ${qilin_src}/tokyobus/src/save_history.cpp)
 target_include_directories(tokyobus_save_history_test PRIVATE ${qilin_src}/tokyobus/src)
 target_link_libraries(tokyobus_save_history_test PRIVATE qilin_report qilin_paths qilin_file_store qilin_warnings)

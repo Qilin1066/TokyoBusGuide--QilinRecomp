@@ -34,6 +34,12 @@
 #include "save_history.hpp"
 #include "settings.hpp"
 
+// A phone or tablet: the menu without what only a computer has (a window, screens to choose, F keys).
+// Defined by hand too, to draw that menu in a test (menu_layout_test.cpp).
+#if (defined(QILIN_IOS) || defined(__ANDROID__)) && !defined(QILIN_MENU_HANDHELD)
+#define QILIN_MENU_HANDHELD 1
+#endif
+
 namespace tokyobus {
 
 class Menu {
@@ -110,6 +116,7 @@ public:
     void finish_pending_capture();
 
 private:
+    friend struct MenuLayoutTest;
     qilin::MenuShortcut menu_shortcut_;
     qilin::MenuPreviewInput preview_input_;
     bool handle(const void* sdl_event);

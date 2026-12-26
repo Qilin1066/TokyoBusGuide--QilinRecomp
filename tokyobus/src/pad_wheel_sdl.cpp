@@ -382,9 +382,10 @@ void WheelInput::open_haptics(Device& d) {
         d.haptic = nullptr;
         return;
     }
-    force_status_ = std::string("Force feedback: ") + (spring_ >= 0 ? "spring " : "") + (damper_ >= 0 ? "damper " : "") +
-                    (constant_ >= 0 ? "constant force" : "") +
-                    (spring_ < 0 || damper_ < 0 ? " (the rest made as a constant force)" : "");
+    std::string kinds = spring_ >= 0 ? "spring" : "";
+    if (damper_ >= 0) kinds += kinds.empty() ? "damper" : ", damper";
+    if (constant_ >= 0) kinds += kinds.empty() ? "constant force" : ", constant force";
+    force_status_ = "Force feedback: " + kinds + "." + (spring_ < 0 || damper_ < 0 ? " The rest is made as a constant force." : "");
 }
 
 void WheelInput::pause(bool paused) {

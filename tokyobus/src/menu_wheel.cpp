@@ -3,6 +3,8 @@
 
 #include "menu_wheel.hpp"
 
+#include "menu_widgets.hpp"
+
 #include <imgui.h>
 
 #include <algorithm>
@@ -12,6 +14,7 @@
 #include <string>
 
 namespace tokyobus {
+namespace ImGui = qilin::widgets;  // (each text shown is said in the menu's language)
 
 namespace {
 
@@ -85,8 +88,8 @@ bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
                 changed = true;
             }
             for (const auto& d : input.devices()) {
-                const std::string label = d->name + (d->wheel ? " (wheel)" : "");
-                if (ImGui::Selectable(label.c_str(), s.steering.device == d->guid)) {
+                const std::string label = d->name + (d->wheel ? " " + qilin::text::say("(wheel)") : std::string());
+                if (::ImGui::Selectable(label.c_str(), s.steering.device == d->guid)) {
                     s.steering = WheelBinding{WheelBinding::Kind::axis, d->guid, d->name, 0, 0};
                     changed = true;
                 }
@@ -106,9 +109,11 @@ bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
     ImGui::TextDisabled("%s", input.force_status().c_str());
     {
         int source = s.angle_source == "moza" ? 1 : 0;
+#if !defined(QILIN_IOS) && !defined(__ANDROID__) && !defined(QILIN_MENU_HANDHELD)  // (MOZA's DLL is for Windows)
         if (ImGui::RadioButton("Its steering axis", &source, 0)) { s.angle_source = "axis"; changed = true; }
         ImGui::SameLine();
         if (ImGui::RadioButton("MOZA physical angle (Windows, MOZA_SDK.dll)", &source, 1)) { s.angle_source = "moza"; changed = true; }
+#endif
         if (source == 1) {
             ImGui::TextDisabled("%s", input.moza_status().c_str());
             ImGui::SameLine();
@@ -144,8 +149,8 @@ bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
     changed |= ImGui::Checkbox("Both pedals on one axis (combined)", &s.combined_pedals);
     auto pedal = [&](const char* name, PedalSettings& p, int which, float value) {
         ImGui::PushID(name);
-        ImGui::Text("%s: %s", name, p.axis.empty() ? (s.combined_pedals ? "(none)" : "(the wheel's own, if it has it)")
-                                                   : described(p.axis, input).c_str());
+        const std::string axis = p.axis.empty() ? (s.combined_pedals ? "(none)" : "(the wheel's own, if it has it)") : described(p.axis, input);
+        ImGui::TextUnformatted((qilin::text::say(name) + ": " + qilin::text::say(axis)).c_str());
         ImGui::SameLine();
         if (waiting.what == which) {
             const auto [rest, far] = input.pedal_range();

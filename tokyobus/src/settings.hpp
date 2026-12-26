@@ -64,6 +64,9 @@ inline constexpr bool kSleepPauses = false;
 inline constexpr bool kSleepPauses = true;
 #endif
 
+// [display] menu_language's names (menu_text.hpp's languages).
+inline constexpr const char* kMenuLanguages[] = {"english", "german", "french", "spanish", "italian"};
+
 struct Settings {
     // [wheel]: a steering wheel, its pedals and force feedback (settings_wheel.hpp, docs/wheels.md).
     WheelSettings wheel;
@@ -76,6 +79,7 @@ struct Settings {
     unsigned window_width = 0, window_height = 0;
     int window_x = kWindowCentered, window_y = kWindowCentered;
     bool window_maximized = false;
+    unsigned menu_language = 0;       // the settings menu's own words: 0 the system's language, else 1 + its place in kMenuLanguages
     unsigned menu_size = 100;         // this menu's text and controls, percent (kMenuSizeLeast to kMenuSizeMost)
 #if defined(__ANDROID__)
     bool pause_unfocused = true;      // the game held while another app has the focus (split screen, the notifications, a call's screen)
