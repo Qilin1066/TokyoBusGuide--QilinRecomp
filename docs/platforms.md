@@ -45,6 +45,10 @@ the button each game reads it from (`pad_accelerator` and `pad_brake`: R2 and L2
 and R2 are drawn too); the steering is a drag from wherever the thumb lands. The right stick, L3 and R3 aren't drawn.
 The layout keeps to SDL's safe area. In the menu a finger's drag scrolls (`menu_touch.hpp`).
 
+Under the buttons stands what they do in the bus, where the notes know it (`docs/wheels.md`, `docs/machine.md`): the
+doors on cross in tbg1, the indicators on square and circle in tbg2. The horn's and the announcements' buttons aren't
+known yet. L1 and R1 aren't drawn: they are the pedals with the games' standard controls.
+
 ## iPad (and iPhone)
 
 As Toy Commander has it: the macOS app carries an iOS kit (`package-ios-kit.sh`, `Contents/Resources/ios-kit/`) and

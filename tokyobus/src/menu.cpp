@@ -637,7 +637,12 @@ void Menu::draw_touch(ImDrawList* to, const TouchLayout& l, bool whole) const {
         const std::string word = qilin::text::say(name);
         label(ImVec2(s.x, s.y), word.c_str(), (word.size() > 5 ? 18.0f : 22.0f) * u, ImVec4(1, 1, 1, 1));
     }
-    // The four faces, by the shapes and colours on the pad.
+    // The four faces, by the shapes and colours on the pad, and what each does in the bus where that is known
+    // (docs/wheels.md, docs/machine.md: the games' standard controls).
+    const auto caption = [&](TouchKey k) -> const char* {
+        if (hooks_.tbg2) return k == TouchKey::Square || k == TouchKey::Circle ? "Indicator" : nullptr;
+        return k == TouchKey::Cross ? "Doors" : nullptr;
+    };
     for (const TouchKey k : {TouchKey::Cross, TouchKey::Circle, TouchKey::Square, TouchKey::Triangle}) {
         static const ImVec4 kColours[] = {ImVec4(0.55f, 0.7f, 1.0f, 1), ImVec4(1.0f, 0.42f, 0.4f, 1), ImVec4(1.0f, 0.6f, 0.85f, 1), ImVec4(0.35f, 0.9f, 0.7f, 1)};
         const auto& s = l.at(k);
@@ -647,19 +652,21 @@ void Menu::draw_touch(ImDrawList* to, const TouchLayout& l, bool whole) const {
         if (lit) colour = ImVec4(1, 1, 1, 1);
         colour.w = words;
         const ImU32 line = ImGui::GetColorU32(colour), under = ImGui::GetColorU32(ImVec4(0, 0, 0, 0.6f * words));
-        const float r = 12 * u;
+        const char* const does = caption(k);
+        const float r = (does ? 10 : 12) * u, y = s.y - (does ? 6 * u : 0);
         for (const auto& [ink_, wide] : {std::pair{under, 6.0f * u}, std::pair{line, 3.6f * u}}) {
             if (k == TouchKey::Cross) {
-                to->AddLine(ImVec2(s.x - r, s.y - r), ImVec2(s.x + r, s.y + r), ink_, wide);
-                to->AddLine(ImVec2(s.x - r, s.y + r), ImVec2(s.x + r, s.y - r), ink_, wide);
+                to->AddLine(ImVec2(s.x - r, y - r), ImVec2(s.x + r, y + r), ink_, wide);
+                to->AddLine(ImVec2(s.x - r, y + r), ImVec2(s.x + r, y - r), ink_, wide);
             } else if (k == TouchKey::Circle) {
-                to->AddCircle(ImVec2(s.x, s.y), 1.1f * r, ink_, 0, wide);
+                to->AddCircle(ImVec2(s.x, y), 1.1f * r, ink_, 0, wide);
             } else if (k == TouchKey::Square) {
-                to->AddRect(ImVec2(s.x - r, s.y - r), ImVec2(s.x + r, s.y + r), ink_, 0, wide);
+                to->AddRect(ImVec2(s.x - r, y - r), ImVec2(s.x + r, y + r), ink_, 0, wide);
             } else {
-                to->AddTriangle(ImVec2(s.x, s.y - 1.2f * r), ImVec2(s.x + 1.15f * r, s.y + 0.8f * r), ImVec2(s.x - 1.15f * r, s.y + 0.8f * r), ink_, wide);
+                to->AddTriangle(ImVec2(s.x, y - 1.2f * r), ImVec2(s.x + 1.15f * r, y + 0.8f * r), ImVec2(s.x - 1.15f * r, y + 0.8f * r), ink_, wide);
             }
         }
+        if (does) label(ImVec2(s.x, s.y + 16 * u), qilin::text::say(does).c_str(), 11 * u, ImVec4(1, 1, 1, 1));
     }
     for (const auto& [key, name] : {std::pair{TouchKey::Select, "SELECT"}, std::pair{TouchKey::Start, "START"}, std::pair{TouchKey::L2, "L2"}, std::pair{TouchKey::R2, "R2"}}) {
         const auto& s = l.at(key);
@@ -703,6 +710,8 @@ void Menu::touch_settings() {
     if (s_.touch == TouchMode::off || (!touch_device_ && s_.touch != TouchMode::always)) return;
     ImGui::TextWrapped("The higher your thumb is on Gas or Brake, the further it is pressed. Slide from one onto a button to hold both. "
                        "Steer by dragging your other thumb to the side, from wherever it lands.");
+    ImGui::TextWrapped("%s", hooks_.tbg2 ? "With the game's standard controls, square and circle are the indicators. Up is the forward gear and Down the reverse gear, at a standstill."
+                                         : "With the game's standard controls, cross shuts the doors.");
     bool trying = false;
     const auto slider = [&](const char* label, unsigned* value, unsigned least, unsigned most) {
         int v = int(*value);
