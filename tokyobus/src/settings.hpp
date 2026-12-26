@@ -77,8 +77,8 @@ struct Settings {
     int window_x = kWindowCentered, window_y = kWindowCentered;
     bool window_maximized = false;
     unsigned menu_size = 100;         // this menu's text and controls, percent (kMenuSizeLeast to kMenuSizeMost)
-#if defined(__ANDROID__) || defined(QILIN_IOS)
-    bool pause_unfocused = true;      // the game held while another app has the focus (split screen, a call)
+#if defined(__ANDROID__)
+    bool pause_unfocused = true;      // the game held while another app has the focus (split screen, the notifications, a call's screen)
 #else
     bool pause_unfocused = false;     // the game held while another window has the focus
 #endif

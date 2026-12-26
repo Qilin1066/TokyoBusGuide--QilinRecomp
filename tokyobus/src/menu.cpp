@@ -1316,6 +1316,9 @@ void Menu::play_page() {
     if (kSleepPauses) ImGui::Checkbox("Pause when the computer sleeps", &s_.pause_asleep);
 #else
     ImGui::SeparatorText("Pause by itself");
+#if defined(__ANDROID__)
+    ImGui::Checkbox("Pause when another app is in front", &s_.pause_unfocused);  // (split screen, the notifications, a call's screen)
+#endif
 #endif
     ImGui::Checkbox("Pause when a playing controller is disconnected", &s_.pause_on_disconnect);
 
