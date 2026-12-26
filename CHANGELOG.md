@@ -4,50 +4,38 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
-- The launcher's download line and building time are wholly in German, French, Spanish and Italian: the time left and the seconds were in English.
-- "The image is damaged" is said only when the image is. A full drive or a folder that can't be written to is named for what it is.
-- Windows: with a very long folder path, the launcher finds the files of a disc's folder, on a network drive too.
-- Windows: when the connection breaks off during an update or another download, the launcher goes on from there. It took what had come for the whole file, refused it and began again from the start.
-- An update that was cut off is finished at a later start, once the new version's own files are seen to be whole, and its folder (over 1 GB, beside the game's) goes. The old launcher stayed with the new version, and the folder stayed for good.
-- An update that is cut off (the power, Task Manager) always leaves a "Play ..." file to start. In one short moment there was none.
 ### Added
 
 - RecompLauncher shows a disc image of either game that matches Redump's record as verified, and knows both games' saves.
 
 ### Fixed
-- "Previous saves": after the clock of your computer was set back, a new copy of the memory card is the first in the list, under the date it was made on. It was listed as an older one, and was the first to be removed.
-- Windows: the start is a little shorter. The graphics driver is loaded while the window is made, not after it (0.13 s on the computer this was measured on).
-- Android: a saves file that was cut off while it was copied is refused, also when the cut lies exactly between two files, and nothing is changed. It was taken for a whole one, and the saves after the cut were gone from the game (they stayed in the copy the app keeps of the saves before).
-- Windows: a file whose name holds half a character (Windows allows it, other programs rarely make one) no longer ends the program when it lies in a folder the game reads (its data folder, texture packs).
-- A `gamecontrollerdb.txt` saved in Windows' Notepad as "Unicode" is read. No layout was found in it, and one saved as "UTF-8 with BOM" lost its first.
-- A `.cue` sheet saved in Windows' Notepad as "Unicode" is read. It was refused.
-- Files of up to 100 MB that earlier versions could leave in the data folder, when the game ended while it saved its compiled shaders, are removed.
 
-- Sound on a device of a low rate, above all a Bluetooth headset whose microphone is in use, no longer has false notes
-  and hiss in it: what such a device can't play came back mirrored, as loud as it was. On every other device the sound
-  is exactly as before.
-- The downloads hold the full licence texts of the Vulkan headers, beside the file that only names them.
-- Android: a phone whose battery ends, or that restarts, just after the game was built or copied no longer leaves half a
-  game that counts as ready and ends as it starts. The app sees that it isn't whole and offers to build it.
-- Android: when the device runs short of memory and Android ends the recompiler or the linker, that step starts again
-  by itself, twice at most, where the whole build stopped. If it still doesn't fit, the message says so instead of
-  "failed (137)".
-- Android: a build or a copy that was cut off with the app is told the next time you open it, and what to do.
-- Android: a notification says when a build or a copy has ended while you are in another app, or why it failed.
-- A disc image that can't be opened (another program holds it, or you may not read it) is said as such, with what to do.
-  It was called "not a PlayStation 2 disc image", as if the image were bad.
-- Windows: a `.cue` whose track file is in a folder beside it is read from a folder very deep inside others (paths of
-  more than 260 characters). The track was said not to be where the sheet says.
-- Windows: a saved copy of the memory card can be restored where you have put the data folder that deep inside others.
-  The game said it couldn't look at the copy, and the card stayed as it was.
-- Android: a second tap on Play while the game's screen opens no longer ends the game that is starting.
-- Android: when the device doesn't give the app its shared storage, the app says that your game is on it. It asked for
-  the game again, as if you had never added it.
-- Android: when an SD card or a USB drive is taken out during a copy, the app says in plain words what to do.
-- Linux: building the game takes less time and much less room. The bundled compiler wrote debug information nobody uses into every compiled file. The game is built again once after this update.
-- After an update the game is compiled again only when the update changed something its code is made of. The downloads also held headers that code never reads, and a change in one of those had all of it compiled anew. After this update it is built once more.
+- Sound: on a Bluetooth headset whose microphone is in use, and other devices of a low sample rate, music and voices no longer have a harsh hiss or ringing over them. Every other device sounds exactly as before.
+- "Previous saves": after your computer's clock was set back, a new copy of the memory card is the first in the list. It was listed as an older one, and was the first to be removed.
+- A `.cue` sheet saved in Windows' Notepad as "Unicode" is read. It was refused.
+- A disc image that can't be opened (another program holds it, or you may not read it) is named as that, with what to do. It was called "not a PlayStation 2 disc image".
+- After later updates the game is built again only when its code has changed. This update builds it once more.
 - The screen may turn off, as in other programs, once the game has been paused and untouched for a minute: its menu is open or it waits behind another window. The game kept it lit, on a phone until the battery was empty. The game and its sound wait where they were.
-- Android: the phone's screen is asked for the rate of the game's pictures. A 90 Hz screen can then show each for the same time, and one at 120 Hz needn't refresh twice for each.
+- The launcher's download line and building time are wholly in German, French, Spanish and Italian. The time left was in English.
+- The launcher calls a disc image damaged only when it is. A full drive or a folder that can't be written to is named for what it is.
+- Windows: a download or update in the launcher that breaks off goes on where it stopped. It began again from the start.
+- The launcher finishes an update that was cut off (a power cut, say) the next time you start it, and its leftover folder of over 1 GB is removed. A "Play ..." file to start is always there.
+- Windows: the launcher finds a disc's files in a very deep folder, on a network drive too.
+- Windows: the game starts a little sooner.
+- Windows: a file with half a character in its name (rare) no longer ends the program when it lies in a folder the game reads (its data folder, texture packs).
+- Windows: a `.cue` whose track files are in a folder beside it is read from a very deep folder too (paths of more than 260 characters).
+- Windows: a saved copy of the memory card can be restored when the data folder is very deep in others (paths of more than 260 characters).
+- Linux: building the game takes less time and much less room.
+- Android: a saves file that was cut off while it was copied is always refused, and your saves stay as they are. One cut exactly between two files was taken for whole, and the saves after the cut were gone from the game.
+- Android: a phone that goes off or restarts just after the game was built or copied no longer leaves half a game that counts as ready. The app sees that it isn't whole and offers to build it.
+- Android: when memory is short and Android ends a part of the build, that part is started again, up to twice, instead of the whole build stopping. After that the app says that memory ran out.
+- Android: a copy or a build that was cut off is told of when you next open the app, with what to do.
+- Android: a notification says when a build or a copy has ended while you are in another app, or why it failed.
+- Android: a second tap on Play while the game opens no longer closes it.
+- Android: the screen is asked for the rate of the game's pictures. A 90 Hz screen can then show each for the same time.
+- Leftover files of up to 100 MB in the data folder, from a game that ended while it saved its compiled shaders, are removed.
+- A `gamecontrollerdb.txt` saved in Windows' Notepad is read in full. One saved as "Unicode" gave no layouts, one saved as "UTF-8 with BOM" lost its first.
+- The download has the full licence texts of the Vulkan headers.
 
 ## [0.3.1] - 2026-12-25
 
