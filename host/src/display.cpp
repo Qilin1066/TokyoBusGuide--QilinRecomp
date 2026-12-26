@@ -30,6 +30,7 @@
 #include <set>
 #include <mutex>
 #include <span>
+#include <optional>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -437,6 +438,22 @@ struct Display::Impl {
     mutable bool gyro_wanted = false;  // gyro() or has_gyro() asked: the pads' gyroscopes are turned on (not before)
     bool log_input = false;    // QILIN_INPUT_LOG: every change of the buttons
     uint32_t logged = 0;
+    // The controllers from a display to the one made in its place (Display::leave_pads).
+    struct KeptPads {
+        std::vector<Pad> pads;
+        std::vector<std::string> joined;
+        std::map<std::string, std::string> last_paths;
+        std::set<SDL_JoystickID> unopenable_pads;
+        std::vector<SDL_JoystickID> mapped_wheels;
+        std::function<bool(uint32_t)> pad_excluded;
+        uint64_t next_join_order = 0;
+        unsigned deadzone = 25;
+    };
+    static std::optional<KeptPads>& kept_pads() {
+        static std::optional<KeptPads> kept;
+        return kept;
+    }
+    bool pads_left = false;  // left for the next display: SDL's gamepads aren't stopped with this one
 
     void open_pad(SDL_JoystickID id, bool announce_wheel = true) {
         for (const Pad& p : pads)
@@ -1179,6 +1196,13 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
 #endif
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) die("SDL can't start: %s", SDL_GetError());
         d.log_input = std::getenv("QILIN_INPUT_LOG") != nullptr;
+        if (auto kept = std::exchange(Impl::kept_pads(), std::nullopt)) {
+            SDL_QuitSubSystem(SDL_INIT_GAMEPAD);  // (counted twice now: once is this display's)
+            d.pads = std::move(kept->pads), d.joined = std::move(kept->joined), d.last_paths = std::move(kept->last_paths);
+            d.unopenable_pads = std::move(kept->unopenable_pads), d.mapped_wheels = std::move(kept->mapped_wheels);
+            d.pad_excluded = std::move(kept->pad_excluded);
+            d.next_join_order = kept->next_join_order, d.deadzone = kept->deadzone;
+        }
         use_controller_db(options.controller_db_folder);
         d.map_wheels();
         list_controllers();
@@ -1305,7 +1329,7 @@ Display::~Display() {
         SDL_DestroyWindow(d.window);
         // Only what this display started: SDL_Quit would also end the sound
         // output's audio subsystem, which it owns and quits itself.
-        SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+        SDL_QuitSubSystem(d.pads_left ? SDL_INIT_VIDEO : SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
     }
 }
 
@@ -1764,6 +1788,17 @@ std::string Display::player_controller(unsigned player) const {
     return name ? name : "a controller";
 }
 unsigned Display::controllers_connected() const { return static_cast<unsigned>(impl_->pads.size()); }
+void Display::leave_pads() {
+    Impl& d = *impl_;
+    if (!d.window || d.pads_left) return;
+    rumble(false);
+    Impl::KeptPads kept;
+    kept.pads = std::exchange(d.pads, {}), kept.joined = std::exchange(d.joined, {}), kept.last_paths = d.last_paths;
+    kept.unopenable_pads = d.unopenable_pads, kept.mapped_wheels = d.mapped_wheels, kept.pad_excluded = d.pad_excluded;
+    kept.next_join_order = d.next_join_order, kept.deadzone = d.deadzone;
+    Impl::kept_pads() = std::move(kept);
+    d.pads_left = true;
+}
 void Display::reset_player_order() {
     Impl& d = *impl_;
     rumble(false);

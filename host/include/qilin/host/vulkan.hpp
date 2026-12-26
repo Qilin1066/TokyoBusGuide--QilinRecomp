@@ -23,6 +23,18 @@ namespace qilin::host {
 
 [[noreturn]] void die(const char* format, ...);
 void check(VkResult r, const char* what);  // dies with the call's name and the error, by name
+// The driver stopped or reset the GPU (VK_ERROR_DEVICE_LOST): thrown by check on a thread that asked
+// for that with throw_lost(true): its caller makes the device again (video.cpp). On any other thread it
+// ends the program, as every other error does. throw_lost gives back what was set before.
+struct DeviceLost {
+    const char* call;
+};
+bool throw_lost(bool on);
+// Whether the device made last has been lost (as far as a call has met it).
+bool device_lost();
+// Tests: the answer to this thread's `after`th check from now (0: the next) is taken for a lost device.
+// Below 0: none.
+void lose_device_for_test(int after);
 const char* result_name(VkResult r);       // "VK_ERROR_DEVICE_LOST", or "an unknown result"
 // Waits for a fence as long as the GPU may reasonably take: said in the log after 5 s, and dies
 // after 30 with what a player can do (a hung driver, or another program's overlay holding the GPU,
@@ -138,6 +150,9 @@ struct Gpu {
                       VkSurfaceKHR (*make_surface)(VkInstance, void*) = nullptr, void* surface_arg = nullptr,
                       VkSurfaceKHR* surface_out = nullptr);
     void destroy();
+    // Whether a driver offers a device to draw with at all just now: after a lost one, a driver being
+    // updated or started again may take some seconds. Not while a Gpu is in use.
+    static bool offered();
 
     // The device to use when it's there (by its label in `usable`; empty: the best one).
     // Set before create.
