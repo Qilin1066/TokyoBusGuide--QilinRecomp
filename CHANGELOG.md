@@ -25,6 +25,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Building leaves less on the disk: the recompiled code goes once the game is built (not on a Mac), and on Linux no second copy of it stays in your home folder.
 - "Room on the disk" in the launcher also shows the download itself and what updates that didn't finish left beside it, which can be removed there.
 - The launcher's line on which file to choose is in German, French, Spanish and Italian too.
+- Phones and tablets: a new installation pauses the game when a call or another app comes over it. The setting is in the menu, as before.
+- Phones and tablets: the hint at the start and the list of keys name what a phone has (Back, a controller's Back + Start) instead of F1 and F11.
+- Steam Deck: in game mode the game starts full screen. Its small window was enlarged and blurred.
+- Android: another game's disc image is refused after its first bytes, with its name. It was copied whole first.
 - Windows: the launcher finds a disc's files in a very deep folder, on a network drive too.
 - Windows: the game starts a little sooner.
 - Windows: a file with half a character in its name (rare) no longer ends the program when it lies in a folder the game reads (its data folder, texture packs).
