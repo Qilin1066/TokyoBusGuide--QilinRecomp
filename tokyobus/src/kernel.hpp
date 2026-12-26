@@ -30,9 +30,12 @@ void delivery_point(Cpu& cpu);
 // does (nothing in a handler or with the guest's interrupts off), and counts the delivery by `pc`.
 void loop_attend(Cpu& cpu, uint32_t pc);
 // For the natives of functions that only wait (game_waits.cpp): the calling guest thread, whose code would spin there,
-// sleeps until `done(cpu)` (null: never) or the now_ns() time `until`. Interrupts that come meanwhile are the clock
-// thread's to deliver, at once; `done` is looked at after each delivery and at every vertical blank (so it may be asked
-// on the clock thread). The thread keeps the core, as a spinning one does, but for a better one a handler makes ready.
+// sleeps until `done(cpu)` (null: never; else something the vertical blank or an interrupt brings) or the now_ns() time
+// `until`. It wakes a little before the time, or the next blank, by what this computer's wakes have been late
+// (wake_margin.hpp), and waits for the rest awake. Interrupts that come while it sleeps are the clock thread's to
+// deliver, at once; it looks at `done` after each delivery and at every vertical blank. Once `done` was true the wait is
+// over, even if it no longer is when the thread wakes (tbg1's flag stands for 1.4 ms): the caller doesn't look again.
+// The thread keeps the core, as a spinning one does, but for a better one a handler makes ready.
 // `pc` names the wait where an interrupt was pending already (loop_attend).
 void idle_wait(Cpu& cpu, uint32_t pc, int64_t until, bool (*done)(const Cpu&));
 // Whether lifted loops' back-edges are delivery points (TOKYOBUS_LOOP_CHECKS=0: off; tests).

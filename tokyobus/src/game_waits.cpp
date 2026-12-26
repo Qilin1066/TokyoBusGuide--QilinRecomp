@@ -37,9 +37,12 @@ bool tbg1_blank_come(const Cpu& c) {
     const uint32_t gp = c.gpr[28].w[0];
     return read32(gp - 30176) != read32(gp - 28292) && read32(gp - 28296) != 0;
 }
+// The whole function: the game's own would look at the flag again, which a thread woken late finds down (the blank's end,
+// 1.4 ms on), and wait for another blank. It ends as the game's does, with the count it waited for noted.
 void tbg1_blank(Cpu& c) {
     kernel::idle_wait(c, kTbg1Blank, INT64_MAX, tbg1_blank_come);
-    machine().call_game(kTbg1Blank, c);
+    const uint32_t gp = c.gpr[28].w[0], count = read32(gp - 28292);
+    std::memcpy(machine().host(gp - 30176, 4), &count, 4);
 }
 
 // ---- tbg2 (SLPM-65982 1.02) ----
@@ -63,6 +66,20 @@ void tbg2_blank(Cpu& c) {
     intc::write_i_stat(kBlankBit);
 }
 
+// sceSifCheckStatRpc: is the IOP still at work on this call? Six loops do nothing but ask it again (loading, mostly);
+// asked from one of those it answers once the call is over. Its other callers get their answer at once.
+constexpr uint32_t kTbg2RpcBusy = 0x0010ae28;
+constexpr uint32_t kTbg2RpcLoops[] = {0x001bb908, 0x001bcc08, 0x001bccf0, 0x001bd1e0, 0x001bd688, 0x001c6f30};  // (ra)
+bool tbg2_rpc_over(const Cpu& c) {
+    const uint32_t client = c.gpr[4].w[0], packet = read32(client);
+    return packet == 0 || read32(client + 4) != read32(packet + 24) || (read32(packet + 16) & 1) == 0;
+}
+void tbg2_rpc_busy(Cpu& c) {
+    if (std::ranges::find(kTbg2RpcLoops, c.gpr[31].w[0]) != std::end(kTbg2RpcLoops))
+        kernel::idle_wait(c, kTbg2RpcBusy, INT64_MAX, tbg2_rpc_over);
+    machine().call_game(kTbg2RpcBusy, c);
+}
+
 }  // namespace
 
 void install_game_waits(const char* game) {
@@ -73,7 +90,8 @@ void install_game_waits(const char* game) {
         GuestFn native;
     };
     constexpr Wait kWaits[] = {
-        {"tbg1", kTbg1Pace, tbg1_pace}, {"tbg1", kTbg1Blank, tbg1_blank}, {"tbg2", kTbg2Lines, tbg2_lines}, {"tbg2", kTbg2Blank, tbg2_blank}};
+        {"tbg1", kTbg1Pace, tbg1_pace}, {"tbg1", kTbg1Blank, tbg1_blank}, {"tbg2", kTbg2Lines, tbg2_lines}, {"tbg2", kTbg2Blank, tbg2_blank},
+        {"tbg2", kTbg2RpcBusy, tbg2_rpc_busy}};
     Machine& m = machine();
     for (const Wait& w : kWaits) {
         if (std::strcmp(w.game, game) != 0) continue;

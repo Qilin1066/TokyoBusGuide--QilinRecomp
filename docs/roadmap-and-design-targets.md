@@ -58,7 +58,7 @@ Wanted, and what each takes:
 - **Brightness, contrast, gamma, saturation and a colour blindness aid**: a last pass in the shared display code.
 - **Sound: a night mode, mono for one ear, balance**: three steps at the end of the mixer, and their settings.
 - **Other loops that only wait for a flag**: the waits of every picture sleep now (docs/machine.md, "The games' waits").
-  Those met while loading still spin (tbg2's on `sceSifCheckStatRpc`, `0x10ae28`; tbg1's second copy of its
-  vertical-blank wait, inside `0x168404`'s function).
+  tbg1's second copy of its vertical-blank wait still spins (`0x168404`, in the middle of the function that sets the
+  display's mode): one blank at most for each new mode.
 - **Jump tables' bounds** (`recomp/src/ee_cfg.cpp`, `read_table`): take an `sltiu` for a table's bound only where a branch
   on its result leaves the line, and stop at a call. Wants both discs lifted before and after, and the functions compared.

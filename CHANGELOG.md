@@ -14,6 +14,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- On a computer kept busy by other programs, both games keep the pace of their pictures better.
 - Sound: on a Bluetooth headset whose microphone is in use, and other devices of a low sample rate, music and voices no longer have a harsh hiss or ringing over them. Every other device sounds exactly as before.
 - "Previous saves": after your computer's clock was set back, a new copy of the memory card is the first in the list. It was listed as an older one, and was the first to be removed.
 - A `.cue` sheet saved in Windows' Notepad as "Unicode" is read. It was refused.

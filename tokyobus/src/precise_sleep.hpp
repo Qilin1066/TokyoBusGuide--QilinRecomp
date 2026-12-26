@@ -23,6 +23,12 @@
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
+#elif defined(__APPLE__)
+#include <pthread.h>
+#elif defined(__linux__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 
 namespace tokyobus {
@@ -99,6 +105,19 @@ inline bool raise_mixer_priority() {
     return SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) != FALSE;
 #else
     return false;
+#endif
+}
+
+// The calling thread's priority raised for the machine's clock: little work, and all of it due at a time. At the usual one,
+// with every thread of the game asleep, its vertical blanks came 2 ms late or more on a computer kept busy by other
+// programs. Where the system refuses (Linux, most often) it stays as it is.
+inline void raise_clock_priority() {
+#if defined(_WIN32)
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+#elif defined(__APPLE__)
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#elif defined(__linux__)
+    (void)setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), -8);  // (per thread; Android lets an app)
 #endif
 }
 
