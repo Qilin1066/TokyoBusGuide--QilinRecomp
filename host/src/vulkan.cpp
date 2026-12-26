@@ -765,6 +765,15 @@ bool Gpu::offered() {
 #endif
 }
 
+// An instance done with. It stays until the next one is: NVIDIA's driver is unloaded with the last instance,
+// also while a thread of its own is still busy with a device just ended, and the game crashed there.
+static void let_go_of_instance(VkInstance instance) {
+    static std::mutex lock;
+    static VkInstance kept = VK_NULL_HANDLE;
+    const std::lock_guard l(lock);
+    if (const VkInstance before = std::exchange(kept, instance)) vkDestroyInstance(before, nullptr);
+}
+
 void Gpu::destroy() {
     if (device) {
         const std::lock_guard hold(g_probe.lock);
@@ -786,7 +795,7 @@ void Gpu::destroy() {
             for (const auto& b : pool->blocks) vkFreeMemory(device, b->memory, nullptr);
     }
     if (device) vkDestroyDevice(device, nullptr);
-    if (instance) vkDestroyInstance(instance, nullptr);
+    if (instance) let_go_of_instance(instance);
     device = VK_NULL_HANDLE;
     instance = VK_NULL_HANDLE;
 }
