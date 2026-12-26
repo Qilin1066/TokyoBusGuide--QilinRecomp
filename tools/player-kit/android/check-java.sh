@@ -31,7 +31,10 @@ public class SDLActivity extends android.app.Activity {
 JAVA
 printf 'package io.github.qilin1066.tokyobus;\npublic final class BuildConfig { public static final boolean DEBUG = false; }\n' \
     > "$scratch/stubs/io/github/qilin1066/tokyobus/BuildConfig.java"
-printf 'package io.github.qilin1066.tokyobus;\npublic final class R { public static final class string { public static final int app_name = 1; } }\n' \
+raw="$(for file in "$here"/app/src/main/res/raw/*.txt; do
+    [ ! -e "$file" ] || printf ' public static final int %s = 1;' "$(basename "$file" .txt)"
+done)"
+printf 'package io.github.qilin1066.tokyobus;\npublic final class R { public static final class string { public static final int app_name = 1; }\n public static final class raw {%s } }\n' "$raw" \
     > "$scratch/stubs/io/github/qilin1066/tokyobus/R.java"
 # Every source (so the launcher's own compile errors show here too), with warnings as errors.
 # (Compiled against Android 15's platform, Path.of passes and then isn't there on Android 13: File.toPath is.)
