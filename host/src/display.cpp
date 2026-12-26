@@ -44,6 +44,7 @@
 #include "qilin/host/wheel.hpp"
 #include "qilin/host/window_place.hpp"
 #include "qilin/host/window_watch.hpp"
+#include "qilin/host/driver_ahead.hpp"
 #include "shaders.inc"
 
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -1148,6 +1149,7 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
         d.target = Image::create(d.gpu, options.width, options.height, kFrameFormat,
                                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     } else {
+        driver_ahead::begin();  // (loaded while the window is made)
         // Keep discovering hotplug events in the background (the game is often started from
         // a console, which may keep the focus). poll() still suppresses controls and rumble
         // while another window has focus.
@@ -1212,6 +1214,7 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
         Uint32 n = 0;
         const char* const* ext = SDL_Vulkan_GetInstanceExtensions(&n);
         if (!ext) die("SDL has no Vulkan surface support here: %s", SDL_GetError());
+        driver_ahead::wait();
         d.gpu = Gpu::create(std::span(ext, n), true, make_sdl_surface, d.window, &d.surface);
 #endif
     }
