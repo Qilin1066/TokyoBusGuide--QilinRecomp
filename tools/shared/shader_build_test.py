@@ -27,6 +27,22 @@ class ShaderBuildTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    def test_cpp_reserved_names_are_refused(self):
+        # Metal's language is C++: a shader with a variable named `register` is refused there.
+        def module(name, member=False):
+            text = name.encode() + b"\0"
+            text += b"\0" * (-len(text) % 4)
+            body = struct.unpack(f"<{len(text) // 4}I", text)
+            operands = (1, 0, *body) if member else (1, *body)
+            return (0x07230203, 0x00010600, 0, 2, 0, (len(operands) + 1) << 16 | (6 if member else 5), *operands)
+
+        for name, member in (("register", False), ("register", True), ("template", False), ("this(u1;", False)):
+            with self.subTest(name=name, member=member), self.assertRaisesRegex(ValueError, "reserved word in C"):
+                shaders.checked_words(module(name, member), "shader")
+        for name in ("reg", "registers", "main", ""):
+            with self.subTest(name=name):
+                shaders.checked_words(module(name), "shader")
+
     def test_generated_shader_structure(self):
         text = "inline constexpr uint32_t fixture[] = {" + "".join(f"0x{w:08x}," for w in WORDS) + "};"
         shaders.check_generated(text, ["fixture"], "shader.inc")
