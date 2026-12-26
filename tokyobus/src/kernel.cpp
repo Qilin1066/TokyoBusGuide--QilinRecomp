@@ -15,6 +15,7 @@
 #include "host_profile.hpp"
 #include "intc.hpp"
 #include "precise_sleep.hpp"
+#include "qilin/host/thread_priority.hpp"
 #include "qilin/rt/ee.hpp"
 #include "qilin/rt/report.hpp"
 #include "timer.hpp"
@@ -364,7 +365,9 @@ void serve_idle() {
 
 void clock_main() {
     profile_host_thread("clock");
-    raise_clock_priority();
+    // Little work, and all of it due at a time: at the usual priority, with every thread of the game asleep, its vertical
+    // blanks came 2 ms late or more on a computer kept busy by other programs.
+    (void)qilin::host::raise_this_thread(qilin::host::ThreadRole::clock);
 #if defined(_WIN32)
     PreciseSleep fine_sleep;
 #endif
@@ -400,6 +403,7 @@ void clock_main() {
             // waits for the flag between them (tbg1) would miss it and lose a picture.
             next_end = std::max(next_start, now_ns()) + blank;
             period = g_vblank_period_ns.load(std::memory_order_relaxed);  // (a new pace from this blank on)
+            qilin::host::report_game_work(period);
             next_start += period;
             if (now > next_start + 4 * period) next_start = now + period;  // (a debugger's stop: no burst after)
             g_next_blank.store(next_start, std::memory_order_relaxed);
@@ -756,6 +760,7 @@ void boot(const BootImage& image, const std::vector<std::string>& argv) {
     GuestThread host([t] {
         try {
             profile_host_thread("guest thread 1");
+            (void)qilin::host::raise_this_thread(qilin::host::ThreadRole::game);
             trace::t_thread = static_cast<uint32_t>(t->id);
             trace::note(trace::Kind::Thread, static_cast<uint32_t>(t->priority));
             scheduler().adopt(t);

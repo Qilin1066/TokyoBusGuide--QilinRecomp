@@ -28,15 +28,21 @@ set(QILIN_HOST_DIR ${CMAKE_CURRENT_LIST_DIR})
 # counted for a crash to wait for (writes_under_way.hpp).
 find_package(Threads REQUIRED)
 add_library(qilin_file_store STATIC ${QILIN_HOST_DIR}/src/file_store.cpp ${QILIN_HOST_DIR}/src/file_writer.cpp
-    ${QILIN_HOST_DIR}/src/short_memory.cpp ${QILIN_HOST_DIR}/src/writes_under_way.cpp)
+    ${QILIN_HOST_DIR}/src/short_memory.cpp ${QILIN_HOST_DIR}/src/writes_under_way.cpp ${QILIN_HOST_DIR}/src/thread_priority.cpp)
 target_include_directories(qilin_file_store PUBLIC ${QILIN_HOST_DIR}/include)
-target_link_libraries(qilin_file_store PRIVATE qilin_warnings PUBLIC Threads::Threads)
+target_link_libraries(qilin_file_store PRIVATE qilin_warnings PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 add_executable(qilin_file_store_test ${QILIN_HOST_DIR}/tests/file_store_test.cpp)
 target_link_libraries(qilin_file_store_test PRIVATE qilin_file_store qilin_warnings)
 add_test(NAME qilin_file_store_test COMMAND qilin_file_store_test)
 add_executable(qilin_file_writer_test ${QILIN_HOST_DIR}/tests/file_writer_test.cpp)
 target_link_libraries(qilin_file_writer_test PRIVATE qilin_file_store qilin_warnings)
 add_test(NAME qilin_file_writer_test COMMAND qilin_file_writer_test)
+# The threads a picture waits for, ahead of the rest (thread_priority.hpp).
+add_executable(qilin_thread_priority_test ${QILIN_HOST_DIR}/tests/thread_priority_test.cpp)
+target_link_libraries(qilin_thread_priority_test PRIVATE qilin_file_store qilin_warnings)
+add_test(NAME qilin_thread_priority_test COMMAND qilin_thread_priority_test)
+add_test(NAME qilin_thread_priority_off_test COMMAND qilin_thread_priority_test off)
+set_tests_properties(qilin_thread_priority_off_test PROPERTIES ENVIRONMENT "QILIN_PRIORITY=normal")
 
 # ---- The host platform: window, input and audio (SDL3), Vulkan ----
 # The sister projects' host layer (PunchOutWii--QilinRecomp's host/). Fetched at
@@ -171,7 +177,7 @@ function(qilin_host_library game title)
     set(dir ${QILIN_HOST_DIR})
     add_library(qilin_host_${game} STATIC ${dir}/src/vulkan.cpp ${dir}/src/display.cpp ${dir}/src/post.cpp ${dir}/src/audio.cpp
         ${dir}/src/paths.cpp ${dir}/src/image.cpp ${dir}/src/capture.cpp ${dir}/src/cache_file.cpp ${dir}/src/pipeline_cache.cpp
-        ${dir}/src/crash_report.cpp ${dir}/src/quit_request.cpp ${dir}/src/start_mark.cpp ${dir}/src/fsr/fsr_constants.cpp)
+        ${dir}/src/crash_report.cpp ${dir}/src/quit_request.cpp ${dir}/src/start_mark.cpp ${dir}/src/thread_priority_desktop.cpp ${dir}/src/fsr/fsr_constants.cpp)
     target_include_directories(qilin_host_${game} PUBLIC ${dir}/include PRIVATE ${dir}/src ${QILIN_THIRD_PARTY}/fsr1 ${QILIN_THIRD_PARTY}/smaa)
     # The runtime's path helpers (image.cpp).
     if(EXISTS ${dir}/../recomp/runtime/path.hpp)

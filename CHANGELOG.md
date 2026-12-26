@@ -12,6 +12,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
+- Linux, Steam Deck, Mac and Android: on a device busy with other programs the game's work goes first, as it already did on Windows. On Android the system is also told how much time the game's pictures need, so that it gives them fast enough processor cores.
 - Long texts and buttons in the settings menu stay inside the window, on small screens too.
 - Phones and tablets: the settings menu leaves out what only a computer has (full screen, the choice of display, refresh rates of monitors, other windows).
 - Both games use far less of the processor: about a quarter of one core at Tokyo Bus Guide's title and a sixth at Tokyo Bus Guide 2's, where a whole one was kept busy. Laptops and phones stay cooler and their batteries last longer; the games run and look as before.

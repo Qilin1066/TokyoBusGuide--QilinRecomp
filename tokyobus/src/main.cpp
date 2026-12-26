@@ -64,6 +64,7 @@
 #include "qilin/host/file_store.hpp"
 #include "qilin/host/file_writer.hpp"
 #include "qilin/host/short_memory.hpp"
+#include "qilin/host/thread_priority.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 #include "qilin/rt/vu.hpp"
@@ -505,7 +506,10 @@ public:
     explicit GsThread(Gs& gs) : gs_(gs) {
         // (A host thread as the game's are, thread_host.hpp: a stack of their size, and on Linux and macOS a signal
         // stack, so that a fault in the renderer's code is reported rather than ending the game without a word.)
-        GuestThread t([this] { main(); });
+        GuestThread t([this] {
+            (void)qilin::host::raise_this_thread(qilin::host::ThreadRole::game);
+            main();
+        });
         t.detach();  // as the game's threads: it runs until the process ends
     }
 
@@ -777,6 +781,9 @@ int run(int argc, char** argv) {
     if (!log)
         qilin::rt::log("the log %s can't be written (%s): messages go to the console only",
                        qilin::utf8_path(folder / "tokyobus.log").c_str(), std::strerror(log_error));
+#if defined(TOKYOBUS_WINDOW)
+    qilin::host::raise_through_desktop();
+#endif
     run_above_background();  // (before the game's threads start: they take the process's priority)
     use_fine_timers();
     // TOKYOBUS_TRACE=<first blank>-<last blank> (trace.hpp, a development aid): the kernel's calls, the threads' waits,
@@ -1702,7 +1709,9 @@ int run(int argc, char** argv) {
     if (!qilin::host::wait_for_file_writes()) qilin::rt::log("settings: still being written at the exit");
     wait_for_iop_saves(std::chrono::seconds(10));
     std::fflush(nullptr);
+#if defined(TOKYOBUS_WINDOW)
     qilin::host::quit_done();  // (signing out of Windows waited for the saves and settings above)
+#endif
     // Guest threads are still parked on their host threads: end the process without unwinding them.
     std::_Exit(exit_code);
 }

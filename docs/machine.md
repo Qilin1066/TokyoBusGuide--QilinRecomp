@@ -383,10 +383,14 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
 - `TOKYOBUS_SOUND_MUTE=music,se,stream` (any of the three): LIBSND2's sequences, HD note sound effects or PCM streams
   written at volume 0, with their voices, steals and caps as they are, to measure one part of tbg2's mix alone in a
   TOKYOBUS_WAV recording.
-- `QILIN_PRIORITY=normal` (Windows): the process stays at normal priority. Otherwise it raises itself to above normal
+- `QILIN_PRIORITY=normal`: the priorities stay the system's. Otherwise on Windows the process raises itself to above normal
   at the start (`fault.hpp`'s `run_above_background`, as the Dreamcast ports do), so other programs keeping every core
   busy don't take the processor from the game's threads; the texture packs' reader and the pipeline cache's writer
-  lower themselves to the lowest level within it, which is other programs' normal.
+  lower themselves to the lowest level within it, which is other programs' normal. Elsewhere the threads a picture waits
+  for are raised one by one (`host/`'s `thread_priority.hpp`): the class for what the user waits for on macOS; the
+  priority Android's own drawing has, with a performance hint session told the busiest thread's work at each vertical
+  blank; on Linux what the user's limits allow, or else through the desktop (RealtimeKit or its portal, at most half of
+  what it serves a user), and for the clock thread a short time slice.
 - `TOKYOBUS_RAM_AT_EXIT=<file>`: RDRAM written to the file when the game exits or the run ends.
 - `TOKYOBUS_SHOT_RAM=1` (with `TOKYOBUS_SHOT_AT`): RDRAM also written at each of those pictures, to
   `<prefix>_<picture>.ram` beside its `.bmp`, to compare a game's state between pictures of one run. Copied on the

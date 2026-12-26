@@ -5,6 +5,7 @@
 #include <memory>
 #include <utility>
 
+#include "qilin/host/thread_priority.hpp"
 #include "qilin/rt/report.hpp"
 
 namespace tokyobus {
@@ -139,6 +140,7 @@ void Scheduler::start(std::unique_lock<std::mutex>& lk, Thread* t) {
     t->has_host = true;
     GuestThread host([this, t, generation] {
         t_self = t;
+        (void)qilin::host::raise_this_thread(qilin::host::ThreadRole::game);
         try {
             {
                 std::unique_lock inner(m);
