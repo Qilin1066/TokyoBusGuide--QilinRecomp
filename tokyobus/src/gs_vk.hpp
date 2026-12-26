@@ -11,6 +11,7 @@
 // Runtime code: no std::format.
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -83,6 +84,14 @@ public:
         uint64_t pipeline_us = 0, pipeline_worst_us = 0;
         // Microseconds the write-backs took, the GPU's wait and the CPU's copy into local memory.
         uint64_t writeback_us = 0;
+        // The passes into the GS's targets, and the pixels of theirs loaded (as many are stored): colour and depth.
+        uint64_t passes = 0, color_pixels = 0, depth_pixels = 0;
+        // Those whose first primitive is a sprite as wide as the target, and those of them where it writes every pixel
+        // of colour and depth, whatever was there: they needn't load anything. The last such sprite: its edges in 1/16
+        // pixels and the scissor's in pixels (x0, y0, x1, y1), the colour and depth targets' sizes.
+        uint64_t wide_first = 0, wide_whole = 0;
+        std::array<int32_t, 4> wide_edges{}, wide_scissor{};
+        std::array<uint32_t, 4> wide_targets{};
     } stats;
     // The bytes of the pipeline cache given back from the file at the start (0: none: a first run, another GPU or
     // driver, a damaged file).

@@ -358,7 +358,8 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
   TOKYOBUS_SHOTS's prefix as `_1<time in sixtieths>.bmp`; `Display::read_window_next`, the swapchain image only).
 - `TOKYOBUS_FPS=<s>` (window): every s seconds the presented frame rate and frame times, the pictures composed, the
   game's flips and how many vertical blanks lay between them (1, 2, 3, 4+), and GsVk's counters (batches, draws,
-  shader-blend copies, target uploads, write-backs, texture uploads and those found unchanged, new pipelines), and
+  shader-blend copies, target uploads, write-backs, texture uploads and those found unchanged, new pipelines), its
+  passes with what they load (and whether a sprite over every pixel begins them, which would make the load needless), and
   the VIF1 chains started (`dmac::starts`): tbg2 never changes DISPFB, so its frames are counted by those (one a
   frame) and `TOKYOBUS_CLOCK=frames` falls back to the host's clock with it.
 - `TOKYOBUS_WAV=<file>`: the mixer's output (48 kHz stereo) also written to a WAV file, with the window or headless

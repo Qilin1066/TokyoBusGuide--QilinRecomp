@@ -243,6 +243,10 @@ struct GsVk::Impl {
     bool rendering = false;
     Target* r_t = nullptr;
     Target* r_z = nullptr;
+    struct {  // the open batch's first primitive, if a sprite as wide as its target (GsVk::Stats)
+        bool is = false, whole = false;
+        std::array<int32_t, 4> edges{}, scissor{};
+    } first_sprite;
 
     std::vector<std::unique_ptr<Target>> targets;
     std::vector<Target*> page_users[512];
@@ -502,6 +506,10 @@ struct GsVk::Impl {
             ri.renderArea.extent.width = std::min(ri.renderArea.extent.width, z->img.width);
             ri.renderArea.extent.height = std::min(ri.renderArea.extent.height, z->img.height);
         }
+        ++self.stats.passes;
+        const uint64_t pixels = uint64_t(ri.renderArea.extent.width) * ri.renderArea.extent.height;
+        self.stats.color_pixels += pixels;
+        if (z) self.stats.depth_pixels += pixels;
         vkCmdBeginRendering(cb(), &ri);
         rendering = true;
         r_t = t;
@@ -1446,7 +1454,14 @@ struct GsVk::Impl {
             wr[i].pImageInfo = &ii[i];
         }
         vkUpdateDescriptorSets(gpu.device, 3, wr, 0, nullptr);
+        const uint64_t passes_before = self.stats.passes;
         begin_rendering(k.t, k.z);
+        if (first_sprite.is && self.stats.passes != passes_before) {
+            GsVk::Stats& st = self.stats;
+            ++st.wide_first, st.wide_whole += first_sprite.whole;
+            st.wide_edges = first_sprite.edges, st.wide_scissor = first_sprite.scissor;
+            st.wide_targets = {k.t->w, k.t->h, k.z ? k.z->w : 0, k.z ? k.z->h : 0};
+        }
         VkCommandBuffer c = cb();
         VkViewport vp{0, 0, float(k.t->img.width), float(k.t->img.height), 0.0f, 1.0f};
         vkCmdSetViewport(c, 0, 1, &vp);
@@ -1792,7 +1807,21 @@ struct GsVk::Impl {
         if (!verts.empty() &&
             (std::memcmp(&k, &batch, sizeof k) != 0 || ((k.copy == 1 || two_pass) && area.overlaps(box))))
             flush();
-        if (verts.empty()) batch = k;
+        if (verts.empty()) {
+            batch = k;
+            // For the stats: whether the batch's first primitive could stand for the pass's load.
+            first_sprite = {};
+            if (const Gs::Vertex &v0 = c.v[0], &v1 = c.v[1]; type == 6) {
+                first_sprite.edges = {std::min(v0.x, v1.x), std::min(v0.y, v1.y), std::max(v0.x, v1.x), std::max(v0.y, v1.y)};
+                first_sprite.scissor = {scx0, scy0, scx1, scy1};
+                const int32_t w = static_cast<int32_t>(t->w), h = static_cast<int32_t>(t->h), step = 16 / s;  // (a scaled pixel, in 1/16)
+                first_sprite.is = first_sprite.edges[0] <= 16 && first_sprite.edges[2] >= (w - 1) * 16;
+                first_sprite.whole = first_sprite.edges[0] <= 0 && first_sprite.edges[1] <= 0 && first_sprite.edges[2] > w * 16 - step &&
+                                     first_sprite.edges[3] > h * 16 - step &&
+                                     scx0 == 0 && scy0 == 0 && scx1 >= w - 1 && scy1 >= h - 1 && !k.copy && !fixed_blend && !two_pass &&
+                                     passes[0].atmode == 0 && passes[0].mask == 0xFu && (!z || (passes[0].zwrite && pk[25] == VK_COMPARE_OP_ALWAYS));
+            }
+        }
         verts.insert(verts.end(), gv, gv + n);
         area.unite(box);
         if (accurate) ++self.stats.accurate_draws;
