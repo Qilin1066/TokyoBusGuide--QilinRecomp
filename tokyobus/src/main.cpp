@@ -1540,6 +1540,12 @@ int run(int argc, char** argv) {
                                static_cast<unsigned long long>(vs.writebacks), static_cast<unsigned long long>(vs.tex_uploads),
                                static_cast<unsigned long long>(vs.tex_reused),
                                static_cast<unsigned long long>(vs.pipelines));
+                qilin::rt::log("fps:   GPU GS passes over the period: %llu, loading %.1f MB of colour and %.1f MB of depth; %llu begin with a sprite as wide as the target, %llu of them over every pixel; the last one: from %.4f,%.4f to %.4f,%.4f, scissor %d,%d to %d,%d, colour %ux%u, depth %ux%u",
+                               static_cast<unsigned long long>(vs.passes), vs.color_pixels * 4 / 1e6, vs.depth_pixels * 4 / 1e6,
+                               static_cast<unsigned long long>(vs.wide_first), static_cast<unsigned long long>(vs.wide_whole),
+                               vs.wide_edges[0] / 16.0, vs.wide_edges[1] / 16.0, vs.wide_edges[2] / 16.0, vs.wide_edges[3] / 16.0,
+                               vs.wide_scissor[0], vs.wide_scissor[1], vs.wide_scissor[2], vs.wide_scissor[3],
+                               vs.wide_targets[0], vs.wide_targets[1], vs.wide_targets[2], vs.wide_targets[3]);
             }
             bool closed = !display.poll() || qilin::host::quit_requested();
             while (!closed && display.in_background() && !stop.load()) {

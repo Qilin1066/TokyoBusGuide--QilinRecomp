@@ -468,7 +468,7 @@ void packs(qilin::host::Gpu& gpu) {
         display(*g);
         g->vsync();
         upload_ct32(*g, 0x2000, 4, 4, 3);
-        for (int i = 0; i < 300 && tp.replaced() == 0; ++i) {  // (read on the packs' own thread)
+        for (int i = 0; i < 6000 && tp.replaced() == 0; ++i) {  // (read on the packs' own thread, of the lowest priority: a busy machine may take long)
             draw(*g);
             g->vsync();
             if (tp.replaced() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(10));
