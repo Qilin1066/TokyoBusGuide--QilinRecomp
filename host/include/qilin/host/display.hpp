@@ -112,6 +112,13 @@ public:
     // Just before this display goes and another is made in its place (after a lost graphics device): the
     // controllers stay open, each with its id and its player's port, and the next display takes them over.
     void leave_pads();
+    // After a lost graphics device, once all else that draws is gone (the renderer, the menu): lets go
+    // of the device and waits until a card can be drawn with again, however long that takes; the
+    // window stays, answers, and can be closed. `step` is run some hundred times a second, with how
+    // often no card was there yet, and ends the wait by giving false. Without a window, which nobody
+    // could close, 90 seconds at most. After it this display only goes (leave_pads, its destructor).
+    enum class CardWait { Back, Closed, None };
+    CardWait wait_for_card(const std::function<bool(unsigned none_yet)>& step);
     // Controllers the game reads some other way (its steering wheel: an SDL_JoystickID, which `excluded` says true
     // for) aren't read as pads, nor rumbled, from the next poll; asked at every poll, so a binding changed in the
     // menu takes effect at once. Empty: none.

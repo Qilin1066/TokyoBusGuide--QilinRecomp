@@ -151,7 +151,8 @@ struct Gpu {
                       VkSurfaceKHR* surface_out = nullptr);
     void destroy();
     // Whether a driver offers a device to draw with at all just now: after a lost one, a driver being
-    // updated or started again may take some seconds. Not while a Gpu is in use.
+    // updated or started again may take some seconds. Not while a Gpu is in use. QILIN_TEST_NO_CARD=<n>
+    // (tests): the first n answers are no.
     static bool offered();
 
     // The device to use when it's there (by its label in `usable`; empty: the best one).

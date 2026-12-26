@@ -46,9 +46,6 @@ interfaces). This page holds the targets, the decisions behind them, and the roa
 
 Wanted, and what each takes:
 
-- **A graphics card that is lost** (a driver update or reset): the game ends with the reason. Going on takes making
-  the device, the display, the menu's pictures and the GS renderer anew, with the drawn targets' newer pages lost (local
-  memory has what was written back), and a switch that pretends the loss to test it.
 - **The menu in the player's language**: about 140 texts, each through a table, in the languages the launcher has; the
   Android app's own texts moved to `strings.xml` with them.
 - **At most 30 pictures a second while a phone is hot**: Android's thermal status, read once a second, and the display

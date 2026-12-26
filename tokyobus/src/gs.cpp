@@ -379,8 +379,10 @@ void Gs::flush_pending() {
     pending_.clear();
 }
 
+bool Gs::on_gpu() const { return renderer && options.backend == RendererBackend::vulkan && !renderer->lost(); }
+
 void Gs::draw_now(const Vertex* v, unsigned need, bool placed_scissor) {
-    if (renderer && options.backend == RendererBackend::vulkan) {
+    if (on_gpu()) {
         DrawCall dc;
         dc.prim = prim_;
         dc.attr = prmodecont_ ? prim_ : prmode_;
@@ -395,11 +397,12 @@ void Gs::draw_now(const Vertex* v, unsigned need, bool placed_scissor) {
         for (unsigned i = 0; i < need; ++i) dc.v[i] = v[i];
         ++stats.prims;
         renderer->draw(dc, options);
-    } else {
-        draw_scissor_ = placed_scissor ? &place_scissor_ : nullptr;
-        draw_queued(v);
-        draw_scissor_ = nullptr;
+        if (!renderer->lost()) return;
+        --stats.prims;  // (lost in this one: drawn below instead)
     }
+    draw_scissor_ = placed_scissor ? &place_scissor_ : nullptr;
+    draw_queued(v);
+    draw_scissor_ = nullptr;
 }
 
 void Gs::vertex_kick(uint64_t xyz, bool has_fog, bool draw) {
@@ -492,7 +495,7 @@ void Gs::load_clut(uint64_t tex0) {
     if (cpsm != PSMCT32 && cpsm != PSMCT16 && cpsm != PSMCT16S)
         qilin::rt::fatal("GS: CLUT in pixel format 0x%02x", cpsm);
     unsigned n = t8 ? 256 : 16;
-    if (renderer && options.backend == RendererBackend::vulkan) {
+    if (on_gpu()) {
         uint32_t cbw = csm ? bits(texclut_, 0, 6) : 1, rows = csm ? bits(texclut_, 12, 10) + 1 : 16;
         renderer->sync_local(cbp / 32, page_count(cpsm, cbp, cbw, rows));
     }
@@ -536,7 +539,7 @@ void Gs::start_transfer() {
     xfer_carry_.clear();
     xfer_x_ = 0;
     xfer_y_ = 0;
-    if (renderer && options.backend == RendererBackend::vulkan && trxdir_ != 3) {
+    if (on_gpu() && trxdir_ != 3) {
         // What the transfer reads, and what it writes (a partly overwritten target must be whole in memory first).
         uint32_t rows = bits(trxreg_, 32, 12);
         if (trxdir_ != 0)
@@ -810,7 +813,7 @@ void Gs::vblank_picture() {
     flush_pending();
     run_valid_ = false;  // (a line of text doesn't go on into the next frame)
     bool presented = false;
-    if (renderer && options.backend == RendererBackend::vulkan) {
+    if (on_gpu()) {
         DisplayRegs r;
         r.pmode = pmode_;
         r.smode2 = smode2_;

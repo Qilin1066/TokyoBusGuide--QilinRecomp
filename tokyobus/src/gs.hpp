@@ -244,6 +244,7 @@ private:
     std::vector<Vertex> pending_;
     unsigned pending_need_ = 3;
     HudPlace place_;  // the GIF path being fed (widescreen's flat_paths)
+    bool on_gpu() const;  // drawn by `renderer`
     // place_2d's scissor, placed with the primitive; the drawing uses it (draw_scissor_ while the software renderer
     // draws one).
     uint64_t place_scissor_ = 0;
@@ -326,6 +327,9 @@ public:
     virtual void sync_local(uint32_t first_page, uint32_t count) = 0;
     // Compose the display circuits and present. False: the GS composes in software (on_present).
     virtual bool vsync(const Gs::DisplayRegs& regs, const RendererOptions& options) = 0;
+    // The graphics device is lost: nothing is drawn with this renderer any more, and the GS goes on in software
+    // until it is given another one (what it draws meanwhile is in local memory, where that one finds it).
+    virtual bool lost() const { return false; }
 };
 
 }  // namespace tokyobus

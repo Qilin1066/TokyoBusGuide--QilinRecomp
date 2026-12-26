@@ -21,6 +21,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- When the graphics driver stops or restarts while you play (a driver update, an overheating graphics card, the PC woken from sleep), the game pauses, starts drawing again on the restarted driver and goes on where it was. A title or loading screen comes back too, and each controller keeps its player. While no graphics card is there, the window waits for one and can be closed. The game ended there, and what wasn't saved was lost.
 - On a computer kept busy by other programs, both games keep the pace of their pictures better.
 - Mac: closing the game's window ends it properly. Each time it ended as a crash, before the wait for the last saves and settings to be written.
 - Sound: on a Bluetooth headset whose microphone is in use, and other devices of a low sample rate, music and voices no longer have a harsh hiss or ringing over them. Every other device sounds exactly as before.

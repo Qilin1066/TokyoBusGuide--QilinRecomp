@@ -5,7 +5,8 @@
 // (one sample per GS pixel) is held to the same bounds.
 //
 // Then the display switched off (black, at the picture's size), and texture packs: a texture dumped, and a
-// replacement read and drawn in its place. And images refused for want of graphics memory.
+// replacement read and drawn in its place. And images refused for want of graphics memory. And the graphics device
+// lost: what the game drew once and shows is kept, what it draws while there is no renderer isn't lost either.
 //
 // Exit 77 (skipped) where there's no Vulkan 1.3 device; QILIN_REQUIRE_GRAPHICS makes that a failure.
 #include <chrono>
@@ -487,6 +488,54 @@ void packs(qilin::host::Gpu& gpu) {
 
 }  // namespace
 
+// The graphics device lost (qilin::host::lose_device_for_test stands in for the driver): a picture drawn once and shown
+// for a second is in local memory, what is drawn after the loss is drawn in software, and the next renderer shows both.
+void lost_device(qilin::host::Gpu& gpu) {
+    auto soft = std::make_unique<Gs>();
+    auto hard = std::make_unique<Gs>();
+    soft->options.backend = RendererBackend::software;
+    std::vector<uint8_t> shown;
+    soft->on_present = [&](const Gs::Frame& f) { shown.assign(f.rgba, f.rgba + size_t(f.width) * f.height * 4); };
+    auto vk = std::make_unique<GsVk>(gpu, hard->local_memory(), std::filesystem::path{});
+    hard->renderer = vk.get();
+    for (Gs* gs : {soft.get(), hard.get()}) {
+        setup(*gs);
+        for (int i = 0; i < 6; ++i) sprite(*gs, i * 40, 20, i * 40 + 30, 200, 0, rgbaq(40 * i, 200 - 30 * i, 90, 0x80));
+        display(*gs);
+        for (int k = 0; k < 70; ++k) gs->vsync();
+    }
+    CHECK(vk->stats.stills == 1, "a still picture is written to local memory once, not %llu times", (unsigned long long)vk->stats.stills);
+    CHECK(vk->only_on_card().starts_with("depth") && vk->only_on_card().find("picture") == std::string::npos,
+          "and only depth is on the card alone: %s", vk->only_on_card().c_str());
+    qilin::host::lose_device_for_test(0);
+    for (Gs* gs : {soft.get(), hard.get()}) {
+        sprite(*gs, 100, 210, 180, 240, 0, rgbaq(250, 10, 200, 0x80));
+        if (gs == hard.get()) vk->finish();
+        CHECK(gs == soft.get() || vk->lost(), "the lost device is noted");
+        sprite(*gs, 10, 210, 90, 240, 0, rgbaq(20, 250, 200, 0x80));
+        gs->vsync();
+    }
+    qilin::host::lose_device_for_test(-1);
+    CHECK(!vk->lost() || std::strlen(vk->lost_call()), "with the call that said so");
+    hard->renderer = nullptr;
+    vk = std::make_unique<GsVk>(gpu, hard->local_memory(), std::filesystem::path{});
+    hard->renderer = vk.get();
+    hard->vsync();
+    uint32_t w = 0, h = 0;
+    const std::vector<uint8_t> now = vk->read_picture(w, h);
+    int bad = 0, second = 0;
+    for (size_t i = 0; i < shown.size() && shown.size() == now.size(); i += 4) {
+        bool off = false;
+        for (int c = 0; c < 3; ++c) off |= std::abs(int(shown[i + c]) - int(now[i + c])) > kTolerance;
+        const size_t x = i / 4 % 256, y = i / 4 / 256;
+        if (y >= 210 && y < 240 && x >= 100 && x < 180) second += off;  // (the one on its way to the card, lost with it)
+        else bad += off;
+    }
+    CHECK(shown.size() == now.size() && !now.empty() && bad == 0, "the next renderer shows the still picture and what was drawn meanwhile: %d pixels differ", bad);
+    std::printf("gs_vk_test: after a lost device %d pixels differ, %d of the draw it was lost in\n", bad, second);
+    hard->renderer = nullptr;
+}
+
 int main() {
     if (!vulkan_13_device()) {
         std::puts("gs_vk_test: no Vulkan 1.3 device here: skipped");
@@ -516,6 +565,7 @@ int main() {
     std::printf("gs_vk_test: pipeline cache: %zu bytes given back\n", second);
     fs::remove_all(dir, ec);
     packs(gpu);
+    lost_device(gpu);
     gpu.destroy();
     if (failures) { std::printf("gs_vk_test: %d failures\n", failures); return 1; }
     std::printf("gs_vk_test: ok\n");

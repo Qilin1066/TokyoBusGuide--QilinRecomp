@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "gs.hpp"
@@ -42,6 +43,14 @@ public:
     void draw(const Gs::DrawCall& call, const RendererOptions& options) override;
     void sync_local(uint32_t first_page, uint32_t count) override;
     bool vsync(const Gs::DisplayRegs& regs, const RendererOptions& options) override;
+    // The graphics device was lost (the driver stopped or reset the GPU) in one of the calls above or below: each
+    // then does nothing. The renderer is only good to be destroyed, before its device is (main.cpp's draw_again).
+    // lost_call: the Vulkan call that said so, null while there is none. Any thread.
+    bool lost() const override { return lost_call() != nullptr; }
+    const char* lost_call() const { return lost_.load(std::memory_order_acquire); }
+    // What only the graphics card holds just now, for the log: each picture drawn there and not in local memory, and
+    // when it was last drawn (a picture drawn anew every frame comes back by itself after a lost device).
+    std::string only_on_card() const;
 
     // The composed picture: in TRANSFER_SRC_OPTIMAL layout, sampled usage, its work already submitted (what
     // host::Display::present_image takes). Valid until the next vsync but one.
@@ -81,6 +90,8 @@ public:
                  tex_uploads = 0, tex_reused = 0, pipelines = 0;
         // Microseconds spent making those pipelines (on the GS's thread: each one is a stall), and the longest one.
         uint64_t pipeline_us = 0, pipeline_worst_us = 0;
+        // Of those, the still pictures' (a target drawn once and shown on: Impl::keep_still).
+        uint64_t stills = 0;
         // Microseconds the write-backs took, the GPU's wait and the CPU's copy into local memory.
         uint64_t writeback_us = 0;
     } stats;
@@ -94,6 +105,9 @@ private:
     std::unique_ptr<Impl> d_;
     uint32_t window_height_ = 0;
     std::atomic<unsigned> lowered_{0};
+    template <class Work>
+    void work(const Work& w);  // `w`, unless the device is lost, which it may find
+    std::atomic<const char*> lost_{nullptr};
 };
 
 }  // namespace tokyobus

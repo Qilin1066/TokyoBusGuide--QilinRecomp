@@ -458,6 +458,28 @@ void apply_pokes() {
         qilin::rt::log("TOKYOBUS_POKE: 0x%x = 0x%02x at picture %llu", p.address, p.value, static_cast<unsigned long long>(tick));
     }
 }
+#if defined(TOKYOBUS_WINDOW)
+// QILIN_LOSE_DEVICE=<picture>[,<picture>...] (tests): once that many pictures were composed, the driver's answer to
+// the next work of the thread that draws is taken for a lost device.
+void lose_device_if_asked(uint64_t picture) {
+    static std::vector<uint64_t> at = [] {
+        std::vector<uint64_t> pictures;
+        const char* value = std::getenv("QILIN_LOSE_DEVICE");
+        for (std::string_view all = value ? value : ""; !all.empty();) {
+            const size_t comma = all.find(',');
+            uint64_t one = 0;
+            if (!frame_tools::number(all.substr(0, comma), one) || (!pictures.empty() && one <= pictures.back()))
+                qilin::rt::fatal("QILIN_LOSE_DEVICE: ordered picture numbers, <picture>[,<picture>...]");
+            pictures.push_back(one);
+            all = comma == all.npos ? std::string_view{} : all.substr(comma + 1);
+        }
+        return pictures;
+    }();
+    if (at.empty() || picture < at.front()) return;
+    at.erase(at.begin());
+    qilin::host::lose_device_for_test(0);
+}
+#endif
 // TOKYOBUS_PICTURES's end: true once (the run is to end now).
 bool end_reached(double wall) {
     if (!g_end_picture) return false;
@@ -1122,8 +1144,12 @@ int run(int argc, char** argv) {
         sound_trace = nullptr;
     };
 #if defined(TOKYOBUS_WINDOW)
-    if (!env_on("TOKYOBUS_HEADLESS")) {
+    // TOKYOBUS_HEADLESS=display: all of the window's part, drawing for a screen that isn't there.
+    const char* const headless_as = std::getenv("TOKYOBUS_HEADLESS");
+    const bool no_screen = headless_as && std::strcmp(headless_as, "display") == 0;
+    if (!env_on("TOKYOBUS_HEADLESS") || no_screen) {
         qilin::host::Display::Options opt;
+        opt.headless = no_screen;
         opt.title = game.title;
         opt.fullscreen = settings.fullscreen;
         opt.monitor = settings.monitor;
@@ -1140,13 +1166,14 @@ int run(int argc, char** argv) {
         // Before the display, whose end takes it a last time (macOS stops the program at a lock that's gone: each closing
         // of the window ended as a crash there, ahead of the wait for the saves and settings below).
         std::mutex queue;
-        qilin::host::Display display(opt);
+        // (The display, GsVk and the menu are each made again in the same place after a lost graphics device, draw_again
+        // below: the references stay good.)
+        std::optional<qilin::host::Display> display_made(std::in_place, opt);
+        qilin::host::Display& display = *display_made;
         // Windows: signing out or shutting down, which ends as the window's close does. (After the window: SDL sets the
         // program's DPI awareness as it makes it.)
         qilin::host::watch_session_end();
         log_computer(display, settings);
-        display.set_stick_deadzone(settings.stick_deadzone);
-        display.set_queue_lock(&queue);
         // Texture packs ([display] texture_packs, dump_textures: textures/load and textures/dump in the data folder),
         // drawn from by GsVk. (Nothing made them: both settings and the menu's Reload did nothing.) Made before GsVk
         // so that it outlives the renderer that reads it.
@@ -1156,9 +1183,6 @@ int run(int argc, char** argv) {
                             r.dump_textures ? folder / "textures" / "dump" : std::filesystem::path{});
         };
         configure_packs(rs);
-        GsVk vk(display.gpu(), gs.local_memory());
-        vk.set_texture_packs(&packs);
-        vk.queue_lock = &queue;
         // The pictures are composed on the GS's thread (the clock's, at the vertical blank) and shown by this one, as the
         // window and the menu's drawing are this thread's: the newest picture, when there is a new one. The clock's
         // thread never waits for the display's refresh. `shown_use` is held while a picture is being presented, so that
@@ -1170,27 +1194,38 @@ int run(int argc, char** argv) {
             uint64_t n = 0;
         } newest;
         std::mutex shown_use;
-        vk.on_present = [&newest, &vk](const GsVk::Picture& pic) {
-            const uint64_t n = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
-            trace::note(trace::Kind::Frame, 0, static_cast<uint32_t>(n));
-            save_due_shots(n, [&](uint32_t& width, uint32_t& height) { return vk.read_picture(width, height); });
-            {
+        std::optional<GsVk> vk_made;
+        const auto draw_with_card = [&] {  // the display's settings, GsVk, and the GS drawing with it
+            display.set_stick_deadzone(settings.stick_deadzone);
+            display.set_queue_lock(&queue);
+            GsVk& vk = vk_made.emplace(display.gpu(), gs.local_memory());
+            vk.set_texture_packs(&packs);
+            vk.queue_lock = &queue;
+            vk.on_present = [&newest, &vk_made](const GsVk::Picture& pic) {
+                const uint64_t n = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
+                trace::note(trace::Kind::Frame, 0, static_cast<uint32_t>(n));
+                save_due_shots(n, [&](uint32_t& width, uint32_t& height) { return vk_made->read_picture(width, height); });
+                {
+                    const std::lock_guard lk(newest.m);
+                    newest.pic = pic;
+                    newest.n = n;
+                }
+                newest.composed.notify_one();
+                lose_device_if_asked(n);
+            };
+            vk.on_picture_dropped = [&newest, &shown_use] {
+                const std::lock_guard use(shown_use);
                 const std::lock_guard lk(newest.m);
-                newest.pic = pic;
-                newest.n = n;
+                newest.pic = {};
+            };
+            {
+                const std::lock_guard lk(g_gs_mutex);
+                gs.renderer = &vk;
             }
-            newest.composed.notify_one();
         };
-        vk.on_picture_dropped = [&newest, &shown_use] {
-            const std::lock_guard use(shown_use);
-            const std::lock_guard lk(newest.m);
-            newest.pic = {};
-        };
+        draw_with_card();
+        GsVk& vk = *vk_made;
         uint64_t presented_n = 0;
-        {
-            const std::lock_guard lk(g_gs_mutex);
-            gs.renderer = &vk;
-        }
         // (In an optional: it goes before the pause that ends the run, which would hold its thread at the sound's hold
         // point, where joining it would wait for good.)
         std::optional<sound::SoundOutput> sound_out;
@@ -1223,16 +1258,14 @@ int run(int argc, char** argv) {
             return std::string(line);
         };
         WheelInput wheel(settings.wheel);
-        // The wheel's own devices (steering, pedals) aren't read again as a gamepad. The wheel is destroyed before the display,
-        // and the display asks only while polling, so the check never outlives it.
-        display.set_pad_excluded([&wheel](uint32_t id) { return wheel.uses(id); });
         const bool tbg2 = game.game == iop::Game::kTbg2;
         hooks.wheel = &wheel;
         hooks.tbg2 = tbg2;
         // (Read while the game may write it: one byte.)
         if (!tbg2) hooks.pad_layout = [layout = m.ram() + kTbg1PadLayoutAddress] { return tbg1_pad_layout(std::atomic_ref<uint8_t>(*layout).load(std::memory_order_relaxed)); };
         hooks.widescreen_supported = wide.supported();
-        Menu menu(display, settings, folder, queue, opt.title, hooks);
+        std::optional<Menu> menu_made(std::in_place, display, settings, folder, queue, opt.title, hooks);
+        Menu& menu = *menu_made;
         // The bindings as the window's key codes. A key name the window system doesn't know ("key:Enter" for "Return")
         // binds nothing: said in the log, and on the screen with the start's other problems, so a control that does
         // nothing isn't a mystery.
@@ -1257,7 +1290,7 @@ int run(int argc, char** argv) {
         // the app there, as it may without another word.
         std::unique_lock gs_kept(g_gs_mutex, std::defer_lock);
         bool held_away = false;  // paused for that, and by nothing else
-        display.set_background_step([&menu, &gs_kept, &held_away] {
+        const auto away_step = [&menu, &gs_kept, &held_away] {
             if (!pause_requested()) request_pause(held_away = true);
             menu.keep_changes();
             if (!qilin::host::settle_writes(std::chrono::seconds(2))) qilin::rt::log("saves: still being written as the app left the front");
@@ -1269,13 +1302,13 @@ int run(int argc, char** argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             std::fflush(nullptr);
-        });
-        menu.set_frame_source([&vk, &gs_kept](std::vector<uint8_t>& rgba, uint32_t& w, uint32_t& h) {  // F9's capture
+        };
+        const auto last_picture = [&vk, &gs_kept](std::vector<uint8_t>& rgba, uint32_t& w, uint32_t& h) {
             std::unique_lock lk(g_gs_mutex, std::defer_lock);
             if (!gs_kept.owns_lock()) lk.lock();
             rgba = vk.read_picture(w, h);
             return !rgba.empty();
-        });
+        };
         // TOKYOBUS_MENU=<time>:<action>[,...] (a development aid): the menu driven as a player would (Menu::script).
         struct MenuStep {
             double at;
@@ -1329,24 +1362,132 @@ int run(int argc, char** argv) {
         const auto capture_shown = [&](bool shown) {
             if (shown && menu.ok()) menu.frame_shown();
         };
+        // What this thread draws, in `work`: a graphics device lost in it is noted, and made again at the next pass
+        // (draw_again). Nothing more is drawn until then.
+        const char* lost = nullptr;  // the Vulkan call that said so
+        const auto drawing = [&lost](const auto& work) {
+            if (lost) return;
+            const bool before = qilin::host::throw_lost(true);
+            try {
+                work();
+            } catch (const qilin::host::DeviceLost& device) {
+                lost = device.call;
+            }
+            qilin::host::throw_lost(before);
+        };
         // Windows holds the poll for as long as the window is moved or resized: the pictures go on from inside it.
-        display.set_live_resize([&] {
+        const auto held_step = [&] {
             bool shown = false;
-            {
+            drawing([&] {
                 const std::lock_guard use(shown_use);
                 uint64_t attempted_n = 0;
                 shown = show_newest(attempted_n);
                 if (!shown && menu.ok() && menu.is_open()) display.present_again(true);
-            }
+            });
             capture_shown(shown);
-        });
+        };
+        const auto set_steps = [&] {
+            // The wheel's own devices (steering, pedals) aren't read again as a gamepad. The wheel is destroyed before
+            // the display, and the display asks only while polling, so the check never outlives it.
+            display.set_pad_excluded([&wheel](uint32_t id) { return wheel.uses(id); });
+            display.set_background_step(away_step);
+            display.set_live_resize(held_step);
+            menu.set_frame_source(last_picture);  // F9's capture
+        };
+        set_steps();
         frame_tools::StillWatch still;
         double watched = 0.0;
         unsigned pads_playing = 0;
         bool held_unfocused = false;  // [display] pause_unfocused holds the game now
+        // The graphics device lost (the driver stopped or reset the GPU: a driver's fault or update, a card
+        // overheating, the computer woken from sleep), found by the GS's thread (GsVk::lost) or by this one. The game is
+        // paused where it is, what it still draws drawn in software; the window, the device, GsVk and the menu are made
+        // again, and it goes on. Textures and the still pictures (GsVk's keep_still) are in local memory and are
+        // decoded again; what only the card had, the frame buffers, depth and the mirrors, is drawn anew with
+        // the game's next frame. While no card is there the window waits for one, and can be closed (false).
+        // Lost a third time in two minutes, the program ends with the reason.
+        std::vector<std::chrono::steady_clock::time_point> losses;
+        constexpr const char* kDrawsAgain = "The graphics driver stopped and was started again. The game goes on where it was.";
+        // After it the game runs for a few pictures before the menu (or the lost focus) pauses it again, so that there
+        // is one to show.
+        uint64_t settled_at = 0;
+        std::chrono::steady_clock::time_point settled_by{};
+        bool menu_again = false;
+        const auto draw_again = [&](const char* call) {
+            constexpr size_t kLosses = 3;
+            const auto now = std::chrono::steady_clock::now();
+            std::erase_if(losses, [now](auto t) { return now - t > std::chrono::minutes(2); });
+            losses.push_back(now);
+            qilin::rt::log("%s: VK_ERROR_DEVICE_LOST: the graphics driver stopped or reset the GPU (%zu in the last two minutes)", call, losses.size());
+            {
+                const std::lock_guard lk(g_gs_mutex);
+                qilin::rt::log("  only the graphics card had: %s", vk.only_on_card().c_str());
+                gs.renderer = nullptr;
+            }
+            menu_again |= menu.ok() && menu.wants_pause();
+            menu.keep_changes();
+            menu.finish_pending_capture();
+            request_pause(true);
+            for (int k = 0; k < 2000 && !frames_held() && !stop.load(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!qilin::host::settle_writes(std::chrono::seconds(2))) qilin::rt::log("saves: not all are written yet");
+            opt.fullscreen = settings.fullscreen = display.fullscreen();
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+            if (display.window_geometry(settings.window_x, settings.window_y, settings.window_width, settings.window_height, settings.window_maximized)) {
+                if (settings.window_width && settings.window_height) opt.width = settings.window_width, opt.height = settings.window_height;
+                opt.x = settings.window_x, opt.y = settings.window_y, opt.maximized = settings.window_maximized;
+            }
+#endif
+            opt.picture = picture_of(settings);
+            display.rumble(0.0f, 0.0f);
+            wheel.pause(true);
+            display.set_live_resize({});
+            display.set_background_step({});
+            menu_made.reset();
+            request_pause(true);  // (an open menu ended its own)
+            {
+                const std::lock_guard use(shown_use);
+                const std::lock_guard lk(newest.m);
+                newest.pic = {};
+            }
+            vk_made.reset();
+            if (losses.size() >= kLosses)
+                qilin::rt::fatal("The graphics driver stopped %zu times in two minutes, and the game can't go on drawing. Your saves are kept: start "
+                                 "the game again. If it happens again, update the graphics driver, or lower the render resolution in the settings.",
+                                 losses.size());
+            bool said = false;
+            const auto waited = display.wait_for_card([&](unsigned none_yet) {
+                if (none_yet && !std::exchange(said, true)) qilin::rt::log("no graphics card can be drawn with just now: the game waits until one can");
+                return !qilin::host::quit_requested() && !stop.load();
+            });
+            if (waited == qilin::host::Display::CardWait::Closed) {
+                qilin::rt::log("closed, or asked to end, while waiting for the graphics driver");
+                return false;
+            }
+            if (waited == qilin::host::Display::CardWait::None) qilin::rt::fatal("The graphics driver stopped, and no graphics card came back within 90 seconds.");
+            display.leave_pads();
+            display_made.reset();
+            display_made.emplace(opt);
+            draw_with_card();
+            menu_made.emplace(display, settings, folder, queue, opt.title, hooks);
+            set_steps();
+            pads_playing = 0;
+            held_away = held_unfocused = false;
+            settled_at = g_frames.load(std::memory_order_relaxed) + 4;
+            settled_by = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            if (!menu_again) menu.notify(kDrawsAgain);
+            request_pause(false);
+            qilin::rt::log("drawing again with %s, %.1f s later", display.device_name().c_str(),
+                           std::chrono::duration<double>(std::chrono::steady_clock::now() - now).count());
+            return true;
+        };
         while (!stop.load()) {
             const double t = clock_seconds(start);
             const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            if (!lost) lost = vk.lost_call();
+            if (lost && !draw_again(std::exchange(lost, nullptr))) {
+                kernel::request_exit(0);
+                break;
+            }
             while (menu_next < menu_steps.size() && t >= menu_steps[menu_next].at) {
                 // "window_shot": the window as shown at the next present (the menu over the picture), to
                 // TOKYOBUS_SHOTS's prefix with the time in sixtieths and 1000000 added (beside the pictures' shots).
@@ -1412,7 +1553,7 @@ int run(int argc, char** argv) {
                 break;
             }
             if (menu.ok()) {
-                menu.tick();
+                drawing([&] { menu.tick(); });
                 if (menu.take_controls_changed()) {
                     unknown.clear();  // (only this table's: the list isn't kept growing over a session's changes)
                     controls = control_table(settings, key_code, unknown);
@@ -1427,7 +1568,9 @@ int run(int argc, char** argv) {
                 }
                 if (!card_notice.empty()) menu.notify(card_notice);
                 // The menu's pause is its own: closing it ends any, and this one is taken again if it is still wanted.
-                const bool away = settings.pause_unfocused && !display.focused();
+                const bool settling = g_frames.load(std::memory_order_relaxed) < settled_at && std::chrono::steady_clock::now() < settled_by;
+                if (!settling && std::exchange(menu_again, false)) menu.open_for(kDrawsAgain);
+                const bool away = settings.pause_unfocused && !display.focused() && !settling;
                 if (menu.wants_pause()) held_unfocused = false;
                 else if (away != held_unfocused) request_pause(held_unfocused = away);
                 unsigned pads = 0;
@@ -1520,12 +1663,12 @@ int run(int argc, char** argv) {
             display.rumble(block_pad && !trying ? 0.0f : low, block_pad && !trying ? 0.0f : high);
             bool presented = false;
             uint64_t attempted_n = presented_n;
-            {
+            drawing([&] {
                 const std::lock_guard use(shown_use);
                 presented = show_newest(attempted_n);
                 if (attempted_n == presented_n && !presented && menu.ok() && menu.is_open())
                     display.present_again(true);  // (the last picture is GsVk's drawn image, kept as it is)
-            }
+            });
             capture_shown(presented);
             // (Presenting waits for the display.) Otherwise until the GS's thread composes the next picture, presented as
             // soon as it is, not up to a sleep's granularity later (1 ms asked, often 2 on Windows); at most 2 ms, so
@@ -1543,7 +1686,8 @@ int run(int argc, char** argv) {
             if (seconds > 0 && wall > seconds) kernel::request_exit(0);  // (the host's seconds, whatever the clock)
             if (end_reached(wall)) kernel::request_exit(0);
         }
-        menu.finish_pending_capture();  // (and waits for the settings the menu was writing: written before this one)
+        // (No menu: closed while it waited for a graphics card.)
+        if (menu_made) menu.finish_pending_capture();  // (and waits for the settings the menu was writing: written before this one)
         qilin::host::start_done();       // (closed before the first picture, by the player: no failed start)
         display.set_live_resize({});
         display.set_background_step({});
@@ -1603,7 +1747,7 @@ int run(int argc, char** argv) {
             gs.renderer = renderer;
             qilin::rt::log("headless: the GPU renderer on %s", headless_gpu->name.c_str());
         } else if (h && *h && std::strcmp(h, "1") != 0) {
-            qilin::rt::fatal("TOKYOBUS_HEADLESS=%s: 1 (the software renderer) or gpu (the Vulkan one, no window)", h);
+            qilin::rt::fatal("TOKYOBUS_HEADLESS=%s: 1 (the software renderer), gpu (the Vulkan one, no window) or display (all of the window's part, no window)", h);
         }
 #endif
         // The sound modules' timers run in the mixer (SoundSystem::render): without it tbg2 waits for good on its
@@ -1635,6 +1779,7 @@ int run(int argc, char** argv) {
             if (seconds > 0 && wall > seconds) kernel::request_exit(0);
             if (end_reached(wall)) kernel::request_exit(0);
 #if defined(TOKYOBUS_WINDOW)
+            if (headless_vk && headless_vk->lost()) qilin::rt::fatal("%s: VK_ERROR_DEVICE_LOST (only the window's part goes on after it)", headless_vk->lost_call());
             if (qilin::host::quit_requested()) kernel::request_exit(0);
 #endif
         }

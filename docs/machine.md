@@ -222,7 +222,9 @@ tokyobus_tbg1 <disc.iso>      (TOKYOBUS_HEADLESS=1, TOKYOBUS_SECONDS=n, TOKYOBUS
 
 - `TOKYOBUS_HEADLESS=1`: no window, the software renderer. `TOKYOBUS_HEADLESS=gpu`: no window, the Vulkan renderer on
   a device of its own (no surface: it works where Vulkan has no headless surface, most Windows drivers), the shots
-  read back from it (`GsVk::read_picture`), at about the window's speed. Any other value stops the run naming both.
+  read back from it (`GsVk::read_picture`), at about the window's speed. `TOKYOBUS_HEADLESS=display`: all of the window's
+  part (its loop, presentation, sound; no menu), drawing for a screen that isn't there: for checking what `gpu`, which
+  has its own short loop, doesn't run (a lost graphics device, docs/gs.md). Any other value stops the run naming them.
 
 - `TOKYOBUS_TRACE_SYSCALL=1`: every kernel call logged with its arguments, pc, ra and thread.
 - `TOKYOBUS_TRACE_HW=1`: every hardware register access.
