@@ -118,6 +118,10 @@ int main(int argc, char** argv) {
         check(qilin::env_utf8("QILIN_SAVE_DIR") == qilin::utf8_path(named_save), "an environment variable's text is read as UTF-8");
     }
     check(qilin::env_utf8("QILIN_NOT_SET_ANYWHERE").empty(), "one that isn't set is empty");
+#if defined(_WIN32)
+    check(qilin::utf8_path(fs::path(L"odd\xD83D.sav")) == "odd\xEF\xBF\xBD.sav", "half a UTF-16 pair in a name (Windows allows it) is shown, not an exception");
+    check(qilin::utf8_path(fs::path(L"\xD83D\xDE00 \x4FDD")) == "\xF0\x9F\x98\x80 \xE4\xBF\x9D", "and every other name as it is");
+#endif
     const std::string shot = qilin::utf8_path(folder / "frame_1.ppm");
     if (std::FILE* f = qilin::open_utf8(shot, "wb")) {
         check(std::fputs("P6", f) >= 0 && std::fclose(f) == 0, "write a file named in UTF-8");

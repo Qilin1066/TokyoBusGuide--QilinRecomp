@@ -473,6 +473,14 @@ void test_folder_and_identify() {
     const std::string prefix = "FILE \"test.iso\" BINARY\n";
     write(cue, prefix + "  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n");
     CHECK(open_game(cue, true).sha256 == g.sha256);
+    // Saved by Notepad as "Unicode" (UTF-16, either order).
+    for (const bool little : {true, false}) {
+        std::string wide = little ? "\xFF\xFE" : "\xFE\xFF";
+        for (const char ch : prefix + "  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n")
+            little ? (wide += ch) += '\0' : (wide += '\0') += ch;
+        write(cue, wide);
+        CHECK(open_game(cue, true).sha256 == g.sha256);
+    }
     write(cue, prefix + "  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n");
     CHECK(throws([&] { disc::Disc::open(cue); }));
     std::string prefixed(2048, '\0');

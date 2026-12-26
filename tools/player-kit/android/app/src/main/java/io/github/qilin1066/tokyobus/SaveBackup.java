@@ -19,7 +19,6 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
-import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 // The games' memory cards to and from a zip the player keeps: the games' data folders are inside the app, where no file
@@ -100,11 +99,12 @@ final class SaveBackup {
     }
 
     private static void files(InputStream in, List<String> games, EntryUse use) throws IOException {
-        try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(in))) {
+        try (WholeZip zip = new WholeZip(new BufferedInputStream(in))) {
             for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
                 String name = underCard(entry.getName());
                 if (!name.isEmpty() && !entry.isDirectory() && !name.endsWith("/")) use.use(owner(entry.getName(), games), name, zip);
             }
+            zip.check();
         } catch (ZipException | EOFException | IllegalArgumentException e) {  // (the last: a name in no encoding it knows)
             throw new IOException("This zip is damaged, or wasn't copied whole. Copy it to this device again, then choose it. ("
                 + e.getMessage() + ")", e);

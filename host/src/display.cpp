@@ -11,6 +11,7 @@
 #include "qilin/host/display.hpp"
 #include "qilin/host/refresh_rate.hpp"
 #include "qilin/host/rumble.hpp"
+#include "qilin/host/settings_storage.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -220,7 +221,13 @@ void use_controller_db(const std::string& data_folder) {
         const std::string path = folder + (folder.back() == '/' || folder.back() == '\\' ? "" : "/") + "gamecontrollerdb.txt";
         if (path == last || !SDL_GetPathInfo(path.c_str(), nullptr)) continue;
         last = path;
-        const int added = SDL_AddGamepadMappingsFromFile(path.c_str());
+        // Read here, as the settings are: saved by Notepad as "Unicode" (UTF-16) SDL finds no layout in it, and
+        // a UTF-8 mark at its beginning loses the first one.
+        size_t size = 0;
+        void* const bytes = SDL_LoadFile(path.c_str(), &size);
+        const std::string text = bytes ? qilin::settings_io::text_as_utf8({static_cast<const char*>(bytes), size}) : std::string();
+        SDL_free(bytes);
+        const int added = !bytes ? -1 : text.empty() ? 0 : SDL_AddGamepadMappingsFromIO(SDL_IOFromConstMem(text.data(), text.size()), true);
         if (added < 0) say("controllers: gamecontrollerdb.txt can't be used: %s", SDL_GetError());
         else say("controllers: %d layouts from the %s gamecontrollerdb.txt", added, folder == data_folder ? "data folder's" : "program's");
     }

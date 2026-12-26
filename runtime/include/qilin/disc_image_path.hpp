@@ -58,6 +58,31 @@ inline std::optional<uint64_t> cue_sector(std::string_view time) {
     return (uint64_t{minutes} * 60 + seconds) * 75 + frames;
 }
 
+// A sheet Notepad saved as "Unicode" (UTF-16, either order, told by its mark) as UTF-8; any other as it is.
+inline std::string cue_from_utf16(std::string text) {
+    const bool little = text.starts_with("\xff\xfe"), big = text.starts_with("\xfe\xff");
+    if ((!little && !big) || text.size() % 2 != 0) return text;
+    const auto unit = [&](size_t i) {
+        const char32_t first = static_cast<unsigned char>(text[i]), second = static_cast<unsigned char>(text[i + 1]);
+        return little ? second << 8 | first : first << 8 | second;
+    };
+    std::string out;
+    for (size_t i = 2; i < text.size(); i += 2) {
+        char32_t c = unit(i);
+        if (c >= 0xD800 && c < 0xDC00 && i + 2 < text.size() && unit(i + 2) >= 0xDC00 && unit(i + 2) < 0xE000)
+            c = 0x10000 + ((c & 0x3FF) << 10) + (unit(i += 2) & 0x3FF);
+        else if (c >= 0xD800 && c < 0xE000) c = 0xFFFD;
+        if (c < 0x80) {
+            out += char(c);
+            continue;
+        }
+        const int more = c < 0x800 ? 1 : c < 0x10000 ? 2 : 3;
+        out += char((0xFF00u >> (more + 1) & 0xFFu) | c >> (6 * more));
+        for (int k = more - 1; k >= 0; --k) out += char(0x80u | (c >> (6 * k) & 0x3Fu));
+    }
+    return out;
+}
+
 // INDEX 01 locates logical sector zero within the file. INDEX 00 may
 // describe a pregap stored before it.
 inline std::expected<ImageFile, std::string> image_file(const std::filesystem::path& chosen) {
@@ -72,6 +97,7 @@ inline std::expected<ImageFile, std::string> image_file(const std::filesystem::p
     std::string text((std::istreambuf_iterator<char>(sheet)), std::istreambuf_iterator<char>());
     if (sheet.bad()) return std::unexpected("can't read the CUE sheet");
     if (text.starts_with("\xef\xbb\xbf")) text.erase(0, 3);
+    else text = cue_from_utf16(std::move(text));
     if (text.find('\0') != std::string::npos) return std::unexpected("the CUE sheet contains a NUL byte");
     std::replace(text.begin(), text.end(), '\r', '\n');
     std::istringstream lines(text);

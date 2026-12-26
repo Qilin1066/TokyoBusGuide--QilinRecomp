@@ -39,8 +39,7 @@ inline constexpr unsigned kHandleLimit = 3;  // PS2 mcman file descriptor table
 
 static fs::path from_utf8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 static std::string utf8_of(const fs::path& p) {
-    const std::u8string u = p.u8string();
-    return std::string(u.begin(), u.end());
+    return qilin::utf8_path(p);
 }
 
 // The host's file system refused a change the card allows: the game only hears "denied" (it says its save failed), so

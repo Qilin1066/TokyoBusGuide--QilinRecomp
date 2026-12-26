@@ -82,6 +82,8 @@ public final class SaveBackupTest {
         // Refused, the saves as they were.
         same("not a zip", refused(() -> SaveBackup.contents(in("no zip".getBytes(StandardCharsets.UTF_8)), GAMES)).startsWith("There are no saves"), true);
         same("cut short", refused(() -> SaveBackup.restore(files, GAMES, in(Arrays.copyOf(backup, backup.length / 3)), GAMES)).isEmpty(), false);
+        same("cut off after a file", refused(() -> SaveBackup.restore(files, GAMES, in(Arrays.copyOf(backup, new String(backup, StandardCharsets.ISO_8859_1).indexOf("PK\1\2"))), GAMES))
+            .startsWith("This zip is damaged"), true);
         same("a path outside", refused(() -> SaveBackup.restore(files, GAMES, in(zip("tokyobus1/memcards/card0/../../../../x")), Arrays.asList("tokyobus1"))),
             "The zip holds an invalid path.");
         same("untouched", read(one) + read(two), "onetwo");
