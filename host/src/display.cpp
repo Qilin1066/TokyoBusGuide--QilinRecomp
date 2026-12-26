@@ -30,6 +30,7 @@
 #include <set>
 #include <mutex>
 #include <span>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -615,7 +616,7 @@ struct Display::Impl {
     using WindowReader = std::function<void(std::vector<uint8_t>, uint32_t, uint32_t)>;
     std::vector<WindowReader> window_readers;
     uint64_t window_read_epoch = 0;
-    bool window_closed = false;
+    bool window_closed = false, closed_by_player = false;
 
     void finish_window_reads(std::vector<WindowReader>& readers, uint64_t epoch,
                              std::vector<uint8_t> pixels, uint32_t width, uint32_t height) {
@@ -1140,7 +1141,20 @@ struct Display::Impl {
     }
 };
 
+// Steam's game mode (gamescope) shows every window over the whole screen: a smaller one was drawn
+// small and enlarged, blurred. The game starts full screen there.
+static bool steam_game_mode() {
+#if defined(__linux__) && !defined(__ANDROID__)
+    const char* const desktop = SDL_getenv("XDG_CURRENT_DESKTOP");
+    const char* const gamescope = SDL_getenv("GAMESCOPE_WAYLAND_DISPLAY");
+    return (desktop && std::string_view(desktop) == "gamescope") || (gamescope && *gamescope);
+#else
+    return false;
+#endif
+}
+
 Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
+    [[maybe_unused]] const bool full_screen = options.fullscreen || steam_game_mode();
     Impl& d = *impl_;
     d.options = options;
     set_picture(options.picture);
@@ -1194,8 +1208,8 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
         SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN, true);
         SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
         SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
-        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, options.fullscreen);
-        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_MAXIMIZED_BOOLEAN, options.maximized && !options.fullscreen);
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, full_screen);
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_MAXIMIZED_BOOLEAN, options.maximized && !full_screen);
 #endif
         d.window = SDL_CreateWindowWithProperties(props);
         SDL_DestroyProperties(props);
@@ -1240,7 +1254,7 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
         if (d.window) check(vkCreateSemaphore(d.gpu.device, &si, nullptr, &slot.acquired), "vkCreateSemaphore");
         check(vkCreateFence(d.gpu.device, &fi, nullptr, &slot.done), "vkCreateFence");
     }
-    if (d.window && options.fullscreen) set_fullscreen(true);  // created borderless: now the mode that shows frames evenly
+    if (d.window && full_screen) set_fullscreen(true);  // created borderless: now the mode that shows frames evenly
 }
 
 Display::~Display() {
@@ -1364,6 +1378,14 @@ bool Display::Impl::finish_gpu_work(std::chrono::milliseconds limit) {
     return !leaving_pending;
 }
 
+bool Display::stay_open() {
+    Impl& d = *impl_;
+    if (!d.window_closed || !d.closed_by_player) return false;
+    SDL_FlushEvent(SDL_EVENT_QUIT);  // (SDL adds it to the last window's close)
+    d.window_closed = d.closed_by_player = false;
+    return true;
+}
+
 bool Display::poll() {
     Impl& d = *impl_;
     if (!d.window) return true;
@@ -1432,6 +1454,12 @@ bool Display::poll() {
             clear_focus_input();
         }
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+            // (A Mac's Cmd+Q comes as the quit event alone.)
+#if defined(__APPLE__) && !defined(QILIN_IOS)
+            d.closed_by_player = true;
+#else
+            d.closed_by_player = e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+#endif
             d.close_window_reads();
             return false;
         }

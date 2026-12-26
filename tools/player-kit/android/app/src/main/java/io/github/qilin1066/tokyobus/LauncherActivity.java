@@ -435,7 +435,7 @@ public final class LauncherActivity extends Activity {
                 + free / MB + " MB are free. Free some space and try again.");
         if (size > 0) DeviceBuild.makeRoom(app, discs(app), size + 64 * MB);
         long copied = 0;
-        try (InputStream in = app.getContentResolver().openInputStream(uri);
+        try (InputStream in = DiscStart.checked(app.getContentResolver().openInputStream(uri));
              OutputStream out = new FileOutputStream(temporary)) {
             if (in == null) throw new IOException("Cannot open the selected file.");
             byte[] buffer = new byte[(int) MB]; int n; long shownMb = -1;
