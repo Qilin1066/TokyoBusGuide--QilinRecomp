@@ -46,6 +46,7 @@
 #include "dev_clock.hpp"
 #include "dmac.hpp"
 #include "fault.hpp"
+#include "fine_condition.hpp"
 #include "frame_rate.hpp"
 #include "frame_tools.hpp"
 #include "gs.hpp"
@@ -1151,7 +1152,7 @@ int run(int argc, char** argv) {
         // GsVk doesn't destroy its image meanwhile (on_picture_dropped).
         struct Newest {
             std::mutex m;
-            std::condition_variable composed;  // a new picture (n changed): this thread presents it at once
+            FineCondition composed;  // a new picture (n changed): this thread presents it at once
             GsVk::Picture pic;
             uint64_t n = 0;
         } newest;
