@@ -457,6 +457,31 @@ points, Z, blending, textures, the 16-bit frame and render-to-texture match.
   placed by that matrix's state. It is now read at the XGKICK and travels with the packet (`GsThread`'s items,
   `Gs::gif_path`'s `path1_2d`).
 
+## A lost graphics device
+
+The driver may stop or reset the GPU while a game runs (`VK_ERROR_DEVICE_LOST`: a driver's fault or update, a card
+overheating, the computer woken from sleep). Any thread that draws may find it: the GS's and the clock's in `GsVk`, whose
+calls then do nothing more (`lost()`), or the window's in presenting. From there `Gs` draws in software into local memory
+(`Gs::on_gpu`), the window's loop pauses the game at its next vertical blank (`draw_again`, `main.cpp`), makes the window,
+the device, `GsVk` and the menu again, and the game goes on where it was. The controllers stay open, with their ports.
+While no card is there the window waits, answers, and can be closed (`Display::wait_for_card`). The third loss within two
+minutes ends the game with the reason.
+
+What is only on the card, and what the player sees:
+
+- the frame buffers (both of them), depth, and what is drawn to be read as a texture (tbg2's mirror and boarding panels,
+  full-screen copies): drawn anew with every frame of the game, so whole again with its next one;
+- a picture drawn once and shown on (a logo, a title, a loading screen): it would be black, or what local memory held
+  there before, until the game draws it again. `keep_still` writes a target that is shown or read, and hasn't been drawn
+  into for a second, to local memory once; the next renderer finds it there, at the game's own resolution until the game
+  draws it again. A still picture less than a second old is lost;
+- textures, palettes and uploaded pictures are in local memory anyway and are decoded again.
+
+The log says at a loss what only the card had (`only_on_card`: each target, how many of its pages, and how many vertical
+blanks ago it was drawn and used). `QILIN_LOSE_DEVICE=<picture>[,<picture>...]` pretends a loss at those pictures,
+`QILIN_TEST_NO_CARD=<n>` that the first `n` looks find no card; `gs_vk_test` compares the picture after a loss with the
+software renderer's.
+
 ## Measured
 
 **tbg1 in the window** (GTX 1080 Ti, Windows 11, 2026-12-10; `TOKYOBUS_FPS=10`, `TOKYOBUS_CLOCK=frames`, the title

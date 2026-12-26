@@ -125,7 +125,12 @@ void another_display(const qilin::host::Display::Options& o) {
     }
     const auto ports = [&] { return d->pad_state(0).controller_instance == two && d->pad_state(1).controller_instance == one; };
     check(ports(), "the second controller has port A, the first port B");
+    using Wait = qilin::host::Display::CardWait;
     for (int k = 0; k < 2; ++k) {
+        // (The first waits for a card, as the game does; the second is told to stop waiting.)
+        unsigned passes = 0;
+        check(d->wait_for_card([&](unsigned) { ++passes; return k == 0; }) == (k == 0 ? Wait::Back : Wait::Closed), "a card is waited for, or not");
+        check(k ? passes == 1 : passes > 10, "with the window polled meanwhile");
         d->leave_pads();
         d.reset();
         check(SDL_JoystickConnected(j1) && SDL_JoystickConnected(j2), "the controllers go on without a display");

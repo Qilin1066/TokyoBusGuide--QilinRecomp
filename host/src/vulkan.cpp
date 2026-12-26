@@ -725,6 +725,11 @@ bool take_shared(const Gpu& gpu, Image& im, const VkMemoryRequirements& req, uin
 }  // namespace
 
 bool Gpu::offered() {
+    static int refused = [] {
+        const char* n = std::getenv("QILIN_TEST_NO_CARD");
+        return n ? std::atoi(n) : 0;
+    }();
+    if (refused > 0) return --refused, false;
 #if defined(QILIN_IOS)
     return true;  // (linked in)
 #else

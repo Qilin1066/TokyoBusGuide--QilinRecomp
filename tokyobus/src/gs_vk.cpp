@@ -116,6 +116,7 @@ struct Target {
     std::vector<uint8_t> newer, invalid;
     bool fresh = true, any_invalid = false;
     uint64_t checked = 0, last_use = 0;
+    uint64_t drawn = 0, looked = 0;  // the vertical blank it was last drawn in, and read as a texture or shown in
     uint32_t count() const { return cols * rows; }
     uint32_t page(uint32_t i) const { return (bp / 32 + i) & 511; }
     // The page's index in this target, or count() when it isn't one of its pages.
@@ -217,7 +218,7 @@ struct GsVk::Impl {
     // another one tries again from the top.
     unsigned scale_asked = 0, scale_most = 4;
     bool short_said = false;  // "graphics memory is short", once a run
-    uint64_t use_clock = 0;
+    uint64_t use_clock = 0, blanks = 0;
 
     VkDescriptorSetLayout prim_dsl = VK_NULL_HANDLE, comp_dsl = VK_NULL_HANDLE;
     VkPipelineLayout prim_layout = VK_NULL_HANDLE, comp_layout = VK_NULL_HANDLE;
@@ -624,9 +625,12 @@ struct GsVk::Impl {
     }
 
     void destroy() {
-        flush();
-        submit(true);
-        for (unsigned i = 0; i < kSlots; ++i) {
+        const bool lost = self.lost();  // (nothing more is given to it, nor waited for)
+        if (!lost) {
+            flush();
+            submit(true);
+        }
+        for (unsigned i = 0; i < kSlots && !lost; ++i) {
             Slot& s = slots[i];
             if (s.submitted) qilin::host::wait_fence(gpu.device, s.fence, "the game's last drawing");
         }
@@ -1063,6 +1067,7 @@ struct GsVk::Impl {
                 uint32_t off = t.index(tbp / 32);
                 if (off >= t.count()) continue;
                 refresh(t);
+                t.looked = blanks;
                 b.kind = psm == PSMCT32 ? 1 : psm == PSMCT24 ? 2 : 3;
                 b.scale = static_cast<int>(scale);
                 b.ox = static_cast<int>((off % t.cols) * t.pw);
@@ -1796,8 +1801,8 @@ struct GsVk::Impl {
         verts.insert(verts.end(), gv, gv + n);
         area.unite(box);
         if (accurate) ++self.stats.accurate_draws;
-        if (passes[0].mask || passes[1].mask) mark_newer(*t, box);
-        if (z && (passes[0].zwrite || passes[1].zwrite)) mark_newer(*z, box);
+        if (passes[0].mask || passes[1].mask) mark_newer(*t, box), t->drawn = blanks;
+        if (z && (passes[0].zwrite || passes[1].zwrite)) mark_newer(*z, box), z->drawn = blanks;
         return true;
     }
 
@@ -1807,7 +1812,28 @@ struct GsVk::Impl {
         flush();
         update_packs();
         while (!try_vsync(r, o, window_h)) lower_scale();
+        keep_still();
+        ++blanks;
         return true;
+    }
+
+    // A picture the game drew once and goes on showing (a title, a loading or still screen), or reading from, is on
+    // the graphics card alone, and would be gone with a lost device until the game draws it again, if it does. Once
+    // nothing has been drawn into it for a second it is written to local memory, where the next renderer finds it:
+    // one a blank, once each, so that this costs a moving picture nothing. Depth isn't seen, and not kept.
+    void keep_still() {
+        constexpr uint64_t kStill = 60;
+        for (auto& tp : targets) {
+            Target& t = *tp;
+            if (t.depth || blanks - t.drawn < kStill || t.looked + kStill < blanks) continue;
+            std::vector<uint32_t> pages;
+            for (uint32_t i = 0; i < t.count(); ++i)
+                if (t.newer[i]) pages.push_back(i);
+            if (pages.empty()) continue;
+            write_back(t, pages);
+            ++self.stats.stills;
+            return;
+        }
     }
 
     // False: no memory for the picture at this resolution (or for what is read from local memory).
@@ -1854,6 +1880,7 @@ struct GsVk::Impl {
                     hit = tp.get();
             if (hit) {
                 refresh(*hit);
+                hit->looked = blanks;
                 src[i] = hit->img.view;
                 cc[0] = static_cast<int32_t>(k.dbx);
                 cc[1] = static_cast<int32_t>(k.dby);
@@ -2004,20 +2031,58 @@ GsVk::GsVk(Gpu& gpu, LocalMemory& mem, std::optional<std::filesystem::path> pipe
                                 pipeline_file ? std::move(*pipeline_file) : qilin::host::user_folder() / "pipelines.bin")) {
     d_->init();
 }
+template <class Work>
+void GsVk::work(const Work& w) {
+    if (lost()) return;
+    const bool before = qilin::host::throw_lost(true);
+    const char* call = nullptr;
+    try {
+        w();
+    } catch (const qilin::host::DeviceLost& device) {
+        call = device.call;
+    }
+    qilin::host::throw_lost(before);
+    if (call) lost_.store(call, std::memory_order_release);
+}
+std::string GsVk::only_on_card() const {
+    std::string all;
+    for (const auto& t : d_->targets) {
+        const auto pages = std::count(t->newer.begin(), t->newer.end(), uint8_t{1});
+        if (!pages) continue;
+        char line[160];
+        std::snprintf(line, sizeof line, "%s%s at page %u, %ux%u: %u of %u pages, drawn %llu and used %llu blanks ago", all.empty() ? "" : "; ",
+                      t->depth ? "depth" : "picture", t->bp / 32, t->w, t->h, static_cast<unsigned>(pages), t->count(),
+                      static_cast<unsigned long long>(d_->blanks - t->drawn), static_cast<unsigned long long>(d_->blanks - t->looked));
+        all += line;
+    }
+    return all.empty() ? "nothing" : all;
+}
 size_t GsVk::pipelines_loaded() const { return d_->pipeline_cache->loaded(); }
 GsVk::~GsVk() { d_->destroy(); }
 
-void GsVk::draw(const Gs::DrawCall& call, const RendererOptions& options) { d_->draw(call, options); }
-void GsVk::sync_local(uint32_t first_page, uint32_t count) { d_->ensure_local(first_page, count); }
+void GsVk::draw(const Gs::DrawCall& call, const RendererOptions& options) {
+    work([&] { d_->draw(call, options); });
+}
+void GsVk::sync_local(uint32_t first_page, uint32_t count) {
+    work([&] { d_->ensure_local(first_page, count); });
+}
 bool GsVk::vsync(const Gs::DisplayRegs& regs, const RendererOptions& options) {
-    return d_->vsync(regs, options, window_height_);
+    work([&] { d_->vsync(regs, options, window_height_); });
+    return true;  // (lost: the last picture stays)
 }
 unsigned GsVk::scale() const { return d_->scale; }
 void GsVk::set_texture_packs(TexturePacks* packs) { d_->packs = packs; }
 void GsVk::finish() {
-    d_->flush();
-    d_->submit(true);
+    work([&] {
+        d_->flush();
+        d_->submit(true);
+    });
 }
-std::vector<uint8_t> GsVk::read_picture(uint32_t& width, uint32_t& height) { return d_->read_picture(width, height); }
+std::vector<uint8_t> GsVk::read_picture(uint32_t& width, uint32_t& height) {
+    std::vector<uint8_t> picture;
+    width = height = 0;
+    work([&] { picture = d_->read_picture(width, height); });
+    return picture;
+}
 
 }  // namespace tokyobus
