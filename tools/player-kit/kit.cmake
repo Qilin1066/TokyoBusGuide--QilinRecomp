@@ -126,6 +126,9 @@ else()
         # SDL3 loads X11, Wayland, the sound servers and Vulkan at run time: the game links only glibc's own libraries.
         set(kit_system_libraries -lm -ldl -lpthread -lrt)
         set(kit_ldflags "-O2")
+        # -g0: zig c++ writes debug information of its own accord. It took 27 to 35 % of a compile's
+        # time and made its object 7 to 14 times as large (measured on lifted code, zig 0.17.1).
+        string(PREPEND lifted_text "-g0 ")
         set(kit_icon "")
         if(QILIN_ARM64)
             # Portable, as the packaged runtime is (package-linux.sh: -mcpu=baseline): -mcpu=native can turn on SVE on

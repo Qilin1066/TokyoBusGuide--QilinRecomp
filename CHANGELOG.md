@@ -42,6 +42,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Android: when the device doesn't give the app its shared storage, the app says that your game is on it. It asked for
   the game again, as if you had never added it.
 - Android: when an SD card or a USB drive is taken out during a copy, the app says in plain words what to do.
+- Linux: building the game takes less time and much less room. The bundled compiler wrote debug information nobody uses into every compiled file. The game is built again once after this update.
 
 ## [0.3.1] - 2026-12-25
 
