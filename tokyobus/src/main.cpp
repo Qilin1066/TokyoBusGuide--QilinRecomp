@@ -1130,13 +1130,15 @@ int run(int argc, char** argv) {
         opt.controller_db_folder = qilin::utf8_path(folder);
         if (const std::string why = qilin::host::begin_start(folder); !why.empty())
             qilin::rt::log("other programs' Vulkan overlays are left out of the game: %s", why.c_str());
+        // Before the display, whose end takes it a last time (macOS stops the program at a lock that's gone: each closing
+        // of the window ended as a crash there, ahead of the wait for the saves and settings below).
+        std::mutex queue;
         qilin::host::Display display(opt);
         // Windows: signing out or shutting down, which ends as the window's close does. (After the window: SDL sets the
         // program's DPI awareness as it makes it.)
         qilin::host::watch_session_end();
         log_computer(display, settings);
         display.set_stick_deadzone(settings.stick_deadzone);
-        std::mutex queue;
         display.set_queue_lock(&queue);
         // Texture packs ([display] texture_packs, dump_textures: textures/load and textures/dump in the data folder),
         // drawn from by GsVk. (Nothing made them: both settings and the menu's Reload did nothing.) Made before GsVk
