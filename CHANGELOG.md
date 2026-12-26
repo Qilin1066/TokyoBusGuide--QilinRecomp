@@ -15,6 +15,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - RecompLauncher shows a disc image of either game that matches Redump's record as verified, and knows both games' saves.
 
 ### Fixed
+- "Previous saves": after the clock of your computer was set back, a new copy of the memory card is the first in the list, under the date it was made on. It was listed as an older one, and was the first to be removed.
 - Android: a saves file that was cut off while it was copied is refused, also when the cut lies exactly between two files, and nothing is changed. It was taken for a whole one, and the saves after the cut were gone from the game (they stayed in the copy the app keeps of the saves before).
 - Windows: a file whose name holds half a character (Windows allows it, other programs rarely make one) no longer ends the program when it lies in a folder the game reads (its data folder, texture packs).
 - A `gamecontrollerdb.txt` saved in Windows' Notepad as "Unicode" is read. No layout was found in it, and one saved as "UTF-8 with BOM" lost its first.

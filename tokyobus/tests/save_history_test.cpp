@@ -253,10 +253,21 @@ int main(int argc, char** argv) {
     const auto future = visible.front().dir.parent_path() / "09223372036854775807-000000";
     fs::rename(visible.front().dir, future);
     visible = tokyobus::save_backups(root);
-    check(!visible.empty() && visible.front().dir == future && visible.front().label.ends_with("Unknown date"),
-          "an unrepresentable snapshot date is labelled honestly");
+    check(!visible.empty() && visible.front().dir == future && !visible.front().label.ends_with("Unknown date"),
+          "a snapshot named by a time to come is dated by when it was written");
     fs::remove_all(future);
 #endif
+    {
+        // The clock set back: a new copy is the newest all the same, and stays when the oldest goes.
+        const fs::path clocked = root.parent_path() / "clocked";
+        for (int k = 0; k < 5; ++k)
+            save(clocked / "save-backups" / "card0" / ("00007258118400000000-00000" + std::to_string(k)), "from 2200");
+        save(tokyobus::card_folder_of(clocked), "after the clock went back");
+        check(tokyobus::backup_card(clocked, error), "a backup with the clock set back");
+        const auto kept = tokyobus::save_backups(clocked);
+        check(kept.size() == 5 && saved(kept.front().dir) == "after the clock went back" && kept.front().label.find("2200-") == std::string::npos,
+              "is offered first, under its own date, and isn't the one to go");
+    }
 
     // A history through a link is refused before a copy is claimed.
     const fs::path linked = root.parent_path() / "linked", outside = root.parent_path() / "outside";

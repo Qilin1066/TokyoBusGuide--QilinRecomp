@@ -1,10 +1,12 @@
 // The saves' history and the restart (save_history.hpp).
 #include "save_history.hpp"
+#include "file_time.hpp"
 
 #include <utility>
 #include <cstdint>
 #include <charconv>
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <array>
 #include <atomic>
@@ -302,8 +304,17 @@ bool snapshot_card(const fs::path& data, fs::path& snapshot, std::string& error)
             fs::remove_all(it->path(), ignored);
         }
     if (ec) return fail(error, "cannot list the saves' history", ec);
-    const auto ticks = std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::microseconds>(
+    auto ticks = std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
+    // The names give the order: after a clock set back, a new copy named by it came before the ones kept, was
+    // listed as an older one, and was the first to go. It is named after the newest instead.
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = qilin::utf8_path(it->path().filename());
+        int64_t kept = 0;
+        if (!copy_name(name) || std::from_chars(name.data(), name.data() + 20, kept).ec != std::errc{}) continue;
+        ticks = std::max(ticks, kept < std::numeric_limits<int64_t>::max() ? kept + 1 : kept);
+    }
+    if (ec) return fail(error, "cannot list the saves' history", ec);
     fs::path destination;
     for (unsigned sequence = 0;; ++sequence) {
         char name[40];
@@ -468,6 +479,7 @@ std::vector<SaveBackup> save_backups(const fs::path& data) {
         int64_t ticks = 0;
         const char* stamp_end = stamp.data() + stamp.size();
         const auto parsed = std::from_chars(stamp.data(), stamp_end, ticks);
+        ticks = qilin::kept_at(it->path(), ticks);
         const char* when = "Unknown date";
         char formatted[40]{};
         if (parsed.ec == std::errc{} && parsed.ptr == stamp_end && ticks >= 0 && std::in_range<std::time_t>(ticks / 1000000)) {

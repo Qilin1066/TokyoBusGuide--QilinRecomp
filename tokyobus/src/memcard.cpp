@@ -21,6 +21,7 @@
 #include <unistd.h>
 #endif
 
+#include "file_time.hpp"
 #include "iop.hpp"
 #include "qilin/host/file_store.hpp"
 #include "qilin/path.hpp"
@@ -502,10 +503,7 @@ int32_t MemoryCards::open(unsigned port, unsigned slot, const std::string& name,
 
 std::vector<uint8_t> MemoryCards::table_entry(const Entry& e) const {
     std::vector<uint8_t> t(64);
-    // file_clock to system_clock, portably (the standard leaves file_clock's conversions to the library).
-    const auto sys = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-        e.time - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
-    const std::time_t tt = std::chrono::system_clock::to_time_t(sys);
+    const auto tt = static_cast<std::time_t>(std::chrono::floor<std::chrono::seconds>(qilin::unix_time(e.time)).count());
     // As the console's clock reads (Config::time_zone, as sceCdReadClock): the card's dates are the console's.
     std::tm tm{};
     if (!console_time(tt, iop_.config().time_zone, tm)) tm = {};
