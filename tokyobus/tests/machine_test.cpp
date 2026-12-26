@@ -28,6 +28,7 @@
 #include "thread.hpp"
 #include "timer.hpp"
 #include "vif.hpp"
+#include "wake_margin.hpp"
 
 using namespace tokyobus;
 using qilin::rt::ee::FunctionEntry;
@@ -288,9 +289,19 @@ bool pace_over(Cpu& c) {  // (0x139174: mfpc v0, 0)
     return c.gpr[2].sw[0] >= 0x400000;
 }
 constexpr uint32_t kWaitGp = 0x00160000;
-bool blank_over(Cpu&) { return get32(kWaitGp - 30176) != get32(kWaitGp - 28292) && get32(kWaitGp - 28296) != 0; }
 bool lines_over(Cpu&) { return timer::read(0x10000800) >= 30; }
-bool vsync_over(Cpu&) { return false; }  // (its native is the whole function)
+bool never_over(Cpu&) { return false; }  // (its native is the whole function)
+// sceSifCheckStatRpc: a client at kRpcClient whose packet is at kRpcPacket.
+constexpr uint32_t kRpcClient = 0x00165000, kRpcPacket = 0x00165100;
+void rpc_busy(Cpu& c) {
+    if (const qilin::rt::ee::GuestFn r = c.bus->redirect(0x0010ae28)) return r(c);
+    ++g_looks;
+    c.gpr[2].d[0] = get32(kRpcPacket + 16) & 1;
+}
+void rpc_end_handler(Cpu& c) {
+    put32(kRpcPacket + 16, 0);
+    c.gpr[2].d[0] = 0;
+}
 void blank_start_handler(Cpu& c) {
     put32(kWaitGp - 28292, get32(kWaitGp - 28292) + 1);
     put32(kWaitGp - 28296, 1);
@@ -299,6 +310,19 @@ void blank_start_handler(Cpu& c) {
 void blank_end_handler(Cpu& c) {
     put32(kWaitGp - 28296, 0);
     c.gpr[2].d[0] = 0;
+}
+
+// How long before its time a sleeper asks to be woken (wake_margin.hpp).
+void test_wake_margin() {
+    WakeMargin m;
+    for (int i = 0; i < 400; ++i) m.woke(5'000);  // a computer that wakes it in time
+    CHECK(m.ns() == WakeMargin::kLeast);
+    m.woke(1'500'000);  // one late wake: half the way
+    CHECK(m.ns() > 900'000 && m.ns() < 1'200'000);
+    for (int i = 0; i < 8; ++i) m.woke(1'200'000);  // always so late: ahead of that
+    CHECK(m.ns() > 1'200'000 && m.ns() < WakeMargin::kMost);
+    for (int i = 0; i < 20; ++i) m.woke(12'000'000);
+    CHECK(m.ns() == WakeMargin::kMost);
 }
 
 std::atomic<int64_t> g_woken_at{0};
@@ -331,11 +355,12 @@ void test_game_waits(Cpu& c) {
     }
     sys(c, 0x22, static_cast<uint32_t>(create_thread(c, 0x00300900, 5)), 0);
     c.gpr[5].d[0] = 0;
+    const int64_t set = now_ns();
     c.bus->cop0_op(c, 0x4085C801u, 0x1420e0);
     g_woken_at = 0;
     CHECK(sys(c, 0x18, 16, 0x00300400, 0) > 0);  // SetAlarm
-    took = call(0x00139180);
-    CHECK(took >= 13'500'000 && g_woken_at.load() != 0);
+    (void)call(0x00139180);
+    CHECK(now_ns() - set >= 14'000'000 && g_woken_at.load() != 0);
     const uint64_t paces = kernel::stats().idle_waits;
     CHECK(paces > slept);
     (void)call(0x00139180);  // over already: no sleep
@@ -346,28 +371,73 @@ void test_game_waits(Cpu& c) {
     c.bus->cop0_op(c, 0x4084C800u, 0x1420dc);  // off
     CHECK(perf_reaches_ns(0, 0x7FFFFFFF) <= now_ns());  // a counter that stands still is nothing to sleep for
 
-    // tbg1's vertical blank: the handlers' count and flag. (A computer that holds this thread for the flag's 1.4 ms has
-    // the function wait for the next blank itself, as it always did: one of the three is enough.)
+    // tbg1's vertical blank: the handlers' count and flag. The native notes the count, as the game's own does.
     const int32_t hs = sys(c, 0x10, intc::kVblankStart, 0x00300700, 0, 0), he = sys(c, 0x10, intc::kVblankEnd, 0x00300800, 0, 0);
     sys(c, 0x14, intc::kVblankStart);
     sys(c, 0x14, intc::kVblankEnd);
     const uint64_t first = kernel::stats().vblanks;
-    unsigned slept_through = 0;
     for (int i = 0; i < 3; ++i) {
+        const uint32_t before = get32(kWaitGp - 30176);
         (void)call(0x0016a760);
-        slept_through += g_looks <= 3;
-        put32(kWaitGp - 30176, get32(kWaitGp - 28292));  // (as the game's own ends)
+        CHECK(g_looks == 0 && get32(kWaitGp - 30176) != before);
     }
-    CHECK(slept_through >= 1 && kernel::stats().vblanks >= first + 2);
+    CHECK(kernel::stats().vblanks >= first + 2);
     sys(c, 0x15, intc::kVblankStart);
     sys(c, 0x15, intc::kVblankEnd);
     sys(c, 0x11, intc::kVblankStart, static_cast<uint32_t>(hs));
     sys(c, 0x11, intc::kVblankEnd, static_cast<uint32_t>(he));
 
+    // A wait that was over when the clock thread looked and no longer is when the sleeper wakes (a computer that wakes it
+    // late, tbg1's flag down again) has been met all the same.
+    {
+        static const std::thread::id sleeper = std::this_thread::get_id();
+        static std::atomic<bool> over{false};
+        const int32_t h = sys(c, 0x10, intc::kSbus, 0x00300500, 0, 0);
+        sys(c, 0x14, intc::kSbus);
+        std::thread other([&] {
+            while (!over) {
+                intc::raise(intc::kSbus);
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        });
+        const int64_t until_ten = now_ns() + 10'000'000'000;
+        kernel::idle_wait(c, 0x00300604, until_ten, [](const Cpu&) { return std::this_thread::get_id() != sleeper; });
+        over = true;
+        other.join();
+        CHECK(now_ns() < until_ten);
+        sys(c, 0x15, intc::kSbus);
+        sys(c, 0x11, intc::kSbus, static_cast<uint32_t>(h));
+    }
+
     // tbg2's vertical blank: INTC_STAT's bit with the interrupt off, a new one each time.
     const uint64_t blanks = kernel::stats().vblanks;
     for (int i = 0; i < 3; ++i) (void)call(0x00107170);
     CHECK(g_looks == 0 && kernel::stats().vblanks >= blanks + 3);
+
+    // tbg2's loading: the IOP's answer to a call, brought by an interrupt 5 ms on. Asked once from one of its loops, it
+    // is over; asked from anywhere else, the answer is the state now.
+    {
+        const int32_t h = sys(c, 0x10, intc::kSbus, 0x00300a00, 0, 0);
+        put32(kRpcClient, kRpcPacket), put32(kRpcClient + 4, 7), put32(kRpcPacket + 24, 7), put32(kRpcPacket + 16, 1);
+        const uint64_t a0 = c.gpr[4].d[0], ra = c.gpr[31].d[0];
+        c.gpr[4].d[0] = kRpcClient;
+        c.gpr[31].d[0] = 0x001bb000;
+        (void)call(0x0010ae28);
+        CHECK(g_looks == 1 && c.gpr[2].d[0] == 1);
+        sys(c, 0x14, intc::kSbus);
+        std::thread iop([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            intc::raise(intc::kSbus);
+        });
+        c.gpr[4].d[0] = kRpcClient;  // (sys used it)
+        c.gpr[31].d[0] = 0x001bb908;
+        took = call(0x0010ae28);
+        iop.join();
+        CHECK(g_looks == 1 && c.gpr[2].d[0] == 0 && took >= 1'000'000 && took < 5'000'000'000);
+        c.gpr[4].d[0] = a0, c.gpr[31].d[0] = ra;
+        sys(c, 0x15, intc::kSbus);
+        sys(c, 0x11, intc::kSbus, static_cast<uint32_t>(h));
+    }
 
     // tbg2's lines: timer 1 counting them, until `table[1] - 30`.
     put32(0x001f16b0 + 4, 60);
@@ -547,21 +617,23 @@ void main_thread(Cpu& c) {
 
 const FunctionEntry kFunctions[] = {
     {0x00100000, main_thread},
-    {0x00107170, waiting_function<0x00107170, vsync_over>},
+    {0x00107170, waiting_function<0x00107170, never_over>},
+    {0x0010ae28, rpc_busy},
     {0x0012faf0, waiting_function<0x0012faf0, lines_over>},
     {0x00139180, waiting_function<0x00139180, pace_over>},
-    {0x0016a760, waiting_function<0x0016a760, blank_over>},
+    {0x0016a760, waiting_function<0x0016a760, never_over>},
     {0x00300000, thread_b},     {0x00300100, thread_c},
     {0x00300200, thread_d},     {0x00300300, irq_handler},
     {0x00300400, alarm_handler}, {0x00300500, spin_handler},
     {0x00300700, blank_start_handler}, {0x00300800, blank_end_handler},
     {0x00300900, sleeper_thread},
+    {0x00300a00, rpc_end_handler},
 };
 
 void test_scheduler() {
     Machine& m = machine();
     m.set_functions(kFunctions, std::size(kFunctions));
-    constexpr uint32_t waits[] = {0x00139180, 0x0016a760, 0x00107170, 0x0012faf0};
+    constexpr uint32_t waits[] = {0x00139180, 0x0016a760, 0x00107170, 0x0010ae28, 0x0012faf0};
     m.set_port_entries(waits);
     CHECK(m.has_port_entry(0x0012faf0) && !m.has_port_entry(0x0012faf4));
     install_game_waits("tbg1");
@@ -1472,6 +1544,7 @@ int main() {
     test_narrow_register_writes();
     test_timer_owed();
     test_vblank_rate();
+    test_wake_margin();
     test_scheduler();
     kernel::stop_clock();
     const int code = g_failures ? 1 : 0;

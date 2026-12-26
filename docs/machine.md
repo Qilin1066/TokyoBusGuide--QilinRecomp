@@ -75,10 +75,19 @@ the game's own function with `call_game`, which lets that one call through. A ga
 tbg1 on PCR0 (`0x139180`: 14.2 ms in the menus, 26.25 driving) and on the vertical blank's flag (`0x16a760`); tbg2 on
 timer 1's lines (`0x12faf0`) and on INTC_STAT's VBLANK bit (`0x107170`, the SDK's). Each took a core of the computer for
 most of every picture. These functions are port entries too (`GameInfo::wait_entries`; `Machine::replace`), and their
-natives sleep first: until the counter's time (`perf_reaches_ns`, `timer::reaches_ns`) or until a look at the flag says
-so, then the game's own function runs and finds its wait over (`0x107170`, which clears the bit first, is native whole).
+natives sleep first: until the counter's time (`perf_reaches_ns`, `timer::reaches_ns`), then the game's own function runs
+and finds its wait over; or until a look at the flag says so (`0x16a760` and `0x107170`, native whole: the first's flag
+stands for 1.4 ms only, the second clears the bit first). tbg2's loading loops on `sceSifCheckStatRpc` (`0x10ae28`) sleep
+alike, told by their return addresses.
 The sleeping thread keeps the core, as a spinning one does. The clock thread runs the interrupts' handlers meanwhile, at
 once, and wakes it when they changed what it waits for or made a better thread ready; none runs alongside its code.
+**A computer that wakes it late** costs no picture: it asks to be woken ahead of its time, or of the next vertical blank,
+by what its wakes have lately been late (`wake_margin.hpp`: 0.2 to 2 ms), and waits for the last stretch awake; and a
+flag that was up when the clock thread looked counts, though it is down again when the sleeper wakes. The clock thread
+runs at a raised priority (`raise_clock_priority`), and gives the blank's end no sooner than a whole blank after its
+start as it came: both late and delivered as one, tbg1's flag was up and down before anyone looked. Without these a
+computer at full load lost most pictures (tbg1's two waits in a loop, 8 ms of work a picture, no game: 2 a second); with
+them 29.3 to 30.1 of 30, 27.8 to 30.0 with every wake 1 to 2 ms late besides, against 29.3 to 30.0 spinning.
 Measured headless on the GPU renderer, 30 s from the start (GTX 1080 Ti, a shared PC): **tbg1 114% of a core to 25%, tbg2 110%
 to 16%**, as many pictures composed (1,790 and 1,789; 1,774 and 1,778), the logos' and the title's pictures equal byte
 for byte. tbg2's fade to its title, 120 pictures of each run: every picture both runs had reached is the same. A

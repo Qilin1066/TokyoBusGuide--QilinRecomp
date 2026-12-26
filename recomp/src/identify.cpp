@@ -24,9 +24,10 @@ constexpr std::string_view kTbg2Required[] = {"/SOUND.FPD", "/CDROM.FPD"};
 // tbg2's frame rate (docs/machine.md, "Frame rate"): its setter (vertical blanks a picture, and the float the game's
 // timing reads) and the start of its frame (the GS waited for, the vertical blank, the frame's VIF1 chain started).
 constexpr uint32_t kTbg2PortEntries[] = {0x00194fe0, 0x001c3990};
-// The functions that spin until a picture's time or the vertical blank has come (game_waits.cpp).
+// The functions that spin until a picture's time or the vertical blank has come, and the one tbg2's loading loops ask
+// (game_waits.cpp).
 constexpr uint32_t kTbg1WaitEntries[] = {0x00139180, 0x0016a760};
-constexpr uint32_t kTbg2WaitEntries[] = {0x00107170, 0x0012faf0};
+constexpr uint32_t kTbg2WaitEntries[] = {0x00107170, 0x0010ae28, 0x0012faf0};
 constexpr GameInfo kGames[] = {
     {"tbg1", "Tokyo Bus Guide: Kyou kara Kimi mo Untenshu (SuperLite 2000 Vol. 5)", "SLPM-65032", "1.04", "SLPM_650.32",
      kTbg1ProgramSha256, "Tokyo Bus Guide (Japan)", {}, {}, {}, kTbg1WaitEntries},
