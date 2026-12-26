@@ -13,6 +13,7 @@
 #include "intc.hpp"
 #include "machine.hpp"
 #include "thread_host.hpp"
+#include "qilin/host/thread_priority.hpp"
 #include "qilin/rt/report.hpp"
 #include "trace.hpp"
 #include "vif.hpp"
@@ -327,6 +328,7 @@ void run(unsigned ch) {
 void worker_main(Worker* w) {
     w->id.store(std::this_thread::get_id(), std::memory_order_release);
     profile_host_thread("VIF1");
+    (void)qilin::host::raise_this_thread(qilin::host::ThreadRole::game);
     for (;;) {
         {
             std::unique_lock lk(w->m);

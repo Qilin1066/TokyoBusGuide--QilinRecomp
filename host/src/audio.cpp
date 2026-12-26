@@ -20,6 +20,13 @@
 #endif
 #include <windows.h>
 #endif
+#if defined(__ANDROID__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include "qilin/host/thread_priority.hpp"
+#endif
 
 namespace qilin::host {
 
@@ -727,6 +734,12 @@ AudioOut::PacedStats AudioOut::take_paced_stats() {
 
 bool set_audio_thread_priority(AudioThread role) {
     const bool mixer = role == AudioThread::mixer;
+#if defined(__ANDROID__)
+    // (SDL's call changes nothing there. An app's own thread may; the levels are the system's for sound and for what is
+    // drawn at once.)
+    if (!priorities_raised()) return false;
+    return setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), mixer ? -16 : -8) == 0;
+#else
     bool ok = SDL_SetCurrentThreadPriority(mixer ? SDL_THREAD_PRIORITY_TIME_CRITICAL : SDL_THREAD_PRIORITY_HIGH);
 #ifdef _WIN32
     // The multimedia class scheduler: a "Pro Audio" thread isn't starved by the system's busy threads. (Loaded as
@@ -743,6 +756,7 @@ bool set_audio_thread_priority(AudioThread role) {
     }
 #endif
     return ok;
+#endif
 }
 
 void sleep_precisely_until(std::chrono::steady_clock::time_point when) {

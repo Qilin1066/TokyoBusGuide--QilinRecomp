@@ -16,6 +16,7 @@
 
 #include "fault.hpp"
 #include "host_profile.hpp"
+#include "qilin/host/thread_priority.hpp"
 #include "qilin/host/writes_under_way.hpp"
 #include "qilin/rt/report.hpp"
 
@@ -412,10 +413,11 @@ void guest_protect(uint64_t from, uint64_t to, bool access) {
 
 void run_above_background() {
 #if defined(_WIN32)
-    const char* e = std::getenv("QILIN_PRIORITY");
-    if (e && std::strcmp(e, "normal") == 0) return;
+    if (!qilin::host::priorities_raised()) return;
     if (!SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
         qilin::rt::log("tokyobus: the process's priority stays normal (error %lu)", static_cast<unsigned long>(GetLastError()));
+#else
+    (void)qilin::host::raise_this_thread(qilin::host::ThreadRole::game);
 #endif
 }
 
