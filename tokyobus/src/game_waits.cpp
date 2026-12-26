@@ -1,6 +1,7 @@
 #include "game_waits.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -14,10 +15,9 @@
 namespace tokyobus {
 namespace {
 
+// (Atomic: an interrupt handler on the clock thread may write the word meanwhile; that is what the game waits for.)
 uint32_t read32(uint32_t address) {
-    uint32_t v = 0;
-    std::memcpy(&v, machine().host(address, 4), 4);
-    return v;
+    return std::atomic_ref(*reinterpret_cast<uint32_t*>(machine().host(address, 4))).load(std::memory_order_relaxed);
 }
 
 // ---- tbg1 (SLPM-65032 1.04) ----
