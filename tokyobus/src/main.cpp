@@ -94,9 +94,11 @@
 #include "menu.hpp"
 #include "pad_wheel_sdl.hpp"
 #include "qilin/host/paths.hpp"
+#include "qilin/host/picture_rate.hpp"
 #include "qilin/host/crash_report.hpp"
 #include "qilin/host/display.hpp"
 #include "qilin/host/quit_request.hpp"
+#include "qilin/host/screen_rest.hpp"
 #include "qilin/host/start_mark.hpp"
 #include "qilin/host/writes_under_way.hpp"
 #include <SDL3/SDL_cpuinfo.h>
@@ -1448,6 +1450,7 @@ int run(int argc, char** argv) {
             // twice a second: the menu changes it, and the window can move to another display.
             if (pace_checked < 0.0 || wall - pace_checked >= 0.5) {
                 pace_checked = wall;
+                qilin::host::ask_picture_rate(60);  // (either way: "display" follows a display near 60 Hz only)
                 const double paced = display_paced_hz(settings.frame_rate, display.refresh_hz());
                 if (paced != paced_hz) {
                     paced_hz = paced;
@@ -1456,6 +1459,7 @@ int run(int argc, char** argv) {
                                    paced > 0.0 ? "the display's" : settings.frame_rate == kFrameRateDisplay ? "the console's: the display isn't near 60 Hz" : "the console's");
                 }
             }
+            qilin::host::rest_screen(pause_requested());  // (the game and its sound wait: the screen may go off)
             sound_out->set_focused(display.focused());
             sound_out->set_settings(sound::output_settings(settings));  // (the menu's volume, stereo: at once)
             HostInput in;

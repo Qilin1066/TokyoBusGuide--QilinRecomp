@@ -46,6 +46,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Android: when an SD card or a USB drive is taken out during a copy, the app says in plain words what to do.
 - Linux: building the game takes less time and much less room. The bundled compiler wrote debug information nobody uses into every compiled file. The game is built again once after this update.
 - After an update the game is compiled again only when the update changed something its code is made of. The downloads also held headers that code never reads, and a change in one of those had all of it compiled anew. After this update it is built once more.
+- The screen may turn off, as in other programs, once the game has been paused and untouched for a minute: its menu is open or it waits behind another window. The game kept it lit, on a phone until the battery was empty. The game and its sound wait where they were.
+- Android: the phone's screen is asked for the rate of the game's pictures. A 90 Hz screen can then show each for the same time, and one at 120 Hz needn't refresh twice for each.
 
 ## [0.3.1] - 2026-12-25
 
