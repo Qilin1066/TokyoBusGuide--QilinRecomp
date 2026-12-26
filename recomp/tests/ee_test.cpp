@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iterator>
 #include <print>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -359,7 +360,7 @@ void test_game_key() {
     const std::string text = ee::game_key_source("tbg2");
     CHECK(text.find("extern const char kTokyobusGameKey[];") != std::string::npos);
     CHECK(text.find("const char kTokyobusGameKey[] = \"tbg2\";") != std::string::npos);
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "qilin_ee_test_game_key";
+    const std::filesystem::path dir = (std::filesystem::temp_directory_path() / "qilin_ee_test_game_key").concat("-" + std::to_string(std::random_device{}()));
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::create_directories(dir);
@@ -384,7 +385,7 @@ void test_game_key() {
 void test_lift_files() {
     const ps2::LoadedImage img = program();
     const ee::Cfg cfg(img);
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "qilin_ee_test_lift_files";
+    const std::filesystem::path dir = (std::filesystem::temp_directory_path() / "qilin_ee_test_lift_files").concat("-" + std::to_string(std::random_device{}()));
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::create_directories(dir);

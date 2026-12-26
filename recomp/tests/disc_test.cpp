@@ -6,6 +6,7 @@
 #include <fstream>
 #include <functional>
 #include <print>
+#include <random>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -435,7 +436,7 @@ void test_romdir() {
 
 void test_folder_and_identify() {
     namespace fs = std::filesystem;
-    const fs::path root = fs::temp_directory_path() / "qilin_disc_test";
+    const fs::path root = (fs::temp_directory_path() / "qilin_disc_test").concat("-" + std::to_string(std::random_device{}()));
     std::error_code ec;
     fs::remove_all(root, ec);
     fs::create_directories(root / "MODULES");
@@ -523,7 +524,7 @@ void test_folder_and_identify() {
 // against a table of two made-up games: "Test Game (Japan)" boots SLPM_123.45 (make_elf's bytes), "Other Game".
 void test_identify() {
     namespace fs = std::filesystem;
-    const fs::path root = fs::temp_directory_path() / "qilin_identify_test";
+    const fs::path root = (fs::temp_directory_path() / "qilin_identify_test").concat("-" + std::to_string(std::random_device{}()));
     std::error_code ec;
     fs::remove_all(root, ec);
     fs::create_directories(root / "folder" / "MODULES");

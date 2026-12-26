@@ -5,6 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -196,7 +197,7 @@ void lifter() {
 // An earlier run's translations that this one has no program for go (--scan-disc's stayed and were built for good);
 // this run's, and files that aren't translations, stay.
 void stale_files() {
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "qilin_vu_test_stale";
+    const std::filesystem::path dir = (std::filesystem::temp_directory_path() / "qilin_vu_test_stale").concat("-" + std::to_string(std::random_device{}()));
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::create_directories(dir);

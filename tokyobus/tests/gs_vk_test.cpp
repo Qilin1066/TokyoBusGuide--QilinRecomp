@@ -14,6 +14,8 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <random>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -418,7 +420,7 @@ int run(qilin::host::Gpu& gpu, unsigned resolution, const std::filesystem::path&
 // folder is drawn instead of it once read.
 void packs(qilin::host::Gpu& gpu) {
     namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / "tokyobus_gs_vk_test_packs";
+    const fs::path dir = (fs::temp_directory_path() / "tokyobus_gs_vk_test_packs").concat("-" + std::to_string(std::random_device{}()));
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir / "load", ec);
@@ -501,7 +503,7 @@ int main() {
     // The pipeline cache kept in a file: written when the renderer goes, given back to the next on the same device,
     // and the same pictures drawn from it.
     namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / "tokyobus_gs_vk_test_pipelines";
+    const fs::path dir = (fs::temp_directory_path() / "tokyobus_gs_vk_test_pipelines").concat("-" + std::to_string(std::random_device{}()));
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);

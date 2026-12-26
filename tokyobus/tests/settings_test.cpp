@@ -11,6 +11,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <random>
 #include <string>
 #include <thread>
 
@@ -338,7 +339,7 @@ int main() {
 
     // Saved and loaded through a file (in a folder of the test's own).
     {
-        const std::filesystem::path folder = std::filesystem::temp_directory_path() / "tokyobus_settings_test";
+        const std::filesystem::path folder = (std::filesystem::temp_directory_path() / "tokyobus_settings_test").concat("-" + std::to_string(std::random_device{}()));
         std::error_code ec;
         std::filesystem::remove_all(folder, ec);
         std::filesystem::create_directories(folder, ec);
@@ -521,7 +522,7 @@ int main() {
     // ---- The file in the data folder ----
     {
         // (Named outside the code page, as a Japanese or accented user name makes the data folder's.)
-        const std::filesystem::path dir = std::filesystem::temp_directory_path() / u8"tokyobus_settings_test_設定_Ærø";
+        const std::filesystem::path dir = (std::filesystem::temp_directory_path() / u8"tokyobus_settings_test_設定_Ærø").concat("-" + std::to_string(std::random_device{}()));
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);
         const auto file_text = [&](const char* name) {

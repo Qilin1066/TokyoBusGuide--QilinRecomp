@@ -17,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <new>
+#include <random>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -265,7 +266,7 @@ void set_variable(const char* name, const char* value) {
 
 void starts() {
     namespace fs = std::filesystem;
-    const fs::path folder = fs::temp_directory_path() / QILIN_APP "_start_mark_test";
+    const fs::path folder = (fs::temp_directory_path() / QILIN_APP "_start_mark_test").concat("-" + std::to_string(std::random_device{}()));
     std::error_code ec;
     fs::remove_all(folder, ec);
     fs::create_directories(folder);
