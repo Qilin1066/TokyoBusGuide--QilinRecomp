@@ -23,6 +23,7 @@ bool close_to(double a, double b) { return std::fabs(a - b) < 0.01; }
 
 using namespace tokyobus;
 using Show = TouchControls::Show;
+using enum TouchShoulders;
 
 // All of them inside the safe area and none over another, on phones, tablets and small or odd
 // windows, at every size, for either hand; the triggers the largest.
@@ -36,12 +37,12 @@ void layouts() {
                               {3440, 1440, 1, {0, 0, 3440, 1440}},      {1080, 1200, 2.6f, {20, 60, 1040, 1100}}};
     for (const Screen& screen : screens)
         for (const unsigned size : {50u, 100u, 150u, 900u})
-            for (const auto& [left, shoulders] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}, std::pair{true, true}}) {
+            for (const auto& [left, shoulders] : {std::pair{false, None}, std::pair{true, None}, std::pair{false, Two}, std::pair{true, Two}, std::pair{false, Four}, std::pair{true, Four}}) {
                 const TouchLayout l = touch_layout(screen.safe, screen.unit, size, left, shoulders);
                 std::vector<TouchSpot> all;
                 for (const TouchSpot& s : l.spots)
                     if (s.w > 0) all.push_back(s);
-                CHECK(all.size() == kTouchKeys - (shoulders ? 0 : 2));
+                CHECK(all.size() == kTouchKeys - (shoulders == None ? 4 : shoulders == Two ? 2 : 0));
                 all.push_back(l.stick);
                 bool inside = true, apart = true;
                 for (size_t i = 0; i < all.size(); ++i) {
@@ -64,7 +65,7 @@ void layouts() {
 }
 
 void fingers() {
-    const TouchLayout l = touch_layout({0, 0, 900, 420}, 1, 100, false, true);
+    const TouchLayout l = touch_layout({0, 0, 900, 420}, 1, 100, false, TouchShoulders::Four);
     const auto ready = [&](TouchControls& t) {
         t.place(l);
         t.update(TouchMode::always, true, false, 0);
@@ -77,7 +78,7 @@ void fingers() {
             TouchKey key;
             uint16_t button;
         } kKeys[] = {{TouchKey::Cross, kPs2Cross}, {TouchKey::Circle, kPs2Circle}, {TouchKey::Square, kPs2Square}, {TouchKey::Triangle, kPs2Triangle}, {TouchKey::Start, kPs2Start},
-                     {TouchKey::Select, kPs2Select}, {TouchKey::L2, kPs2L2}, {TouchKey::R2, kPs2R2}};
+                     {TouchKey::Select, kPs2Select}, {TouchKey::L2, kPs2L2}, {TouchKey::R2, kPs2R2}, {TouchKey::L1, kPs2L1}, {TouchKey::R1, kPs2R1}};
         for (const auto& k : kKeys) {
             TouchControls t;
             ready(t);
@@ -193,7 +194,7 @@ void fingers() {
     }
     {  // Steering on the right, for the left-handed.
         TouchControls t;
-        t.place(touch_layout({0, 0, 900, 420}, 1, 100, true, true));
+        t.place(touch_layout({0, 0, 900, 420}, 1, 100, true, TouchShoulders::Four));
         t.update(TouchMode::always, true, false, 0);
         t.down(1, 700, 300, 0);
         t.move(1, 600, 300);
@@ -258,17 +259,32 @@ void fingers() {
 void pad() {
     PadState held;
     held.buttons = kPs2Up;
-    CHECK(touched_pad(held, {}, default_pad_mapping(false)) == held);
+    CHECK(touched_pad(held, {}, default_pad_mapping(false), 0) == held);
     TouchState t;
     t.gas = 1, t.brake = 0.5f, t.x = 1, t.buttons = kPs2Cross;
-    const PadState one = touched_pad(held, t, default_pad_mapping(false));
+    const PadState one = touched_pad(held, t, default_pad_mapping(false), 0);
     CHECK(one.buttons == (kPs2Up | kPs2Cross | kPs2R2 | kPs2L2) && one.left_x == 255 && one.left_y == 128);
     CHECK(one.pressure[kPressR2] == 255 && one.pressure[kPressL2] > 120 && one.pressure[kPressL2] < 135 && one.pressure[kPressCross] == 255);
-    const PadState two = touched_pad(held, t, default_pad_mapping(true));
+    const PadState two = touched_pad(held, t, default_pad_mapping(true), 0);
     CHECK(two.buttons == (kPs2Up | kPs2Cross | kPs2R1 | kPs2L1) && two.pressure[kPressR1] == 255 && two.pressure[kPressR2] == 0);
     t = {};
     t.y = -1;
-    CHECK(touched_pad({}, t, default_pad_mapping(false)).left_y == 0);
+    CHECK(touched_pad({}, t, default_pad_mapping(false), 0).left_y == 0);
+    // tbg1's other two controller layouts: cross and square, then the right stick, down and up.
+    CHECK(tbg1_pad_layout(0) == 0 && tbg1_pad_layout(1) == 1 && tbg1_pad_layout(2) == 2 && tbg1_pad_layout(4) == 1 && tbg1_pad_layout(0xff) == 0);
+    t = {};
+    t.gas = 1, t.brake = 0.5f, t.x = -1, t.buttons = kPs2L2;
+    const PadState cross = touched_pad({}, t, default_pad_mapping(false), 1);
+    CHECK(cross.buttons == (kPs2Cross | kPs2Square | kPs2L2) && cross.pressure[kPressCross] == 255 && cross.pressure[kPressR2] == 0 && cross.left_x == 0);
+    CHECK(cross.pressure[kPressSquare] > 120 && cross.pressure[kPressSquare] < 135 && cross.right_y == 128);
+    PadState stick = touched_pad({}, t, default_pad_mapping(false), 2);
+    CHECK(stick.buttons == kPs2L2 && stick.right_y == 64 && stick.right_x == 128 && stick.left_x == 0);
+    t.brake = 0;
+    CHECK(touched_pad({}, t, default_pad_mapping(false), 2).right_y == 255);
+    t.gas = 0, t.brake = 1;
+    CHECK(touched_pad({}, t, default_pad_mapping(false), 2).right_y == 0);
+    CHECK(touch_shoulders(true, 0) == TouchShoulders::Two && touch_shoulders(false, 0) == TouchShoulders::None);
+    CHECK(touch_shoulders(false, 1) == TouchShoulders::Four && touch_shoulders(false, 2) == TouchShoulders::Four);
 }
 
 // The menu under a finger: taps press, drags up and down scroll and press

@@ -1229,6 +1229,8 @@ int run(int argc, char** argv) {
         const bool tbg2 = game.game == iop::Game::kTbg2;
         hooks.wheel = &wheel;
         hooks.tbg2 = tbg2;
+        // (Read while the game may write it: one byte.)
+        if (!tbg2) hooks.pad_layout = [layout = m.ram() + kTbg1PadLayoutAddress] { return tbg1_pad_layout(std::atomic_ref<uint8_t>(*layout).load(std::memory_order_relaxed)); };
         hooks.widescreen_supported = wide.supported();
         Menu menu(display, settings, folder, queue, opt.title, hooks);
         // The bindings as the window's key codes. A key name the window system doesn't know ("key:Enter" for "Return")
@@ -1485,7 +1487,7 @@ int run(int argc, char** argv) {
             if (menu_open) display.wait_for_gameplay_release();
             const bool block_pad = menu_open || !display.focused() || display.gameplay_input_blocked();
             PadState pad = block_pad ? PadState{} : compose(controls, in);
-            if (!block_pad && menu.ok()) pad = touched_pad(pad, menu.touch_state(), settings.wheel.pad);
+            if (!block_pad && menu.ok()) pad = touched_pad(pad, menu.touch_state(), settings.wheel.pad, menu.pad_layout());
             if (!menu_open) apply_script(script, t, pad);
             apply_pokes();
             iop.pads().set_input(0, pad);

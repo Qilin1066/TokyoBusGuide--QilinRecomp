@@ -6,7 +6,8 @@
 // pressed further the higher the thumb is on them. Cross, circle, square and triangle (the doors, the indicators, the
 // announcements) lie just above, and a thumb that slides from a pedal onto one holds both. The steering is under the
 // other thumb: it is dragged from wherever it lands. The D-pad is above it; Start, SELECT and the settings are small
-// at the top, and beside them L2 and R2 in tbg2, whose pedals are L1 and R1 (tbg1's are both pairs).
+// at the top, and beside them L2 and R2 in tbg2, whose pedals are L1 and R1. tbg1's pedals are both pairs in its first
+// controller layout; in its other two (tbg1_pad_layout) all four are buttons, and drawn.
 #pragma once
 
 #include <algorithm>
@@ -21,8 +22,14 @@
 
 namespace tokyobus {
 
-enum class TouchKey : uint8_t { Cross, Circle, Square, Triangle, Brake, Gas, Start, Select, L2, R2, Pad, Settings, Count };
+enum class TouchKey : uint8_t { Cross, Circle, Square, Triangle, Brake, Gas, Start, Select, L2, R2, L1, R1, Pad, Settings, Count };
 inline constexpr size_t kTouchKeys = size_t(TouchKey::Count);
+
+// The shoulder buttons drawn: L2 and R2, or L1 and R1 too.
+enum class TouchShoulders : uint8_t { None, Two, Four };
+constexpr TouchShoulders touch_shoulders(bool tbg2, unsigned layout) {
+    return tbg2 ? TouchShoulders::Two : layout ? TouchShoulders::Four : TouchShoulders::None;
+}
 
 struct TouchArea {
     float x = 0, y = 0, w = 0, h = 0;
@@ -53,25 +60,32 @@ struct TouchState {
     bool operator==(const TouchState&) const = default;
 };
 
-// The pad with the fingers' controls on it: the pedals on the controls the game reads them from (`mapping`).
-inline PadState touched_pad(PadState pad, const TouchState& t, const WheelPadMapping& mapping) {
+// The pad with the fingers' controls on it: the pedals on the controls the game reads them from, `mapping`'s or, in
+// tbg1's other two controller layouts, `layout`'s (tbg1_pad_layout; 0 for tbg2).
+inline PadState touched_pad(PadState pad, const TouchState& t, const WheelPadMapping& mapping, unsigned layout) {
     if (t == TouchState{}) return pad;
     if (t.y != 0) pad.left_y = static_cast<uint8_t>(std::clamp(128.0f + t.y * 127.5f, 0.0f, 255.0f));
     WheelState w;
     w.connected = true;
-    w.steering = t.x, w.accelerator = t.gas, w.brake = t.brake, w.buttons = t.buttons;
-    return apply_wheel_to_pad(pad, w, WheelPadMapping{mapping.accelerator, mapping.brake, 1.0f});
+    w.steering = t.x, w.buttons = t.buttons;
+    if (layout == 2) {  // the right stick, down and up; both at once is the brake
+        if (t.brake > 0) pad.right_y = static_cast<uint8_t>(std::clamp(128.0f - t.brake * 128.0f, 0.0f, 255.0f));
+        else if (t.gas > 0) pad.right_y = static_cast<uint8_t>(std::clamp(128.0f + t.gas * 127.0f, 0.0f, 255.0f));
+        return apply_wheel_to_pad(pad, w, {});
+    }
+    w.accelerator = t.gas, w.brake = t.brake;
+    return apply_wheel_to_pad(pad, w, layout == 1 ? WheelPadMapping{kCtlCross, kCtlSquare, 1.0f} : WheelPadMapping{mapping.accelerator, mapping.brake, 1.0f});
 }
 
 // The layout in `safe` (the window less its cut-out, rounded corners and the
 // edges the system's gestures start from). `unit`: a 160th of an inch in the
 // window's units (Android's dp, iOS's point). `size`: the settings'
-// percentage, as far as the whole still fits. `shoulders`: with L2 and R2.
-inline TouchLayout touch_layout(const TouchArea& safe, float unit, unsigned size, bool left_handed, bool shoulders) {
+// percentage, as far as the whole still fits.
+inline TouchLayout touch_layout(const TouchArea& safe, float unit, unsigned size, bool left_handed, TouchShoulders shoulders) {
     TouchLayout l;
     l.left_handed = left_handed;
-    // What the controls take at 1: 480 across, 330 down.
-    const float most = std::min(safe.w / 480.0f, safe.h / 330.0f);
+    // What the controls take at 1: 480 across, 330 down (with L1 and R1 the top row lies above the four faces: 366).
+    const float most = std::min(safe.w / 480.0f, safe.h / (shoulders == TouchShoulders::Four ? 366.0f : 330.0f));
     const float u = std::max(0.05f, std::min(unit * float(std::clamp(size, Settings::kTouchSizeLeast, Settings::kTouchSizeMost)) / 100.0f, most));
     l.unit = u;
     l.middle = safe.x + safe.w / 2;
@@ -99,9 +113,13 @@ inline TouchLayout touch_layout(const TouchArea& safe, float unit, unsigned size
     set(TouchKey::Settings, {l.middle - 72 * v, y, 18 * v, 18 * v});
     set(TouchKey::Select, {l.middle - 14 * v, y, 32 * v, 16 * v});
     set(TouchKey::Start, {l.middle + 58 * v, y, 32 * v, 16 * v});
-    if (shoulders) {
+    if (shoulders != TouchShoulders::None) {
         set(TouchKey::L2, {safe.x + 34 * v, y, 28 * v, 18 * v});
         set(TouchKey::R2, {safe.x + safe.w - 34 * v, y, 28 * v, 18 * v});
+    }
+    if (shoulders == TouchShoulders::Four) {
+        set(TouchKey::L1, {safe.x + 104 * v, y, 28 * v, 18 * v});
+        set(TouchKey::R1, {safe.x + safe.w - 104 * v, y, 28 * v, 18 * v});
     }
     return l;
 }
@@ -149,7 +167,7 @@ public:
             if (!on_settings) return;
         }
         Finger f{id, Use::None, TouchKey::Count, TouchKey::Count, 0, x, y, x, y, now};
-        for (const TouchKey k : {TouchKey::Settings, TouchKey::Start, TouchKey::Select, TouchKey::L2, TouchKey::R2})
+        for (const TouchKey k : {TouchKey::Settings, TouchKey::Start, TouchKey::Select, TouchKey::L2, TouchKey::R2, TouchKey::L1, TouchKey::R1})
             if (within(k, x, y, 8)) f.use = Use::Alone, f.key = k;
         if (f.use == Use::None && show_ == Show::All) {
             const TouchSpot& cross = layout_.at(TouchKey::Pad);
@@ -227,7 +245,7 @@ public:
             uint16_t button;
         } kButtons[] = {{TouchKey::Cross, kPs2Cross}, {TouchKey::Circle, kPs2Circle}, {TouchKey::Square, kPs2Square},
                         {TouchKey::Triangle, kPs2Triangle}, {TouchKey::Start, kPs2Start}, {TouchKey::Select, kPs2Select},
-                        {TouchKey::L2, kPs2L2}, {TouchKey::R2, kPs2R2}};
+                        {TouchKey::L2, kPs2L2}, {TouchKey::R2, kPs2R2}, {TouchKey::L1, kPs2L1}, {TouchKey::R1, kPs2R1}};
         for (const auto& b : kButtons)
             if (now.keys & bit(b.key)) s.buttons = uint16_t(s.buttons | b.button);
         s.brake = trigger(TouchKey::Brake), s.gas = trigger(TouchKey::Gas);

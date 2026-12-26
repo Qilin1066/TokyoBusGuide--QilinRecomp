@@ -60,6 +60,13 @@ struct WheelPadMapping {
 // reads as the accelerator and the brake (R2 and L2 are other controls there).
 WheelPadMapping default_pad_mapping(bool tbg2);
 
+// tbg1's controller layout, 0 to 2, as its options leave it in its memory (this byte; the game takes it by 3, 0x1323e0;
+// 0 on a new file). Its pedals (0x1323d0): 0 the shoulders (above), 1 the accelerator cross and the brake square, 2 the
+// right stick, down the accelerator and up the brake. In 1 and 2 its table (0x131ee0) puts what square, circle, triangle
+// and cross do in 0 on L1, R1, R2 and L2: the doors are cross in 0 and L2 in the others.
+inline constexpr uint32_t kTbg1PadLayoutAddress = 0x2580bc;
+constexpr unsigned tbg1_pad_layout(uint8_t byte) { return byte < 0x80 ? byte % 3u : 0; }
+
 // The DualShock 2 the wheel makes: `pad` (the keyboard's and the controller's) with the wheel's steering on the left
 // stick, its pedals on the mapping's controls and its buttons added.
 PadState apply_wheel_to_pad(const PadState& pad, const WheelState& wheel, const WheelPadMapping& mapping);

@@ -70,6 +70,8 @@ public:
         // wheel support (LGDEV), which the page explains.
         WheelInput* wheel = nullptr;
         bool tbg2 = false;
+        // tbg1's controller layout now (pad_wheel.hpp, tbg1_pad_layout); empty: 0.
+        std::function<unsigned()> pad_layout;
     };
     // Without a window there is no menu (ok() is false); the game runs as before.
     // `queue`: the lock the GPU's queue is used under (the main loop's). `title`: the game's name for the menu's title
@@ -80,6 +82,8 @@ public:
     Menu& operator=(const Menu&) = delete;
 
     bool ok() const { return ok_; }
+    // tbg1's controller layout now (pad_wheel.hpp, tbg1_pad_layout); 0 for tbg2.
+    unsigned pad_layout() const { return !hooks_.tbg2 && hooks_.pad_layout ? hooks_.pad_layout() : 0; }
     // Open and showing: the game is paused under it, and is given no input.
     bool is_open() const { return open_; }
     // Open, or opening: the game's pause is the menu's.

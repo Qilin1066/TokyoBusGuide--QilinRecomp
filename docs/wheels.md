@@ -25,7 +25,9 @@ the mirrors and the horn. Traced in the games' code (2026-12-23):
 - **tbg1** reads its pedals as pressures, in one of three controller layouts (`0x1323d0`; the layout byte `0x2580bc`,
   0 on a new file): 0 (default) the accelerator the larger of R1's and R2's pressures, the brake L1's and L2's (times
   1.5), the face buttons, Up, Down and Start its other controls (the table at `0x1c4560`); 1 the accelerator cross,
-  the brake square; 2 the right stick's Y. Circle is never a pedal.
+  the brake square; 2 the right stick's Y, down the accelerator and up the brake. In 1 and 2 what square, circle,
+  triangle and cross do in 0 is on L1, R1, R2 and L2 (`0x131ee0`), so the doors are L2; the controls on the screen
+  follow the byte. Circle is never a pedal.
 - **tbg2** maps 31 actions (accelerator, brake, steering, horn, announcement, the hand signal, forward gear, reverse
   gear, four mirrors, indicators, hazards, headlights, four looks, two views, menu and six menu actions) through a key
   configuration per controller (`0x1e571d0`, 128 bytes each: "Analog", "GT Force", "GT Force Pro", for 1P and 2P),

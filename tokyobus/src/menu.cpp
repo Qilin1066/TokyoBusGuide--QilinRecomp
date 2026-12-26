@@ -506,7 +506,7 @@ void Menu::place_touch() {
     SDL_Rect safe{};
     if (!SDL_GetWindowSafeArea(window, &safe) || safe.w <= 0 || safe.h <= 0) safe = {0, 0, width, height};
     touch_.place(touch_layout({float(safe.x), float(safe.y), float(safe.w), float(safe.h)}, menu_scale(window), s_.touch_size, s_.touch_left_handed,
-                              hooks_.tbg2));
+                              touch_shoulders(hooks_.tbg2, pad_layout())));
 }
 
 bool Menu::update_touch() {
@@ -638,10 +638,11 @@ void Menu::draw_touch(ImDrawList* to, const TouchLayout& l, bool whole) const {
         label(ImVec2(s.x, s.y), word.c_str(), (word.size() > 5 ? 18.0f : 22.0f) * u, ImVec4(1, 1, 1, 1));
     }
     // The four faces, by the shapes and colours on the pad, and what each does in the bus where that is known
-    // (docs/wheels.md, docs/machine.md: the games' standard controls).
+    // (docs/wheels.md, docs/machine.md: tbg2's standard controls, tbg1's layout in use).
+    const TouchKey doors = l.at(TouchKey::L1).w > 0 ? TouchKey::L2 : TouchKey::Cross;
     const auto caption = [&](TouchKey k) -> const char* {
         if (hooks_.tbg2) return k == TouchKey::Square || k == TouchKey::Circle ? "Indicator" : nullptr;
-        return k == TouchKey::Cross ? "Doors" : nullptr;
+        return k == doors ? "Doors" : nullptr;
     };
     for (const TouchKey k : {TouchKey::Cross, TouchKey::Circle, TouchKey::Square, TouchKey::Triangle}) {
         static const ImVec4 kColours[] = {ImVec4(0.55f, 0.7f, 1.0f, 1), ImVec4(1.0f, 0.42f, 0.4f, 1), ImVec4(1.0f, 0.6f, 0.85f, 1), ImVec4(0.35f, 0.9f, 0.7f, 1)};
@@ -668,12 +669,15 @@ void Menu::draw_touch(ImDrawList* to, const TouchLayout& l, bool whole) const {
         }
         if (does) label(ImVec2(s.x, s.y + 16 * u), qilin::text::say(does).c_str(), 11 * u, ImVec4(1, 1, 1, 1));
     }
-    for (const auto& [key, name] : {std::pair{TouchKey::Select, "SELECT"}, std::pair{TouchKey::Start, "START"}, std::pair{TouchKey::L2, "L2"}, std::pair{TouchKey::R2, "R2"}}) {
+    for (const auto& [key, name] : {std::pair{TouchKey::Select, "SELECT"}, std::pair{TouchKey::Start, "START"}, std::pair{TouchKey::L2, "L2"}, std::pair{TouchKey::R2, "R2"},
+                                    std::pair{TouchKey::L1, "L1"}, std::pair{TouchKey::R1, "R1"}}) {
         const auto& s = l.at(key);
         if (s.w <= 0) continue;
         const bool lit = held(key);
         plate(s, lit ? ImVec4(1, 1, 1, 0.5f) : ImVec4(0, 0, 0, 0.35f), lit, small(s));
-        label(ImVec2(s.x, s.y), name, 14 * s.h / 16, ImVec4(1, 1, 1, 1));
+        const char* const does = key == TouchKey::L2 ? caption(key) : nullptr;
+        label(ImVec2(s.x, does ? s.y - 0.35f * s.h : s.y), name, (does ? 12 : 14) * s.h / 16, ImVec4(1, 1, 1, 1));
+        if (does) label(ImVec2(s.x, s.y + 0.35f * s.h), qilin::text::say(does).c_str(), 11 * s.h / 16, ImVec4(1, 1, 1, 1));
     }
     {  // the D-pad: a disc with four arrows
         const auto& s = l.at(TouchKey::Pad);
@@ -711,7 +715,8 @@ void Menu::touch_settings() {
     ImGui::TextWrapped("The higher your thumb is on Gas or Brake, the further it is pressed. Slide from one onto a button to hold both. "
                        "Steer by dragging your other thumb to the side, from wherever it lands.");
     ImGui::TextWrapped("%s", hooks_.tbg2 ? "With the game's standard controls, square and circle are the indicators. Up is the forward gear and Down the reverse gear, at a standstill."
-                                         : "With the game's standard controls, cross shuts the doors.");
+                         : pad_layout() ? "With the controls chosen in the game, L2 shuts the doors."
+                                        : "With the game's standard controls, cross shuts the doors.");
     bool trying = false;
     const auto slider = [&](const char* label, unsigned* value, unsigned least, unsigned most) {
         int v = int(*value);
