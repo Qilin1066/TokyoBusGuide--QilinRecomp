@@ -57,8 +57,8 @@ Wanted, and what each takes:
   showing every other picture while the game keeps its speed.
 - **Brightness, contrast, gamma, saturation and a colour blindness aid**: a last pass in the shared display code.
 - **Sound: a night mode, mono for one ear, balance**: three steps at the end of the mixer, and their settings.
-- **A guest thread that only waits for a flag** keeps a processor core busy (docs/machine.md): the recompiler would have to
-  prove such loops (they read, compare and branch, nothing else) and wait for the next interrupt there. It changes when
-  interrupts are taken, so it wants both games compared, frame by frame, before and after.
+- **Other loops that only wait for a flag**: the waits of every picture sleep now (docs/machine.md, "The games' waits").
+  Those met while loading still spin (tbg2's on `sceSifCheckStatRpc`, `0x10ae28`; tbg1's second copy of its
+  vertical-blank wait, inside `0x168404`'s function).
 - **Jump tables' bounds** (`recomp/src/ee_cfg.cpp`, `read_table`): take an `sltiu` for a table's bound only where a branch
   on its result leaves the line, and stop at a call. Wants both discs lifted before and after, and the functions compared.

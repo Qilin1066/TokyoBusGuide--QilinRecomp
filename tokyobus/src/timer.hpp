@@ -32,6 +32,10 @@ uint32_t read(uint32_t address);           // address & 0x1FFF, within 0x1000000
 void write(uint32_t address, uint32_t value);
 bool handles(uint32_t address);            // a timer register
 
+// The now_ns() time timer `n`'s count first reads `count` or more: now when it does; INT64_MAX when it never will (it is
+// stopped, or starts again from 0 before that).
+int64_t reaches_ns(unsigned n, uint32_t count);
+
 // The next compare/overflow event of a timer with its interrupt enabled, in now_ns() time; INT64_MAX for none.
 int64_t next_event_ns();
 // Raises (intc) the timers' events up to `now`.

@@ -1696,6 +1696,7 @@ int cmd_lift(const cli::Args& a) {
     Cfg cfg(g.image);
     if (g.info) {
         cfg.set_port_entries(g.info->port_entries);
+        cfg.set_port_entries(g.info->wait_entries);
         // The shape search, checked against the pinned build's fixed addresses (the route for unchecked builds).
         std::string why;
         if (!g.info->port_entries.empty() && port_entries_by_shape(g, *g.info, g.info->port_entries, why).empty())

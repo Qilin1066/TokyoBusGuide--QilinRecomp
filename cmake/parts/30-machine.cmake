@@ -9,6 +9,8 @@ add_library(tokyobus_machine STATIC
     ${CMAKE_SOURCE_DIR}/tokyobus/src/thread.cpp
     ${CMAKE_SOURCE_DIR}/tokyobus/src/thread_host.cpp
     ${CMAKE_SOURCE_DIR}/tokyobus/src/intc.cpp
+    ${CMAKE_SOURCE_DIR}/tokyobus/src/fine_condition.cpp
+    ${CMAKE_SOURCE_DIR}/tokyobus/src/game_waits.cpp
     ${CMAKE_SOURCE_DIR}/tokyobus/src/timer.cpp
     ${CMAKE_SOURCE_DIR}/tokyobus/src/dmac.cpp
     ${CMAKE_SOURCE_DIR}/tokyobus/src/vif.cpp

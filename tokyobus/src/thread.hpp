@@ -89,6 +89,8 @@ public:
     // runnable: it is made ready at the front of its priority) waits until it gets it back. Throws ThreadExit if `self`
     // was terminated meanwhile (lk released).
     void reschedule(std::unique_lock<std::mutex>& lk, Thread* self);
+    // Under m. Whether reschedule(lk, self) would take the core from the running thread `self`.
+    bool gives_way(const Thread* self);
     // Under m. A thread waits: its state set (Wait, and its wait kind), it gives up the core until it's ready and chosen.
     // Returns its wait_result.
     int32_t block(std::unique_lock<std::mutex>& lk, Thread* self);

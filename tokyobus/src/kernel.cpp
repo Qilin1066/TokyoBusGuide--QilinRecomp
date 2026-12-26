@@ -11,6 +11,7 @@
 #include <mutex>
 
 #include "dev_clock.hpp"
+#include "fine_condition.hpp"
 #include "host_profile.hpp"
 #include "intc.hpp"
 #include "precise_sleep.hpp"
@@ -93,6 +94,22 @@ constexpr unsigned kLoopSlots = 256;
 std::atomic<uint32_t> g_loop_pc[kLoopSlots]{};
 std::atomic<uint64_t> g_loop_n[kLoopSlots]{};
 std::atomic<uint64_t> g_loop_other{0};  // the table full
+
+// idle_wait: a guest thread asleep where its code spins. The clock thread runs the interrupts' handlers meanwhile, at
+// once (as when every thread waits), and wakes it only when they changed what it waits for or made a better thread ready.
+struct Idle {
+    std::mutex mutex;
+    FineCondition cv;
+    bool poke = false;
+    std::atomic<bool> asleep{false};  // set under `mutex`; read under g_service, it holds for as long as that is held
+    Thread* thread = nullptr;
+    const Cpu* cpu = nullptr;
+    bool (*done)(const Cpu&) = nullptr;
+    std::atomic<uint64_t> waits{0};
+    std::atomic<int64_t> ns{0};
+} g_idle;
+constexpr int64_t kIdleLookNs = 50'000'000;  // looked at again at least so often (machine time), whatever happens
+
 constexpr int64_t kIopLendAfterNs = 1'000'000;  // IOP work overdue this long while a guest thread runs: done alongside
 std::atomic<uint64_t> g_late_vblanks{0}, g_missed_vblanks{0};
 std::atomic<int64_t> g_latest_vblank_ns{0};
@@ -129,6 +146,15 @@ void note_pending_since(int64_t at) {
     int64_t cur = g_pending_since.load(std::memory_order_relaxed);
     while ((cur < 0 || at < cur) && !g_pending_since.compare_exchange_weak(cur, at, std::memory_order_acq_rel)) {
     }
+}
+
+void wake_idle() {
+    if (!g_idle.asleep.load()) return;
+    {
+        const std::lock_guard lk(g_idle.mutex);
+        g_idle.poke = true;
+    }
+    g_idle.cv.notify_one();
 }
 
 // Something to deliver: lifted loops look at their back-edges. (The fence pairs with refresh_attention's: a raise that
@@ -289,6 +315,27 @@ void vblank_start() {
         }
     }
     intc::raise(intc::kVblankStart);
+    wake_idle();  // (a game polling the bit has the cause masked: no delivery wakes it)
+}
+
+// The clock thread's: the pending handlers run for the thread asleep in idle_wait, which goes on when there is reason to.
+// (It leaves idle_wait only once a delivery under way is over: they never run alongside its code.)
+void serve_idle() {
+    if (!g_enabled.load(std::memory_order_relaxed) || !g_service.try_lock()) return;
+    bool wake = false;
+    if (g_idle.asleep.load()) {
+        service();
+        if (g_idle.asleep.load()) {
+            Scheduler& s = scheduler();
+            const std::lock_guard lk(s.m);
+            if (s.gives_way(g_idle.thread)) g_preempt.store(true, std::memory_order_release), wake = true;
+        }
+        wake = wake || (g_idle.done && g_idle.done(*g_idle.cpu));
+    }
+    g_service.unlock();
+    if (!wake) return;
+    want_attention();
+    wake_idle();
 }
 
 void clock_main() {
@@ -379,7 +426,9 @@ void clock_main() {
             } else {
                 lk.unlock();
                 const int64_t since = g_pending_since.load(std::memory_order_relaxed);
-                if (since >= 0 && now - since >= kLendAfterNs && g_enabled.load(std::memory_order_relaxed)) {
+                if (g_idle.asleep.load()) {
+                    serve_idle();
+                } else if (since >= 0 && now - since >= kLendAfterNs && g_enabled.load(std::memory_order_relaxed)) {
                     if (g_service.try_lock()) {
                         const uint64_t n = g_lent.fetch_add(1, std::memory_order_relaxed);
                         if (n < 4 || (n & (n - 1)) == 0)
@@ -486,6 +535,35 @@ void loop_attend(Cpu& cpu, uint32_t pc) {
     if (in_interrupt(cpu)) return;
     if (deliver(cpu)) count_loop(pc);
     refresh_attention();  // (nothing left, the guest's interrupts off: the loop runs on unchecked)
+}
+
+void idle_wait(Cpu& cpu, uint32_t pc, int64_t until, bool (*done)(const Cpu&)) {
+    const int64_t began = now_ns();
+    bool slept = false;
+    for (;;) {
+        if (g_enabled.load(std::memory_order_relaxed) && (g_preempt.load(std::memory_order_relaxed) || something_pending())) loop_attend(cpu, pc);
+        if (done && done(cpu)) break;
+        const int64_t now = now_ns();
+        if (now >= until) break;
+        {
+            std::unique_lock lk(g_idle.mutex);
+            g_idle.thread = Scheduler::self(), g_idle.cpu = &cpu, g_idle.done = done;
+            g_idle.asleep.store(true);
+            // (Looked at once more: what changed since the look above woke nobody. An interrupt raised since is the clock
+            // thread's to deliver: it was poked, or lends it 0.3 ms on at the latest and finds this thread asleep.)
+            if (!g_idle.poke && !(done && done(cpu))) {
+                const auto left = static_cast<int64_t>(static_cast<double>(std::min(until - now, kIdleLookNs)) / clock_speed());
+                slept = true;
+                (void)g_idle.cv.wait_until(lk, FineCondition::Clock::now() + std::chrono::nanoseconds(left));
+            }
+            g_idle.poke = false;
+            g_idle.asleep.store(false);
+        }
+        const std::lock_guard served(g_service);  // (a delivery that began while it slept ends first)
+    }
+    if (!slept) return;
+    g_idle.waits.fetch_add(1, std::memory_order_relaxed);
+    g_idle.ns.fetch_add(now_ns() - began, std::memory_order_relaxed);
 }
 
 void set_interrupts_enabled(bool on) {
@@ -665,6 +743,8 @@ Stats stats() {
     s.interrupts = g_interrupts.load();
     s.lent = g_lent.load();
     s.iop_lent = g_iop_lent.load();
+    s.idle_waits = g_idle.waits.load();
+    s.idle_ns = g_idle.ns.load();
     s.late_vblanks = g_late_vblanks.load();
     s.missed_vblanks = g_missed_vblanks.load();
     s.latest_vblank_ns = g_latest_vblank_ns.load();

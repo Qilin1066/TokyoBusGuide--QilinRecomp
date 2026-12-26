@@ -71,6 +71,21 @@ redirect check as the patched entries. `Machine::replace(address, native)` makes
 the game's own function with `call_game`, which lets that one call through. A game lifted without the entry
 (an older `qilin`) stops at `replace` rather than running without the native.
 
+**The games' waits** (`game_waits.cpp`, `kernel::idle_wait`; 2026-12-26). Both games spin until a picture's time has come:
+tbg1 on PCR0 (`0x139180`: 14.2 ms in the menus, 26.25 driving) and on the vertical blank's flag (`0x16a760`); tbg2 on
+timer 1's lines (`0x12faf0`) and on INTC_STAT's VBLANK bit (`0x107170`, the SDK's). Each took a core of the computer for
+most of every picture. These functions are port entries too (`GameInfo::wait_entries`; `Machine::replace`), and their
+natives sleep first: until the counter's time (`perf_reaches_ns`, `timer::reaches_ns`) or until a look at the flag says
+so, then the game's own function runs and finds its wait over (`0x107170`, which clears the bit first, is native whole).
+The sleeping thread keeps the core, as a spinning one does. The clock thread runs the interrupts' handlers meanwhile, at
+once, and wakes it when they changed what it waits for or made a better thread ready; none runs alongside its code.
+Measured headless on the GPU renderer, 30 s from the start (GTX 1080 Ti, a shared PC): **tbg1 114% of a core to 25%, tbg2 110%
+to 16%**, as many pictures composed (1,790 and 1,789; 1,774 and 1,778), the logos' and the title's pictures equal byte
+for byte. tbg2's fade to its title, 120 pictures of each run: every picture both runs had reached is the same. A
+profile that counts only work done never shows such waits: `the process used X s of CPU` does. `TOKYOBUS_IDLE_WAITS=0`
+spins as before; the run's end says how many waits were slept through and for how long. A build lifted `--unchecked` has
+no such entries and spins.
+
 **Clock** (`kernel.cpp`, `timer.cpp`): the vertical blank from the host clock at 59.94 Hz (VBLANK start, the GS's
 vsync (present) and the IOP's frame work (pads) first; VBLANK end 22.5 lines later), the timers' compare/overflow
 interrupts (counters computed from the host clock at BUSCLK, /16, /256 or HBLANK; gating stops the game), alarms

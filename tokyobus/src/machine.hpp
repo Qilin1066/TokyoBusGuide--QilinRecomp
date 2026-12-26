@@ -119,6 +119,11 @@ public:
     // `native` runs in place of the game's function at `address`, which must be one of the port entries (else the game
     // stops). Before the game starts.
     void replace(uint32_t address, GuestFn native);
+    bool has_port_entry(uint32_t address) const {
+        for (const Replacement& r : replacements_)
+            if (r.site == address) return true;
+        return false;
+    }
     // The game's own function at `address` (lifted), run on `c` even where `replace` put a native: how a native calls
     // the function it stands in for.
     void call_game(uint32_t address, Cpu& c);
@@ -186,5 +191,9 @@ Machine& machine();
 // Reads a file from an ISO 9660 disc image (cooked or raw data sectors) by its path ("SYSTEM.CNF", "MODULES/SIO2MAN.IRX";
 // case-insensitive, ";1" optional). Empty and `found` false when it isn't there; stops the game if the image can't be read.
 std::vector<uint8_t> read_disc_file(const std::string& image, const std::string& path, bool& found);
+
+// bus.cpp: the now_ns() time performance counter `n` has counted to `count` (compared as a signed word, as a game's slt
+// does): now when it has, or when it doesn't count (nothing to wait for).
+int64_t perf_reaches_ns(unsigned n, uint32_t count);
 
 }  // namespace tokyobus

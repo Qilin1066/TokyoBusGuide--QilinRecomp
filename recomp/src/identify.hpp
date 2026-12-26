@@ -30,6 +30,9 @@ struct GameInfo {
     // Functions the port may run natively in place of the game's (the lifter gives them the redirect check, the
     // machine registers the natives: tbg2's frame rate, docs/machine.md "Frame rate").
     std::span<const uint32_t> port_entries;
+    // More of them, that only wait (for a counter, for the vertical blank): the port sleeps there (docs/machine.md, "The
+    // games' waits"). An unchecked build has none: the game spins, as on the console.
+    std::span<const uint32_t> wait_entries;
 };
 
 std::span<const GameInfo> known_games();

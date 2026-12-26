@@ -114,6 +114,13 @@ void Scheduler::reschedule(std::unique_lock<std::mutex>& lk, Thread* self) {
     if (current_ != self) wait_turn(lk, self, generation);
 }
 
+bool Scheduler::gives_way(const Thread* self) {
+    if (!self || current_ != self) return false;
+    if (self->state != ThreadState::Running) return true;
+    const Thread* best = best_ready();
+    return best && best->priority < self->priority;
+}
+
 int32_t Scheduler::block(std::unique_lock<std::mutex>& lk, Thread* self) {
     if (!self || current_ != self) qilin::rt::fatal("a wait in the kernel from outside a running thread (an interrupt handler?)");
     const uint32_t generation = self->generation;

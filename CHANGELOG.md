@@ -8,6 +8,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - RecompLauncher shows a disc image of either game that matches Redump's record as verified, and knows both games' saves.
 
+### Changed
+
+- Both games use far less of the processor: about a quarter of one core at Tokyo Bus Guide's title and a sixth at Tokyo Bus Guide 2's, where a whole one was kept busy. Laptops and phones stay cooler and their batteries last longer; the games run and look as before.
+
 ### Fixed
 
 - Sound: on a Bluetooth headset whose microphone is in use, and other devices of a low sample rate, music and voices no longer have a harsh hiss or ringing over them. Every other device sounds exactly as before.

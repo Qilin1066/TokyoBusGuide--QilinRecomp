@@ -418,6 +418,14 @@ GuestFn bus_redirect(uint32_t address) { return machine().redirect(address); }
 
 }  // namespace
 
+int64_t perf_reaches_ns(unsigned n, uint32_t count) {
+    const std::lock_guard lk(g_perf.mutex);
+    const int64_t now = now_ns();
+    if (!perf_counting(g_perf.pccr, n)) return now;
+    const int64_t left = int64_t{static_cast<int32_t>(count)} - static_cast<int32_t>(perf_read(n));
+    return left <= 0 ? now : now + static_cast<int64_t>(static_cast<double>(left) / (kEeClock / 1e9)) + 1;
+}
+
 void install_bus(qilin::rt::ee::Bus& bus) {
     bus.read = bus_read;
     bus.write = bus_write;

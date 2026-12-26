@@ -29,6 +29,12 @@ void delivery_point(Cpu& cpu);
 // Bus::attend: a lifted loop's back-edge (at `pc`) while qilin::rt::ee::g_attention is set. Delivers as delivery_point
 // does (nothing in a handler or with the guest's interrupts off), and counts the delivery by `pc`.
 void loop_attend(Cpu& cpu, uint32_t pc);
+// For the natives of functions that only wait (game_waits.cpp): the calling guest thread, whose code would spin there,
+// sleeps until `done(cpu)` (null: never) or the now_ns() time `until`. Interrupts that come meanwhile are the clock
+// thread's to deliver, at once; `done` is looked at after each delivery and at every vertical blank (so it may be asked
+// on the clock thread). The thread keeps the core, as a spinning one does, but for a better one a handler makes ready.
+// `pc` names the wait where an interrupt was pending already (loop_attend).
+void idle_wait(Cpu& cpu, uint32_t pc, int64_t until, bool (*done)(const Cpu&));
 // Whether lifted loops' back-edges are delivery points (TOKYOBUS_LOOP_CHECKS=0: off; tests).
 void set_loop_checks(bool on);
 // di/ei and the Status register's interrupt enable (EIE).
@@ -62,6 +68,8 @@ struct Stats {
     uint64_t vblanks = 0, interrupts = 0, lent = 0, syscalls = 0, iop_lent = 0;
     // Vertical blanks raised 2 ms or more after their time (the clock thread held up), of them a whole period or more
     // (a frame's deadline missed), and the latest (machine ns).
+    uint64_t idle_waits = 0;  // idle_wait's calls that slept, and how long in all (machine ns)
+    int64_t idle_ns = 0;
     uint64_t late_vblanks = 0, missed_vblanks = 0;
     int64_t latest_vblank_ns = 0;
     // The handler calls counted in interrupts: by INTC cause (intc::Cause) and DMAC channel, and the alarms.

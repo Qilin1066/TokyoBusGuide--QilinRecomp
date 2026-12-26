@@ -49,6 +49,7 @@
 #include "fine_condition.hpp"
 #include "frame_rate.hpp"
 #include "frame_tools.hpp"
+#include "game_waits.hpp"
 #include "gs.hpp"
 #include "host_profile.hpp"
 #include "intc.hpp"
@@ -832,6 +833,7 @@ int run(int argc, char** argv) {
     // The functions the port runs in place of the game's (frame_rate.hpp: tbg2's frame rate).
     m.set_port_entries(std::span<const uint32_t>(kEePortEntries, kEePortEntryCount));
     install_frame_rate(game.key);
+    install_game_waits(game.key);
     set_game_frame_rate(settings.game_frame_rate);
     qilin::rt::log("tokyobus_%s: %s, entry %08x, gp %08x, %zu lifted functions, %zu VU programs", game.key, m.boot.name.c_str(),
                    m.boot.entry, m.boot.gp, kEeFunctionCount, kVuProgramCount);
@@ -1671,6 +1673,8 @@ int run(int argc, char** argv) {
         qilin::rt::log("delivery points: %llu at loops' back-edges (%s), %llu lent by the clock thread; the process used %.1f s of CPU in %.1f s (%.0f%% of a core)",
                        static_cast<unsigned long long>(st.loop_delivered), loops.empty() ? "none" : loops.c_str(),
                        static_cast<unsigned long long>(st.lent), cpu_s, run_s, run_s > 0 ? 100.0 * cpu_s / run_s : 0.0);
+        qilin::rt::log("the game's own waits: %llu slept through, %.1f s of its time", static_cast<unsigned long long>(st.idle_waits),
+                       static_cast<double>(st.idle_ns) / 1e9);
     }
     if (iop::host_times_on())
         qilin::rt::log("iop times: %llu vertical blanks raised 2 ms or more late, %llu of them a period or more, the latest %.2f ms (machine time)",

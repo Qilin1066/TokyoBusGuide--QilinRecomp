@@ -257,6 +257,16 @@ void write(uint32_t address, uint32_t value) {
     }
 }
 
+int64_t reaches_ns(unsigned n, uint32_t want) {
+    const std::lock_guard lock(g_mutex);
+    const Timer& t = g_t[n & 3u];
+    const int64_t now = now_ns();
+    const uint32_t c = count(t, now);
+    if (c >= want) return now;
+    if (!(t.mode & kCue) || want >= period(t)) return INT64_MAX;
+    return time_of(t, t.base_count + ticks(t, now) + (want - c));
+}
+
 int64_t next_event_ns() {
     const std::lock_guard lock(g_mutex);
     int64_t best = INT64_MAX;
