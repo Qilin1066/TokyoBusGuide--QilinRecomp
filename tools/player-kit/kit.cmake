@@ -177,5 +177,5 @@ else()
     install(FILES "${kit_runtime}" "${kit_archive}" DESTINATION kit/lib COMPONENT tokyobus)
     install(FILES "${CMAKE_BINARY_DIR}/kit/build-flags.txt" DESTINATION kit COMPONENT tokyobus)
 endif()
-# What the lifted code includes.
-install(DIRECTORY ${CMAKE_SOURCE_DIR}/runtime/include/qilin DESTINATION kit/include COMPONENT tokyobus)
+include(${CMAKE_SOURCE_DIR}/tools/player-kit/kit-headers.cmake)
+qilin_install_kit_headers(tokyobus)

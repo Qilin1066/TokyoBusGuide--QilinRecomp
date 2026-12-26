@@ -16,6 +16,10 @@ if(TARGET qilin_host_tokyobus)
 endif()
 
 # ---- The shared files' check (tools/shared/shared.cmake, docs/shared-code.md): host/ and the tool as Toy Commander's
+if(Python3_Interpreter_FOUND)
+    # The headers a kit gives the player's compiler: every one the lifted code reads, and no other.
+    add_test(NAME qilin_kit_headers_test COMMAND Python3::Interpreter -B ${CMAKE_SOURCE_DIR}/tools/player-kit/check-kit-includes.py)
+endif()
 # master copy recorded them (tools/shared/host.sha256), the only group this repository carries ----
 include(${qilin_src}/tools/shared/shared.cmake)
 

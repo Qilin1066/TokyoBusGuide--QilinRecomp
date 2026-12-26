@@ -90,7 +90,8 @@ def main():
         icon = kit / "app/src/main/res/drawable-nodpi/icon.png"
         icon.parent.mkdir(parents=True)
         subprocess.run([sys.executable, str(root / "tools/player-kit/launcher/make_icon.py"), "--png", str(icon)], check=True)
-        shutil.copytree(root / "runtime/include", kit / "include")
+        # (The headers the lifted code reads, and no others: each is part of the phone's kept files' keys.)
+        subprocess.run([sys.executable, str(root / "tools/player-kit/check-kit-includes.py"), "--copy", str(kit / "include")], check=True)
         project = args.sdl / "android-project"
         shutil.copytree(project / "app/src/main/java/org", kit / "app/src/main/java/org")
         shutil.copytree(project / "gradle", kit / "gradle")

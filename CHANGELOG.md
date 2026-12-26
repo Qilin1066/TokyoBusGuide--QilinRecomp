@@ -43,6 +43,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
   the game again, as if you had never added it.
 - Android: when an SD card or a USB drive is taken out during a copy, the app says in plain words what to do.
 - Linux: building the game takes less time and much less room. The bundled compiler wrote debug information nobody uses into every compiled file. The game is built again once after this update.
+- After an update the game is compiled again only when the update changed something its code is made of. The downloads also held headers that code never reads, and a change in one of those had all of it compiled anew. After this update it is built once more.
 
 ## [0.3.1] - 2026-12-25
 
