@@ -218,7 +218,7 @@ void test_code(const std::filesystem::path& folder, const std::vector<std::files
         " (Tokyo Bus Guide QilinRecomp ", "computer: ", " threads, ", " MB of memory\n", "graphics device: ", "driver: ", "Vulkan layers of other programs: ",
         "none", "render resolution: ", "the window's", " (as set)\n", "settings changed from the defaults: ", "frames captured: ",
         " (capture ended when the game closed)\n", " (capture ended while settings paused the game)\n",
-        " (the game stopped drawing before capture completed)\n", "frames shown so far: ", "Select",
+        " (the game stopped drawing before capture completed)\n", "frames shown so far: ", "Select", "SELECT", "START", "L2", "R2",
         "frame times: %.1f fps (%.2f ms), 1%% low %.1f, 0.1%% low %.1f, worst %.1f ms over %zu frames\n",
         };
     std::string all = texts_of(folder);

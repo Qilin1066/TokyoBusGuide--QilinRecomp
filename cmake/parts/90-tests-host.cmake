@@ -30,6 +30,12 @@ target_include_directories(tokyobus_settings_test PRIVATE ${qilin_src}/tokyobus/
 target_link_libraries(tokyobus_settings_test PRIVATE qilin_report qilin_paths qilin_file_store qilin_warnings Threads::Threads tokyobus_wheel_core)
 add_test(NAME tokyobus_settings_test COMMAND tokyobus_settings_test)
 set_tests_properties(tokyobus_settings_test PROPERTIES TIMEOUT 60)
+# The controls on a phone's screen and the menu under a finger: no window needed.
+add_executable(tokyobus_touch_test ${qilin_src}/tokyobus/tests/touch_test.cpp)
+target_include_directories(tokyobus_touch_test PRIVATE ${qilin_src}/tokyobus/src ${qilin_src}/host/include ${qilin_src}/runtime/include)
+target_link_libraries(tokyobus_touch_test PRIVATE qilin_warnings tokyobus_wheel_core)
+add_test(NAME tokyobus_touch_test COMMAND tokyobus_touch_test)
+set_tests_properties(tokyobus_touch_test PROPERTIES TIMEOUT 60)
 # A condition variable whose timed waits sleep on Windows too (fine_condition.hpp).
 add_executable(tokyobus_fine_condition_test ${qilin_src}/tokyobus/tests/fine_condition_test.cpp ${qilin_src}/tokyobus/src/fine_condition.cpp)
 target_include_directories(tokyobus_fine_condition_test PRIVATE ${qilin_src}/tokyobus/src)

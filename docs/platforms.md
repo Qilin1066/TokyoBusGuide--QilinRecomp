@@ -34,6 +34,17 @@ doesn't expose it, and zig builds its C++ libraries at link time. `tools/player-
 `tokyobus_arm64_upgrade_test`) checks that the launcher rebuilds a program made with other CPU flags and doesn't
 reuse objects compiled for them.
 
+## Touch controls
+
+Android and iPadOS play without a controller: the controls are drawn on the screen (`tokyobus/src/touch_controls.hpp`,
+which needs no window; drawn by the menu, `Menu::draw_touch`). `touch_controls = auto` in `tokyobus.ini` brings them
+up at the first touch with no controller connected, and a controller takes them away; `always` shows them on a desktop
+too; with `off` a touch brings up the settings button alone for four seconds. `touch_size` (50-150), `touch_opacity`
+(10-100) and `touch_left_handed` are the rest. A pedal's travel is the thumb's height on it, given as the pressure of
+the button each game reads it from (`pad_accelerator` and `pad_brake`: R2 and L2 in tbg1, R1 and L1 in tbg2, where L2
+and R2 are drawn too); the steering is a drag from wherever the thumb lands. The right stick, L3 and R3 aren't drawn.
+The layout keeps to SDL's safe area. In the menu a finger's drag scrolls (`menu_touch.hpp`).
+
 ## iPad (and iPhone)
 
 As Toy Commander has it: the macOS app carries an iOS kit (`package-ios-kit.sh`, `Contents/Resources/ios-kit/`) and

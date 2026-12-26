@@ -93,7 +93,7 @@ public final class LauncherActivity extends Activity {
         instruction.setText("Choose your own Japanese disc, copied to an ISO file: Tokyo Bus Guide SLPM-65032 "
             + "version 1.04, or Tokyo Bus Guide 2 SLPM-65982 version 1.02. The app tells which game it is; then "
             + "build that game on this device (it goes on in the background; a notification shows it). With both discs, add each: "
-            + "every game keeps its own build and saves. Connect a game controller to play.");
+            + "every game keeps its own build and saves. Play them by touch or with a game controller.");
         instruction.setPadding(0, 8, 0, 12); view.addView(instruction);
         choose = new Button(this); choose.setAllCaps(false); view.addView(choose);
         choose.setOnClickListener(v -> {

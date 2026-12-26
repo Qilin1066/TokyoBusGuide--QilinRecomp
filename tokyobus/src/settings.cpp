@@ -378,7 +378,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         const std::string name = lower(trim(line.substr(0, eq)));
         // (Each of the DualShock's controls is checked by its own below; rumble, rumble_strength and stick_deadzone, as
         // every other section's settings, here: a second line silently winning over the first was a mistake unsaid.)
-        const bool scalar = section != "controls" || name == "stick_deadzone" || name == "rumble" || name == "rumble_strength" || name == "pause_on_disconnect";
+        const bool scalar = section != "controls" || name == "stick_deadzone" || name == "rumble" || name == "rumble_strength" || name == "pause_on_disconnect" || name.starts_with("touch_");
         if (!section.empty() && scalar && section != "?" && !scalar_seen.insert(section + "." + name).second)
             return fail("'" + name + "' is set twice");
         if (section.empty()) return fail("'" + name + "' comes before any [section]");
@@ -563,12 +563,23 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         if (name == "rumble") return boolean(s.rumble);
         if (name == "pause_on_disconnect") return boolean(s.pause_on_disconnect);
         if (name == "rumble_strength") return number(s.rumble_strength, 0, 100);
+        if (name == "touch_controls") {
+            if (v == "auto") s.touch = TouchMode::automatic;
+            else if (v == "always") s.touch = TouchMode::always;
+            else if (v == "off") s.touch = TouchMode::off;
+            else return fail("touch_controls is auto, always or off");
+            return true;
+        }
+        if (name == "touch_size") return number(s.touch_size, Settings::kTouchSizeLeast, Settings::kTouchSizeMost);
+        if (name == "touch_opacity") return number(s.touch_opacity, Settings::kTouchOpacityLeast, 100);
+        if (name == "touch_left_handed") return boolean(s.touch_left_handed);
         unsigned c = 0;
         while (c < kControlCount && name != kControlNames[c]) ++c;
         if (c == kControlCount)
             return fail("'" + name + "' isn't one of the DualShock 2's controls (cross circle square triangle l1 r1 l2 r2 l3 r3 "
                         "start select up down left right, left_stick_up/down/left/right, right_stick_up/down/left/right) "
-                        "or rumble, rumble_strength, pause_on_disconnect, stick_deadzone");
+                        "or rumble, rumble_strength, pause_on_disconnect, stick_deadzone, touch_controls, touch_size, touch_opacity, "
+                        "touch_left_handed");
         if (seen[c]) return fail("'" + name + "' is set twice");
         seen[c] = true;
         std::vector<Binding> bindings;  // (the control's own are kept if the line doesn't read)
@@ -742,6 +753,13 @@ std::string settings_text(const Settings& s) {
         "pause_on_disconnect = " + b(s.pause_on_disconnect) + "\n"
         "# The sticks' dead zone: this much of their travel from the centre, 0 to 50, reads as the centre.\n"
         "stick_deadzone = " + std::to_string(s.stick_deadzone) + "\n"
+        "# The controls drawn on the screen for fingers: auto (on a phone or tablet, once it is touched with no\n"
+        "# controller connected), always, or off. Their size, 50 to 150 percent, how solid they are, 10 to 100\n"
+        "# percent, and whether the bus is steered on the right.\n"
+        "touch_controls = " + (s.touch == TouchMode::always ? "always" : s.touch == TouchMode::off ? "off" : "auto") + "\n"
+        "touch_size = " + std::to_string(s.touch_size) + "\n"
+        "touch_opacity = " + std::to_string(s.touch_opacity) + "\n"
+        "touch_left_handed = " + b(s.touch_left_handed) + "\n"
         "# The DualShock 2. Each of its controls takes a list of inputs, separated by commas; an empty list\n"
         "# leaves it unused. The settings menu's Controls page sets them by pressing them.\n"
         "#   pad:<button>  a controller's button by an Xbox pad's names: Up Down Left Right A B X Y Start Back\n"

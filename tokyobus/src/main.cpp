@@ -1478,6 +1478,7 @@ int run(int argc, char** argv) {
             if (menu_open) display.wait_for_gameplay_release();
             const bool block_pad = menu_open || !display.focused() || display.gameplay_input_blocked();
             PadState pad = block_pad ? PadState{} : compose(controls, in);
+            if (!block_pad && menu.ok()) pad = touched_pad(pad, menu.touch_state(), settings.wheel.pad);
             if (!menu_open) apply_script(script, t, pad);
             apply_pokes();
             iop.pads().set_input(0, pad);

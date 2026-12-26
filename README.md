@@ -78,15 +78,15 @@ device itself from your disc's `.iso`; no PC is needed.
 1. Download the APK on the device and open it (allow your browser or file manager to install apps when Android asks).
    If you installed an earlier preview APK, uninstall it first: the release APKs are signed with the project's own key,
    the same for every release, so later updates install over them.
-2. Open the app and choose your disc's `.iso` (it's copied into the app, which tells which game it is), tap
-   **Build Tokyo Bus Guide** (or **Build Tokyo Bus Guide 2**; it takes a while), then **Play Tokyo Bus Guide**.
-   Connect a game controller to play. If you have both discs, choose the other `.iso` too: each game keeps its own
-   build and saves. A copy or build goes on if you switch to another app (a notification shows it while it runs;
-   the screen stays on while the app is open). The copy needs as much free storage as the `.iso`, and the build
-   more room besides.
-   The build compiles as many files at once as the device's cores and free memory allow. **Stop** ends a copy or a
-   build under way and removes what it made so far. Allow the app's notifications when Android asks, to see the
-   work's progress while you use another app; the device stays awake for it with the screen off.
+2. Open the app and choose your disc's `.iso` (it's copied into the app, which tells which game it is), tap **Build
+   Tokyo Bus Guide** (or **Build Tokyo Bus Guide 2**; it takes a while), then **Play Tokyo Bus Guide**. Play by touch
+   (touch the screen for the pedals, the steering and the buttons) or with a game controller. If you have both discs,
+   choose the other `.iso` too: each game keeps its own build and saves. A copy or build goes on if you switch to
+   another app (a notification shows it while it runs; the screen stays on while the app is open). The copy needs as
+   much free storage as the `.iso`, and the build more room besides. The build compiles as many files at once as the
+   device's cores and free memory allow. **Stop** ends a copy or a build under way and removes what it made so far.
+   Allow the app's notifications when Android asks, to see the work's progress while you use another app; the device
+   stays awake for it with the screen off.
 3. If something goes wrong, **Save troubleshooting log** saves the last build's log or the last game's
    `tokyobus.log`, whichever is newer, for a problem report.
 4. **Remove a game from this device** takes a game's disc copy and build off the device to free its storage (several

@@ -220,6 +220,7 @@ int main() {
     changed.vsync = false, changed.low_latency = false, changed.match_refresh = false, changed.variable_refresh = true;
     changed.gpu = "NVIDIA GeForce RTX 4070";
     changed.performance_overlay = true;
+    changed.touch = TouchMode::always, changed.touch_size = 120, changed.touch_opacity = 45, changed.touch_left_handed = true;
     changed.stick_deadzone = 10, changed.rumble = false, changed.rumble_strength = 40;
     changed.volume = 35, changed.stereo = false, changed.mute_unfocused = true, changed.sound_device = "Speakers (Realtek(R) Audio)";
     changed.time_zone = -300;
@@ -235,6 +236,7 @@ int main() {
     check(!back.vsync && !back.low_latency && !back.match_refresh && back.variable_refresh && back.gpu == "NVIDIA GeForce RTX 4070" && back.performance_overlay,
           "vsync, the refresh, the device, the frame times");
     check(back.hud == "stretched" && back.hud_placement == "custom" && back.hud_inset_x == 12 && back.hud_inset_y == 25, "the HUD's place");
+    check(back.touch == TouchMode::always && back.touch_size == 120 && back.touch_opacity == 45 && back.touch_left_handed, "the controls on the screen");
     check(back.stick_deadzone == 10 && !back.rumble && back.rumble_strength == 40, "the sticks' dead zone, the rumble");
     check(back.volume == 35 && !back.stereo && back.mute_unfocused && back.sound_device == "Speakers (Realtek(R) Audio)", "the sound");
     check(back.controls[kCtlR3].empty() && back.controls[kCtlCross].size() == 2, "the controls");

@@ -64,6 +64,10 @@ inline constexpr bool kSleepPauses = false;
 inline constexpr bool kSleepPauses = true;
 #endif
 
+// The controls drawn on the screen for fingers: by themselves on a phone or tablet once it is touched with no controller
+// connected, always, or not at all.
+enum class TouchMode : uint8_t { automatic, always, off };
+
 // [display] menu_language's names (menu_text.hpp's languages).
 inline constexpr const char* kMenuLanguages[] = {"english", "german", "french", "spanish", "italian"};
 
@@ -127,6 +131,11 @@ struct Settings {
     bool pause_on_disconnect = false; // the menu opens when a controller that plays goes away
     unsigned stick_deadzone = 15;     // both sticks: this much of their travel from the centre reads as the centre, 0-50
     std::array<std::vector<Binding>, kControlCount> controls;
+    // The controls drawn on the screen for fingers (touch_controls.hpp).
+    static constexpr unsigned kTouchSizeLeast = 50, kTouchSizeMost = 150, kTouchOpacityLeast = 10;
+    TouchMode touch = TouchMode::automatic;
+    unsigned touch_size = 100, touch_opacity = 60;  // percent: its size, and how solid it is
+    bool touch_left_handed = false;                 // steered on the right
     // [sound]
     unsigned volume = 100;            // 0-100
     bool stereo = true;               // false: mono (both sides the same)

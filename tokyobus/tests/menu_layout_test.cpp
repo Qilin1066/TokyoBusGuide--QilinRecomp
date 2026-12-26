@@ -76,6 +76,10 @@ struct MenuLayoutTest {
         menu.dpi_ = screen.dpi, menu.sized_ = s.menu_size;
         scale_style(screen.dpi, s.menu_size);
         menu.open_ = menu.history_loaded_ = true;
+#if defined(QILIN_MENU_HANDHELD)
+        menu.finger_menu_ = true;
+        scale_style(screen.dpi, s.menu_size, true);
+#endif
         menu.save_history_ = {{{}, "Memory card / 2026-12-24 18:03:22 (1 of 2)"}, {{}, "Memory card / 2026-12-24 17:55:01 (2 of 2)"}};
         menu.note_ = "Pad paddle P1 moved here from L3 (left stick, pressed).";
         menu.about_note_ = "Copied: paste it into the report.";
@@ -144,6 +148,8 @@ struct MenuLayoutTest {
         page("Picture, a television", {});
         page("Performance", tab(1));
         page("Play", tab(2));
+        s.touch = TouchMode::always;
+        page("Play, the controls on the screen", {});
         page("Play, previous saves", press_on(2, "Previous saves"));
         s.wheel.enabled = true, s.wheel.angle_source = "moza";
         page("Wheel", tab(3));
