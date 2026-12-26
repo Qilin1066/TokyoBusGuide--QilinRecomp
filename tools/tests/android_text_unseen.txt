@@ -1,0 +1,33 @@
+# android_text_test.py: texts of the Android app that no player reads in the app: the logs' and reports', the self-test's,
+# names, and faults of the app's own kit.
+Invalid path in the compiler kit
+ was ended by Android; again\n
+Invalid imported game selection.
+Cannot read the imported game selection
+Cannot remove the incoming game copy
+Cannot take over the earlier app's game copy
+Replacing an unreadable imported game selection
+Cannot remove the previous game copy
+ at once, 
+ kept from an earlier build (
+ MB of memory free)\n
+Cannot add a compile's log to the build log
+Self-test compiler version
+Self-test recompiler
+The compiler kit has no self-test source.
+extern const char kTokyobusGameKey[];\nconst char kTokyobusGameKey[] = \"tbg1\";\n
+The self-test linked an empty library.
+Could not make the game runtime read-only.
+Tokyo Bus Guide (Japan)
+Tokyo Bus Guide 2 (Japan)
+extern const char kTokyobusGameKey[];\nconst char kTokyobusGameKey[] = \"
+Android doesn't say how the game ended
+Android 13+ · ARM64 · Vulkan 1.3
+Cannot read which game to open again
+SELFTEST OK\n
+SELFTEST FAILED: 
+EIO (
+ENODEV (
+ENXIO (
+ENOTCONN (
+Cannot start the foreground service

@@ -54,13 +54,13 @@ public final class WorkService extends Service {
     // The end of the work, for a player who isn't looking at the app: a notification of its own, gone once the app is open.
     static void done(Context c, String title, String what) {
         NotificationManager manager = c.getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(DONE_CHANNEL, "Finished", NotificationManager.IMPORTANCE_DEFAULT));
+        manager.createNotificationChannel(new NotificationChannel(DONE_CHANNEL, Say.it(c, "Finished"), NotificationManager.IMPORTANCE_DEFAULT));
         Intent open = new Intent(c, LauncherActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         manager.notify(DONE, new Notification.Builder(c, DONE_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle(title)
-            .setContentText(what)
-            .setStyle(new Notification.BigTextStyle().bigText(what))
+            .setContentTitle(Say.it(c, title))
+            .setContentText(Say.it(c, what))
+            .setStyle(new Notification.BigTextStyle().bigText(Say.it(c, what)))
             .setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(c, 0, open, PendingIntent.FLAG_IMMUTABLE))
             .build());
@@ -70,7 +70,7 @@ public final class WorkService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         running = this;
         NotificationManager manager = getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Copying and building", NotificationManager.IMPORTANCE_LOW));
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL, Say.it(this, "Copying and building"), NotificationManager.IMPORTANCE_LOW));
         startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         if (awake == null) {
             PowerManager power = getSystemService(PowerManager.class);
@@ -88,7 +88,7 @@ public final class WorkService extends Service {
         return new Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(text.isEmpty() ? "Working…" : text)
+            .setContentText(Say.it(this, text.isEmpty() ? "Working…" : text))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE))

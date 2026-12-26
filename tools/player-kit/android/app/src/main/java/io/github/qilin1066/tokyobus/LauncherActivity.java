@@ -85,15 +85,15 @@ public final class LauncherActivity extends Activity {
         title.setText(getString(R.string.app_name)); title.setTextSize(28);
         title.setTypeface(null, android.graphics.Typeface.BOLD); view.addView(title);
         TextView notice = new TextView(this);
-        notice.setText("Experimental Android build\nAndroid 13+ · ARM64 · Vulkan 1.3");
+        notice.setText(Say.it(this, "Experimental Android build\nAndroid 13+ · ARM64 · Vulkan 1.3"));
         notice.setTextSize(14); notice.setPadding(0, 8, 0, pad); view.addView(notice);
         status = new TextView(this); status.setTextSize(18);
         status.setTypeface(null, android.graphics.Typeface.BOLD); view.addView(status);
         TextView instruction = new TextView(this);
-        instruction.setText("Choose your own Japanese disc, copied to an ISO file: Tokyo Bus Guide SLPM-65032 "
+        instruction.setText(Say.it(this, "Choose your own Japanese disc, copied to an ISO file: Tokyo Bus Guide SLPM-65032 "
             + "version 1.04, or Tokyo Bus Guide 2 SLPM-65982 version 1.02. The app tells which game it is; then "
             + "build that game on this device (it goes on in the background; a notification shows it). With both discs, add each: "
-            + "every game keeps its own build and saves. Play them by touch or with a game controller.");
+            + "every game keeps its own build and saves. Play them by touch or with a game controller."));
         instruction.setPadding(0, 8, 0, 12); view.addView(instruction);
         choose = new Button(this); choose.setAllCaps(false); view.addView(choose);
         choose.setOnClickListener(v -> {
@@ -108,14 +108,14 @@ public final class LauncherActivity extends Activity {
                 else buildGame(game);
             });
         }
-        log = new Button(this); log.setText("Save troubleshooting log"); log.setAllCaps(false); view.addView(log);
+        log = new Button(this); log.setText(Say.it(this, "Save troubleshooting log")); log.setAllCaps(false); view.addView(log);
         log.setOnClickListener(v -> {
             File file = logFile();
             if (!file.isFile()) { message("No log yet", "Build or start the game first."); return; }
             pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, logTitle(file)), EXPORT_LOG);
         });
-        backUp = new Button(this); backUp.setText("Back up saves"); backUp.setAllCaps(false); view.addView(backUp);
+        backUp = new Button(this); backUp.setText(Say.it(this, "Back up saves")); backUp.setAllCaps(false); view.addView(backUp);
         backUp.setOnClickListener(v -> {
             if (busy) return;
             if (SaveBackup.saved(getFilesDir(), DeviceRecipe.GAMES).isEmpty()) {
@@ -125,11 +125,11 @@ public final class LauncherActivity extends Activity {
             pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "tokyo-bus-guide-saves.zip"), BACK_UP);
         });
-        restore = new Button(this); restore.setText("Restore saves"); restore.setAllCaps(false); view.addView(restore);
+        restore = new Button(this); restore.setText(Say.it(this, "Restore saves")); restore.setAllCaps(false); view.addView(restore);
         restore.setOnClickListener(v -> pick(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
             .addCategory(Intent.CATEGORY_OPENABLE), RESTORE));
         // A copy or build under way can be stopped: its compilers are ended and what it made so far removed.
-        stop = new Button(this); stop.setText("Stop"); stop.setAllCaps(false); view.addView(stop);
+        stop = new Button(this); stop.setText(Say.it(this, "Stop")); stop.setAllCaps(false); view.addView(stop);
         stop.setOnClickListener(v -> {
             Thread task = worker;
             if (!busy || task == null) return;
@@ -138,7 +138,7 @@ public final class LauncherActivity extends Activity {
             setProgress("Stopping…");
         });
         // A game's disc copy and build take gigabytes: they can be taken off the device, its saves kept.
-        remove = new Button(this); remove.setText("Remove a game from this device…"); remove.setAllCaps(false); view.addView(remove);
+        remove = new Button(this); remove.setText(Say.it(this, "Remove a game from this device…")); remove.setAllCaps(false); view.addView(remove);
         remove.setOnClickListener(v -> chooseGameToRemove());
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.addView(view); setContentView(scroll);
@@ -217,7 +217,7 @@ public final class LauncherActivity extends Activity {
             progress = text;
             if (busy) WorkService.progress(text);
             LauncherActivity screen = shown;
-            if (busy && screen != null && !screen.isDestroyed()) screen.status.setText(text);
+            if (busy && screen != null && !screen.isDestroyed()) screen.status.setText(Say.it(screen, text));
         });
     }
     // The end of a task: the screen updated, and its message (title, text; or none) shown there, or
@@ -306,7 +306,7 @@ public final class LauncherActivity extends Activity {
             } catch (IOException ignored) {}
             String outcome = result.trim();
             endTask(null, null);
-            onScreen(screen -> screen.status.setText(outcome));
+            onScreen(screen -> screen.status.setText(Say.it(screen, outcome)));
         }, "self-test").start();
     }
     // The newest of the build log and the games' own logs: the one the last "See the build log", or
@@ -348,17 +348,17 @@ public final class LauncherActivity extends Activity {
             if (built) ++ready;
             Button play = games.get(i);
             play.setVisibility(has ? android.view.View.VISIBLE : android.view.View.GONE);
-            play.setText((DeviceBuild.installed(this) && !built ? "Build " : "Play ") + DeviceRecipe.title(game));
+            play.setText(Say.it(this, (DeviceBuild.installed(this) && !built ? "Build " : "Play ") + DeviceRecipe.title(game)));
             play.setEnabled(supported && has && !busy);
         }
-        choose.setText(imported > 0 ? "Add or change a game image" : "Choose game image");
+        choose.setText(Say.it(this, imported > 0 ? "Add or change a game image" : "Choose game image"));
         remove.setVisibility(imported > 0 ? android.view.View.VISIBLE : android.view.View.GONE);
         remove.setEnabled(!busy);
-        if (busy) { status.setText(progress); return; }
+        if (busy) { status.setText(Say.it(this, progress)); return; }
         boolean away = imported == 0 && storageAway();
         if (away) choose.setEnabled(false);
-        status.setText(!supported ? "This device needs a Vulkan 1.3 driver to play."
-            : away ? STORAGE_AWAY : imported == 0 ? "Choose your game to get started" : ready == imported ? "Ready to play" : "Ready to build your game");
+        status.setText(Say.it(this, !supported ? "This device needs a Vulkan 1.3 driver to play."
+            : away ? STORAGE_AWAY : imported == 0 ? "Choose your game to get started" : ready == imported ? "Ready to play" : "Ready to build your game"));
     }
     private void buildGame(String game) {
         Context app = getApplicationContext();
@@ -414,7 +414,7 @@ public final class LauncherActivity extends Activity {
     }
     private void message(String title, String text) {
         if (isFinishing() || isDestroyed()) return;
-        new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
+        new AlertDialog.Builder(this).setTitle(Say.it(this, title)).setMessage(Say.it(this, text)).setPositiveButton("OK", null).show();
     }
     // The chosen file's size, when its provider tells (-1 otherwise).
     private static long sizeOf(Context app, Uri uri) {
@@ -476,8 +476,8 @@ public final class LauncherActivity extends Activity {
                     });
                     endLong(app, null, null, DeviceRecipe.title(game) + " is copied",
                         DeviceBuild.ready(app, game) ? "Ready to play." : "Next: build it.");
-                    onScreen(screen -> screen.status.setText("Added " + DeviceRecipe.title(game)
-                        + (DeviceBuild.ready(screen, game) ? "" : ": tap Build " + DeviceRecipe.title(game))));
+                    onScreen(screen -> screen.status.setText(Say.it(screen, "Added " + DeviceRecipe.title(game)
+                        + (DeviceBuild.ready(screen, game) ? "" : ": tap Build " + DeviceRecipe.title(game)))));
                 } else {
                     try (InputStream in = new FileInputStream(logToSave);
                          OutputStream out = openTruncated(app, uri)) {
@@ -536,13 +536,13 @@ public final class LauncherActivity extends Activity {
         String[] titles = new String[found.size()];
         boolean[] chosen = new boolean[found.size()];
         for (int i = 0; i < titles.length; ++i) { titles[i] = DeviceRecipe.title(found.get(i)); chosen[i] = true; }
-        new AlertDialog.Builder(this).setTitle("Replace the saves on this device?")
+        new AlertDialog.Builder(this).setTitle(Say.it(this, "Replace the saves on this device?"))
             .setMultiChoiceItems(titles, chosen, (d, which, on) -> chosen[which] = on)
-            .setPositiveButton("Restore", (d, which) -> {
+            .setPositiveButton(Say.it(this, "Restore"), (d, which) -> {
                 java.util.List<String> wanted = new java.util.ArrayList<>();
                 for (int i = 0; i < chosen.length; ++i) if (chosen[i]) wanted.add(found.get(i));
                 if (!wanted.isEmpty()) restoreSaves(uri, wanted);
-            }).setNegativeButton("Cancel", null).show();
+            }).setNegativeButton(Say.it(this, "Cancel"), null).show();
     }
     private void restoreSaves(Uri uri, java.util.List<String> wanted) {
         if (busy) return;
@@ -577,16 +577,16 @@ public final class LauncherActivity extends Activity {
         if (present.size() == 1) { confirmRemove(present.get(0)); return; }
         String[] titles = new String[present.size()];
         for (int i = 0; i < titles.length; ++i) titles[i] = DeviceRecipe.title(present.get(i));
-        new AlertDialog.Builder(this).setTitle("Remove which game?")
-            .setItems(titles, (d, which) -> confirmRemove(present.get(which))).setNegativeButton("Cancel", null).show();
+        new AlertDialog.Builder(this).setTitle(Say.it(this, "Remove which game?"))
+            .setItems(titles, (d, which) -> confirmRemove(present.get(which))).setNegativeButton(Say.it(this, "Cancel"), null).show();
     }
     private void confirmRemove(String game) {
         if (isFinishing() || isDestroyed()) return;
         long mb = (discFile(this, game).length() + DeviceBuild.library(this, game).length()) / MB;
-        new AlertDialog.Builder(this).setTitle("Remove " + DeviceRecipe.title(game) + "?")
-            .setMessage("Its disc copy and build are taken off this device (about " + mb + " MB). Its saves are kept: "
-                + "add the disc again to play on where you were.")
-            .setPositiveButton("Remove", (d, which) -> removeGame(game)).setNegativeButton("Cancel", null).show();
+        new AlertDialog.Builder(this).setTitle(Say.it(this, "Remove " + DeviceRecipe.title(game) + "?"))
+            .setMessage(Say.it(this, "Its disc copy and build are taken off this device (about " + mb + " MB). Its saves are kept: "
+                + "add the disc again to play on where you were."))
+            .setPositiveButton(Say.it(this, "Remove"), (d, which) -> removeGame(game)).setNegativeButton(Say.it(this, "Cancel"), null).show();
     }
     private void removeGame(String game) {
         if (busy) return;
@@ -598,7 +598,7 @@ public final class LauncherActivity extends Activity {
                 if (!DeviceBuild.endGameProcess(app)) throw new IOException("The game is still closing. Try again in a moment.");
                 DeviceBuild.removeGame(app, game, importDestination(app, game));
                 endTask(null, null);
-                onScreen(screen -> screen.status.setText("Removed " + DeviceRecipe.title(game) + ". Its saves are kept."));
+                onScreen(screen -> screen.status.setText(Say.it(screen, "Removed " + DeviceRecipe.title(game) + ". Its saves are kept.")));
             } catch (Exception e) {
                 endTask("Could not remove the game", describe(e));
             }

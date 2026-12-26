@@ -6,6 +6,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- Android: the app speaks German, French, Spanish and Italian as well as English: your phone's language, or the one chosen for the app in Android's settings.
 - Phones and tablets: play without a controller. Touch the screen and the bus's controls are drawn on it: accelerator and brake, held as far as you like, the steering under the other thumb, and the pad's buttons. Their size, how solid they are, a left-handed layout and turning them off are in the settings menu, which a finger now scrolls and presses.
 - The settings menu, its notices and its questions speak German, French, Spanish and Italian as well as English: your system's language, or the one you choose under "The menu's language" on the Play page. If a wording reads wrong in your language, tell us and it is corrected.
 - RecompLauncher shows a disc image of either game that matches Redump's record as verified, and knows both games' saves.

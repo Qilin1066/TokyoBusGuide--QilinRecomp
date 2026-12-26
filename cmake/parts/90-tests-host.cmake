@@ -18,6 +18,8 @@ endif()
 # ---- The shared files' check (tools/shared/shared.cmake, docs/shared-code.md): host/ and the tool as Toy Commander's
 if(Python3_Interpreter_FOUND)
     # The headers a kit gives the player's compiler: every one the lifted code reads, and no other.
+    # The Android app's texts: every one has a phrase in each language (tools/player-kit/android, Say.java).
+    add_test(NAME qilin_android_text_test COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/tests/android_text_test.py)
     add_test(NAME qilin_kit_headers_test COMMAND Python3::Interpreter -B ${CMAKE_SOURCE_DIR}/tools/player-kit/check-kit-includes.py)
 endif()
 # master copy recorded them (tools/shared/host.sha256), the only group this repository carries ----
