@@ -22,6 +22,18 @@ public final class DeviceBuildTest {
         if (!ok) throw new AssertionError(what);
     }
 
+    // A version of the app: its compiler's files, one header's text among them.
+    private static void install(Path home, String version, String header) throws IOException {
+        write(home.resolve("base.apk"), version);
+        try (ZipOutputStream kit = new ZipOutputStream(Files.newOutputStream(home.resolve("device-kit.zip")))) {
+            for (String name : List.of("runtime.a", "libs.a", "builtins.a", "include/a.h",
+                    "clang/include/a.h", "sysroot/usr/include/c++/v1/vector", "sysroot/usr/lib/aarch64-linux-android/33/crtbegin_so.o",
+                    "sysroot/usr/lib/x86_64-linux-android/33/crtbegin_so.o")) {
+                kit.putNextEntry(new ZipEntry(name));
+                kit.write((name.startsWith("include/") ? header : name.endsWith(".a") ? version : "x").getBytes(StandardCharsets.UTF_8));
+            }
+        }
+    }
     // A phone with the app installed and a disc copied; `fail` is tool.sh's.
     private static Context phone(String fail) throws IOException, InterruptedException {
         Path home = Files.createDirectories(top.resolve("phone" + ++phones));
@@ -31,15 +43,7 @@ public final class DeviceBuildTest {
             Files.copy(tool, lib.resolve("lib" + name + ".so"));
             check(lib.resolve("lib" + name + ".so").toFile().setExecutable(true), "a program that can be started");
         }
-        write(home.resolve("base.apk"), "app");
-        try (ZipOutputStream kit = new ZipOutputStream(Files.newOutputStream(home.resolve("device-kit.zip")))) {
-            for (String name : List.of("runtime.a", "libs.a", "builtins.a", "include/a.h",
-                    "clang/include/a.h", "sysroot/usr/include/c++/v1/vector", "sysroot/usr/lib/aarch64-linux-android/33/crtbegin_so.o",
-                    "sysroot/usr/lib/x86_64-linux-android/33/crtbegin_so.o")) {
-                kit.putNextEntry(new ZipEntry(name));
-                kit.write('x');
-            }
-        }
+        install(home, "app", "x");
         Context c = new Context(home.toFile());
         add(c, "disc");
         Files.deleteIfExists(home.resolve("files/calls"));
@@ -102,6 +106,29 @@ public final class DeviceBuildTest {
         check(said != null && said.contains("short of memory"), "the reason for a compiler, not \"" + said + "\"");
     }
 
+    // An update builds the game again, and compiles what it changed: nothing where the compiler, its headers and the
+    // recompiled code are the same, all of it for another header or compiler.
+    private static void updates() throws IOException, InterruptedException {
+        Context c = phone(null);
+        Path home = c.getFilesDir().toPath().getParent();
+        check(build(c) == null && ready(c), "built");
+        final long all = calls(c, "clang");
+        install(home, "app, the next version", "x");
+        check(rebuilt(c) == 0, "an update that changes none of it compiles nothing");
+        install(home, "app, the version after that", "y");
+        check(rebuilt(c) == all, "another header compiles all of it");
+        install(home, "app, the one after", "y");
+        Files.write(home.resolve("lib/libqilin_clang.so"), "\n#".getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
+        check(rebuilt(c) == all, "another compiler does too");
+    }
+    // How many files the build after an update compiled.
+    private static long rebuilt(Context c) throws IOException, InterruptedException {
+        final long before = calls(c, "clang"), links = calls(c, "ld.lld");
+        check(!ready(c) && library(c).setWritable(true), "an update is built anew");
+        check(build(c) == null && ready(c) && calls(c, "ld.lld") == links + 1, "and is");
+        return calls(c, "clang") - before;
+    }
+
     private static void copies() throws IOException, InterruptedException {
         Context c = phone(null);
         check(build(c) == null && ready(c), "built");
@@ -134,6 +161,7 @@ public final class DeviceBuildTest {
         tool = new File(args[1]).toPath();
         cutShort();
         ended();
+        updates();
         copies();
         cutOff();
         System.out.println("DeviceBuildTest: passed");
