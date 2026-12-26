@@ -30,6 +30,7 @@
 #include "menu_language.hpp"
 #include "menu_wheel.hpp"
 #include "menu_widgets.hpp"
+#include "pad_words.hpp"
 #include "pause.hpp"
 #include "qilin/host/capture.hpp"
 #include "qilin/host/file_writer.hpp"
@@ -865,6 +866,7 @@ void Menu::tick() {
         if (fonts->Fonts.empty()) fonts->AddFontDefault();  // (the menu's stays the first)
         touch_font_ = fonts->AddFontDefaultVector();
     }
+    qilin::text::name_buttons();
     ImGui_ImplVulkan_NewFrame();
     // (Not while a slider is held: the menu's own size, dragged, would move from under the mouse.)
     if (!ImGui::IsAnyItemActive()) follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_, sized_, s_.menu_size, finger_sized_, open_ && finger_menu_);
