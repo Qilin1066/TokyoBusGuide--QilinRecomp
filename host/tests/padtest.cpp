@@ -148,7 +148,8 @@ int main() {
         SDL_SetKeyboardFocus(test_window);
         check(d.focused(), "test window has input focus");
 
-        SDL_Window* const other_window = SDL_CreateWindow("Unrelated window", 64, 64, SDL_WINDOW_HIDDEN);
+        // (Vulkan's: one of no kind is OpenGL's on a Mac, which the offscreen driver there doesn't have.)
+        SDL_Window* const other_window = SDL_CreateWindow("Unrelated window", 64, 64, SDL_WINDOW_HIDDEN | SDL_WINDOW_VULKAN);
         check(other_window != nullptr, "create an unrelated SDL window");
         if (other_window) {
             SDL_Event close{};
