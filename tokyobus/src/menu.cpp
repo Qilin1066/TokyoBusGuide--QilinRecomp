@@ -47,7 +47,16 @@ namespace {
 
 constexpr uint64_t kHintMs = 8000;     // how long the hint shows at the start
 constexpr uint64_t kCaptureMs = 6000;  // how long a control waits to be pressed
+#if defined(__ANDROID__)
+constexpr const char* kHint = "Back (controller: Back + Start): settings";
+constexpr const char* kKeys = "Back (controller: Back + Start): this menu.";
+#elif defined(QILIN_IOS)
+constexpr const char* kHint = "Controller: Back + Start (keyboard: F1 or Esc): settings";
+constexpr const char* kKeys = "Controller: Back + Start (keyboard: F1 or Esc): this menu.";
+#else
 constexpr const char* kHint = "F1 or Esc (controller: Back + Start): settings";
+constexpr const char* kKeys = "F1 or Esc (controller: Back + Start): this menu. F3: frame times. F9: a capture. F11 or Alt+Enter: full screen. F12: a screenshot.";
+#endif
 constexpr uint64_t kBannerMs = 6000;   // how long the capture's banner shows
 constexpr unsigned kCaptureFrames = 4; // F9: this many pictures in a row
 // The menu waits this long for the game's frames to stop (pause.hpp) before it opens over a game that hasn't (one
@@ -1243,8 +1252,7 @@ void Menu::play_page() {
     ImGui::TextDisabled(hooks_.tbg2 ? "are pressed all the way by a button or a key; on LT and RT (the brake L1 and the accelerator R1 by default)"
                                       : "are pressed all the way by a button or a key; on LT and RT (the brake L2 and the accelerator R2 by default)");
     ImGui::TextDisabled("part way, by the trigger's pull.");
-    ImGui::TextDisabled("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F9: a capture. F11 or Alt+Enter: full screen. "
-                        "F12: a screenshot.");
+    ImGui::TextDisabled("%s", kKeys);
 
     ImGui::SeparatorText("Sound");
     int volume = int(s_.volume);

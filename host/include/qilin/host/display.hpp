@@ -57,6 +57,10 @@ public:
 
     // Handle the window's events. False once the player has closed it.
     bool poll();
+    // After poll() gave false: the window stays after all, to tell the player something first (a save
+    // the disk doesn't take). False, and nothing changed, if the system asked the program to end
+    // rather than the player the window to close.
+    bool stay_open();
     // The pads' buttons and the mouse's left button held now (PadButton bits),
     // as of the last poll: every controller connected, together (the menu's),
     // but those set_pad_excluded names. Nothing is held while another window

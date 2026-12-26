@@ -267,6 +267,11 @@ function(qilin_host_tests game)
         add_test(NAME qilin_${name}_test COMMAND qilin_${name}_test)
     endforeach()
 
+    # The language a game starts in (SDL's list of the player's).
+    add_executable(qilin_player_language_test ${dir}/tests/player_language_test.cpp)
+    target_link_libraries(qilin_player_language_test PRIVATE qilin_host_${game} SDL3::SDL3-static qilin_warnings)
+    add_test(NAME qilin_player_language_test COMMAND qilin_player_language_test)
+
     # What a crash says (each in a child process whose messages the test reads), the system's request to
     # end, a start that never showed a picture, and memory refused.
     add_executable(qilin_crash_report_test ${dir}/tests/crash_report_test.cpp)
