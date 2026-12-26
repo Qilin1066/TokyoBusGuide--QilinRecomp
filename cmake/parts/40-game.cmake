@@ -14,6 +14,7 @@ option(TOKYOBUS_HOST_SYMBOLS "Build the games with symbols (a PDB) for TOKYOBUS_
 # runs is the translation it is linked with (kTokyobusGameKey, defined beside the lifted code below).
 add_library(tokyobus_main STATIC ${CMAKE_SOURCE_DIR}/tokyobus/src/main.cpp ${CMAKE_SOURCE_DIR}/tokyobus/src/widescreen.cpp
                                   ${CMAKE_SOURCE_DIR}/tokyobus/src/frame_rate.cpp
+                                  ${CMAKE_SOURCE_DIR}/tokyobus/src/fine_condition.cpp
                                   ${CMAKE_SOURCE_DIR}/recomp/src/cnf.cpp
                                   ${CMAKE_SOURCE_DIR}/recomp/src/iso.cpp
                                   ${CMAKE_SOURCE_DIR}/recomp/src/sha256.cpp)

@@ -26,6 +26,12 @@ target_include_directories(tokyobus_settings_test PRIVATE ${qilin_src}/tokyobus/
 target_link_libraries(tokyobus_settings_test PRIVATE qilin_report qilin_paths qilin_file_store qilin_warnings Threads::Threads tokyobus_wheel_core)
 add_test(NAME tokyobus_settings_test COMMAND tokyobus_settings_test)
 set_tests_properties(tokyobus_settings_test PROPERTIES TIMEOUT 20)
+# A condition variable whose timed waits sleep on Windows too (fine_condition.hpp).
+add_executable(tokyobus_fine_condition_test ${qilin_src}/tokyobus/tests/fine_condition_test.cpp ${qilin_src}/tokyobus/src/fine_condition.cpp)
+target_include_directories(tokyobus_fine_condition_test PRIVATE ${qilin_src}/tokyobus/src)
+target_link_libraries(tokyobus_fine_condition_test PRIVATE qilin_warnings Threads::Threads)
+add_test(NAME tokyobus_fine_condition_test COMMAND tokyobus_fine_condition_test)
+set_tests_properties(tokyobus_fine_condition_test PROPERTIES TIMEOUT 60)
 # The texture packs' worker: a replacement asked for while another is being read, and dumps finished at shutdown
 # (each test stands in its own PNG reader and writer).
 add_executable(tokyobus_texture_queue_test ${qilin_src}/tokyobus/tests/texture_queue_test.cpp ${qilin_src}/tokyobus/src/texture_packs.cpp)

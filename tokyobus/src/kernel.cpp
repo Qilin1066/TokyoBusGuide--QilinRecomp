@@ -99,10 +99,10 @@ std::atomic<int64_t> g_latest_vblank_ns{0};
 std::atomic<uint64_t> g_iop_lent{0};  // a running thread that delivers nothing for 4 ms has them delivered alongside
 
 #if defined(_WIN32)
-// The clock thread's last 2 ms before a deadline are slept on a fine timer (precise_sleep.hpp), not the condition
-// variable, whose wait wakes on the system's 1 ms tick: 1-2 ms late, so a quarter of tbg1's vertical blanks came 2 ms
-// or more late at TOKYOBUS_SPEED=2 (296 of 1400). A poke sets this event too, so it still ends that sleep at once.
-constexpr int64_t kFineWaitNs = 2'000'000;
+// The clock thread sleeps on a fine timer (precise_sleep.hpp), not the condition variable, whose wait wakes on the
+// system's 1 ms tick: 1-2 ms late, so a quarter of tbg1's vertical blanks came 2 ms or more late at TOKYOBUS_SPEED=2
+// (296 of 1400); in the player kit's C++ library (libc++) a wait's last millisecond spins besides. A poke or the stop
+// sets this event too, which ends that sleep at once.
 const HANDLE g_clock_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // auto-reset
 #endif
 
@@ -413,8 +413,6 @@ void clock_main() {
 #if defined(_WIN32)
             if (g_clock_event) {
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(host_wait);
-                if (host_wait > kFineWaitNs)
-                    g_clock_cv.wait_for(ck, std::chrono::nanoseconds(host_wait - kFineWaitNs), [] { return g_clock_poke || g_clock_stop; });
                 while (!g_clock_poke && !g_clock_stop && std::chrono::steady_clock::now() < deadline) {
                     ck.unlock();
                     fine_sleep.until_or(deadline, g_clock_event);  // (an earlier poke's event: one early wake, then again)
@@ -604,6 +602,9 @@ void stop_clock() {
         g_clock_stop = true;
     }
     g_clock_cv.notify_one();
+#if defined(_WIN32)
+    if (g_clock_event) SetEvent(g_clock_event);
+#endif
     g_clock.join();
     g_clock_running = false;
 }
