@@ -10,6 +10,10 @@ if(Python3_Interpreter_FOUND AND GIT_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git"
              WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     add_test(NAME shared_sync_test COMMAND Python3::Interpreter -B "${CMAKE_SOURCE_DIR}/tools/shared/sync_test.py"
              WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    # The pinned files' downloads, against a server of the test's own: refused, wrong, gone.
+    add_test(NAME shared_fetch_file_test COMMAND Python3::Interpreter -B "${CMAKE_SOURCE_DIR}/tools/shared/fetch_file_test.py"
+             --cmake "${CMAKE_COMMAND}")
+    set_tests_properties(shared_fetch_file_test PROPERTIES TIMEOUT 300)
     # The other shared tools' own tests (offline: zig and CMake mocked), which CI didn't run.
     foreach(tool preflight shader_build)
         add_test(NAME shared_${tool}_test COMMAND Python3::Interpreter -B "${CMAKE_SOURCE_DIR}/tools/shared/${tool}_test.py"

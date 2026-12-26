@@ -165,7 +165,7 @@ jobs:
         run: |
           # (Warnings are the build job's.)
           san="-fsanitize=thread -fno-omit-frame-pointer"
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
+          bash tools/player-kit/try-again.sh cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
             "-DCMAKE_C_FLAGS=$san" "-DCMAKE_CXX_FLAGS=$san" "-DCMAKE_EXE_LINKER_FLAGS=$san"
       - name: Build
         run: |
@@ -199,7 +199,7 @@ jobs:
             libasound2-dev libpulse-dev libudev-dev libdbus-1-dev
       - name: Build qilin
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQILIN_WERROR=ON -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14
+          bash tools/player-kit/try-again.sh cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQILIN_WERROR=ON -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14
           cmake --build build --target qilin --parallel
       - name: EE decoder sweep
         env:

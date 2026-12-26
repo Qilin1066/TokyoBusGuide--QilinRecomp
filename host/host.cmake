@@ -105,9 +105,9 @@ endif()
 # backends, fetched and pinned. Its Vulkan backend loads its functions
 # through volk (no prototypes). Where a proxy refuses the archive, clone it
 # at that commit and configure with -DFETCHCONTENT_SOURCE_DIR_IMGUI=<clone>.
-FetchContent_Declare(imgui
-    URL https://github.com/ocornut/imgui/archive/c1aaac65e896a45f81f47a4d68f9959e0f86c859.tar.gz
-    URL_HASH SHA256=b3d8f99838bb3ff05e14185562345f85e00c032da4d8fc277608d7898d847114)
+include(${CMAKE_CURRENT_LIST_DIR}/fetch_file.cmake)
+qilin_declare_archive(imgui https://github.com/ocornut/imgui/archive/c1aaac65e896a45f81f47a4d68f9959e0f86c859.tar.gz
+    b3d8f99838bb3ff05e14185562345f85e00c032da4d8fc277608d7898d847114)
 FetchContent_MakeAvailable(imgui)
 add_library(qilin_imgui STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp ${imgui_SOURCE_DIR}/imgui_tables.cpp
@@ -128,46 +128,15 @@ endif()
 # to SPIR-V and committed (tools/fsr_spirv.sh, tools/smaa_spirv.sh); the player kit carries
 # their licences from ${QILIN_THIRD_PARTY}/smaa/LICENSE.txt and fsr1/LICENSE.txt.
 set(QILIN_THIRD_PARTY ${CMAKE_BINARY_DIR}/third_party)
-# (A refused or dropped request, as servers have for a moment, stopped the entire build: tried again
-# after these pauses in seconds; what comes is checked by hash all the same.)
-set(QILIN_FETCH_PAUSES 5 15 45)
-function(qilin_fetch_file url file sha256)
-    set(to ${QILIN_THIRD_PARTY}/${file})
-    if(NOT EXISTS ${to})
-        set(partial ${to}.partial)
-        foreach(pause ${QILIN_FETCH_PAUSES} last)
-            file(DOWNLOAD ${url} ${partial} TLS_VERIFY ON INACTIVITY_TIMEOUT 60 TIMEOUT 300 STATUS status)
-            list(GET status 0 code)
-            if(code EQUAL 0)
-                file(SHA256 ${partial} got)
-                if(got STREQUAL sha256)
-                    file(RENAME ${partial} ${to})
-                    return()
-                endif()
-                set(status "it isn't the pinned file: SHA-256 ${got}")
-            endif()
-            file(REMOVE ${partial})
-            if(NOT pause STREQUAL "last")
-                message(STATUS "can't download ${url} (${status}): again in ${pause} s")
-                execute_process(COMMAND ${CMAKE_COMMAND} -E sleep ${pause})
-            endif()
-        endforeach()
-        message(FATAL_ERROR "can't download ${url}: ${status}")
-    endif()
-    file(SHA256 ${to} got)
-    if(NOT got STREQUAL sha256)
-        message(FATAL_ERROR "${to} isn't the pinned file (SHA-256 ${got}); delete it to download it again")
-    endif()
-endfunction()
 set(fsr https://raw.githubusercontent.com/GPUOpen-Effects/FidelityFX-FSR/a21ffb8f6c13233ba336352bdff293894c706575)
 set(smaa https://raw.githubusercontent.com/iryoku/smaa/71c806a838bdd7d517df19192a20f0c61b3ca29d)
-qilin_fetch_file(${fsr}/ffx-fsr/ffx_a.h fsr1/ffx_a.h f60e2722fcd13989523b9164d776ab382b3692791767f3bf8bb19967f763f3fb)
-qilin_fetch_file(${fsr}/ffx-fsr/ffx_fsr1.h fsr1/ffx_fsr1.h 93c3922362ea7fc99cbcc698ca30c98de4f8c246d1fbb0b09e015ddef38ce3a5)
-qilin_fetch_file(${fsr}/license.txt fsr1/LICENSE.txt db089274ce766da70f5b7d791029c3486f9f9e27c8c79c652689603d3192e802)
-qilin_fetch_file(${smaa}/Textures/AreaTex.h smaa/AreaTex.h 1933bf43ce86ba71f7ed5f0fa94b148610c634dc3395b9bc67a817d51ee73af2)
-qilin_fetch_file(${smaa}/Textures/SearchTex.h smaa/SearchTex.h 1fac315ab5f87b60083c9b8387af17f056204d3d1bf21500f2acc5b3e8c1a37a)
-qilin_fetch_file(${smaa}/SMAA.hlsl smaa/SMAA.hlsl 4db53d92ef0b45661f8450303589ffabce93c352cae4282a6f32dd2b80efbeb9)
-qilin_fetch_file(${smaa}/LICENSE.txt smaa/LICENSE.txt 2b848b67ba50ac40b53e11cf1ccdaee2a190ca83b4652cba695a5f1ce81f52ae)
+qilin_fetch_file(${fsr}/ffx-fsr/ffx_a.h ${QILIN_THIRD_PARTY}/fsr1/ffx_a.h f60e2722fcd13989523b9164d776ab382b3692791767f3bf8bb19967f763f3fb)
+qilin_fetch_file(${fsr}/ffx-fsr/ffx_fsr1.h ${QILIN_THIRD_PARTY}/fsr1/ffx_fsr1.h 93c3922362ea7fc99cbcc698ca30c98de4f8c246d1fbb0b09e015ddef38ce3a5)
+qilin_fetch_file(${fsr}/license.txt ${QILIN_THIRD_PARTY}/fsr1/LICENSE.txt db089274ce766da70f5b7d791029c3486f9f9e27c8c79c652689603d3192e802)
+qilin_fetch_file(${smaa}/Textures/AreaTex.h ${QILIN_THIRD_PARTY}/smaa/AreaTex.h 1933bf43ce86ba71f7ed5f0fa94b148610c634dc3395b9bc67a817d51ee73af2)
+qilin_fetch_file(${smaa}/Textures/SearchTex.h ${QILIN_THIRD_PARTY}/smaa/SearchTex.h 1fac315ab5f87b60083c9b8387af17f056204d3d1bf21500f2acc5b3e8c1a37a)
+qilin_fetch_file(${smaa}/SMAA.hlsl ${QILIN_THIRD_PARTY}/smaa/SMAA.hlsl 4db53d92ef0b45661f8450303589ffabce93c352cae4282a6f32dd2b80efbeb9)
+qilin_fetch_file(${smaa}/LICENSE.txt ${QILIN_THIRD_PARTY}/smaa/LICENSE.txt 2b848b67ba50ac40b53e11cf1ccdaee2a190ca83b4652cba695a5f1ce81f52ae)
 
 # glslang, built from its own source, only to regenerate that committed SPIR-V: the
 # qilin_shader_compiler target, then GLSLANG_VALIDATOR=<build>/_deps/glslang-build/StandAlone/glslang

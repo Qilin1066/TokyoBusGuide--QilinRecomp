@@ -111,52 +111,6 @@ if(WIN32)
     endif()
 endif()
 
-# ---- The sources' downloads ----
-# A pinned source archive as FetchContent_Declare(... URL ${<out>} URL_HASH SHA256=<sha256>) takes it, downloaded here
-# first: a server that refused or broke off once ended the whole configure. Each address in turn, tried again after 5,
-# 15 and 45 seconds, and only a file with the pinned hash is kept. Given the source already
-# (FETCHCONTENT_SOURCE_DIR_<NAME>, or FETCHCONTENT_FULLY_DISCONNECTED), nothing is downloaded.
-function(qilin_fetch_archive out name file sha256)
-    list(GET ARGN 0 first)
-    set(${out} ${first} PARENT_SCOPE)
-    string(TOUPPER ${name} upper)
-    if(FETCHCONTENT_SOURCE_DIR_${upper} OR FETCHCONTENT_FULLY_DISCONNECTED)
-        return()
-    endif()
-    set(to ${CMAKE_BINARY_DIR}/_deps/archives/${file})
-    set(${out} ${to} PARENT_SCOPE)
-    if(EXISTS ${to})
-        file(SHA256 ${to} got)
-        if(got STREQUAL sha256)
-            return()
-        endif()
-        file(REMOVE ${to})
-    endif()
-    set(why "")
-    foreach(pause 5 15 45 last)
-        foreach(url IN LISTS ARGN)
-            file(DOWNLOAD ${url} ${to}.partial TLS_VERIFY ON INACTIVITY_TIMEOUT 60 TIMEOUT 600 STATUS status)
-            list(GET status 0 code)
-            if(code EQUAL 0)
-                file(SHA256 ${to}.partial got)
-                if(got STREQUAL sha256)
-                    file(RENAME ${to}.partial ${to})
-                    return()
-                endif()
-                set(status "it isn't the pinned file: SHA-256 ${got}")
-            endif()
-            file(REMOVE ${to}.partial)
-            message(STATUS "can't download ${url} (${status})")
-            string(APPEND why "\n  ${url}: ${status}")
-        endforeach()
-        if(NOT pause STREQUAL "last")
-            message(STATUS "${file}: again in ${pause} s")
-            execute_process(COMMAND ${CMAKE_COMMAND} -E sleep ${pause})
-        endif()
-    endforeach()
-    message(FATAL_ERROR "can't download ${file}:${why}")
-endfunction()
-
 # ---- FFmpeg (a hook, off) ----
 # The PS2's films are MPEG-2 streams the IPU decodes. The plan is a native IPU (tokyobus/src/ipu*, part I); should the
 # games' films (tbg2's in CDROM.FPD, if it has any) need a full MPEG-2 decoder instead, cmake/ffmpeg.cmake (the PS3
@@ -165,6 +119,7 @@ endfunction()
 option(QILIN_FFMPEG "Build FFmpeg's libavcodec (cmake/ffmpeg.cmake, target qilin_ffmpeg) for MPEG-2 films" OFF)
 if(QILIN_FFMPEG)
     include(FetchContent)
+    include(${CMAKE_SOURCE_DIR}/host/fetch_file.cmake)
     include(${CMAKE_SOURCE_DIR}/cmake/ffmpeg.cmake)
 endif()
 
@@ -180,12 +135,9 @@ if(QILIN_HOST)
     foreach(part ZLIB BZIP2 PNG HARFBUZZ BROTLI)
         set(FT_DISABLE_${part} ON CACHE BOOL "" FORCE)
     endforeach()
-    qilin_fetch_archive(qilin_freetype freetype freetype-2.13.3.tar.xz 0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289
-        https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
+    qilin_declare_archive(freetype https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
+        0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289
         https://sourceforge.net/projects/freetype/files/freetype2/2.13.3/freetype-2.13.3.tar.xz/download)
-    FetchContent_Declare(freetype
-        URL ${qilin_freetype}
-        URL_HASH SHA256=0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289)
     set(qilin_saved_shared ${BUILD_SHARED_LIBS})
     set(BUILD_SHARED_LIBS OFF)
     FetchContent_MakeAvailable(freetype)

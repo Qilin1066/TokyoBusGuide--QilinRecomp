@@ -28,7 +28,7 @@ jobs:
           java-version: '17'
       - name: Compile and test the app's Java
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
+          bash tools/player-kit/try-again.sh "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
           sh tools/player-kit/android/check-java.sh
       # A permission or an attribute Android doesn't know failed only a release's build.
       - name: Check the manifest

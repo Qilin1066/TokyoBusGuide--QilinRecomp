@@ -48,6 +48,7 @@
         "tools/player-kit/game_icon.rc",
         "tools/player-kit/game.manifest",
         "tools/player-kit/try-again.sh",
+        "tools/player-kit/fetch-pinned.sh",
         "tools/player-kit/check-windows.ps1",
         "tools/player-kit/check-android-libs.py",
         "tools/player-kit/ios/Assets.xcassets/",
