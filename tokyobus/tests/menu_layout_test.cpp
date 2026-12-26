@@ -5,6 +5,7 @@
 #include "../src/menu.cpp"
 #include "../src/menu_wheel.cpp"
 
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -92,6 +93,12 @@ struct MenuLayoutTest {
                 if (frame == 1 && before) before();
                 (menu.*draw)();
                 ::ImGui::Render();
+                // (Every frame, and by itself: not a number compares as fitting.)
+                for (const ImGuiWindow* w : ::ImGui::GetCurrentContext()->Windows) {
+                    const ImGuiWindowTempData& d = w->DC;
+                    for (const float v : {d.CursorStartPos.x, d.CursorStartPos.y, d.CursorMaxPos.x, d.CursorMaxPos.y, d.IdealMaxPos.x, d.IdealMaxPos.y})
+                        if (!std::isfinite(v)) std::printf("FAIL %s, %s: %s, frame %d: a place that is no number\n", screen.name, name, w->Name, frame), ++failures;
+                }
                 if (auto* textures = ::ImGui::GetDrawData()->Textures)
                     for (ImTextureData* t : *textures)
                         if (t->Status != ImTextureStatus_OK) t->SetTexID(ImTextureID(1)), t->SetStatus(t->Status == ImTextureStatus_WantDestroy ? ImTextureStatus_Destroyed : ImTextureStatus_OK);

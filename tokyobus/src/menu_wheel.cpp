@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 #include <iterator>
 #include <string>
 
@@ -197,6 +198,8 @@ bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
     ImGui::SeparatorText("Buttons (from any device: a shifter's gates, a handbrake, a button box)");
     changed |= ImGui::Checkbox("The wheel's own buttons and D-pad as a PlayStation wheel's", &s.default_buttons);
     if (ImGui::BeginTable("wheelbuttons", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        // (Shares of its width by name: worked out from the rows, they are 0/0 in the first frame.)
+        for (const float share : {1.2f, 1.2f, 0.6f}) ::ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, share);
         for (unsigned i = 0; i < kWheelButtonCount; ++i) {
             // Only tbg2's own wheel support reads the Driving Force's extra two (as the controller, nothing does).
             if (i >= 16 && (!tbg2 || s.tbg2_mode == "pad")) continue;
