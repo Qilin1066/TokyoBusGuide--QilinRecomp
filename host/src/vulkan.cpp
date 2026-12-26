@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "qilin/host/card_choice.hpp"
 
@@ -27,6 +28,21 @@ namespace {
 std::atomic<void (*)(const char*)> g_fatal{nullptr};
 std::atomic<bool> g_software{false};  // the device in use is the processor (Gpu::software)
 std::atomic<int> g_refuse_submits{0};  // (tests)
+std::atomic<bool> g_device_lost{false};
+thread_local bool tl_throw_lost = false;
+thread_local int tl_lose_after = -1;  // (tests: lose_device_for_test)
+
+// Most calls have no way to say that the device is lost (vkAllocateMemory, vkMapMemory): when one
+// fails, the device is asked by the status of a fence that is never submitted.
+struct Probe {
+    std::mutex lock;
+    VkDevice device = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+} g_probe;
+bool gone() {
+    const std::lock_guard hold(g_probe.lock);
+    return g_probe.fence && vkGetFenceStatus(g_probe.device, g_probe.fence) == VK_ERROR_DEVICE_LOST;
+}
 
 VkResult submit_once(const Gpu& gpu, const VkSubmitInfo2& info, VkFence fence) {
     if (g_refuse_submits.load(std::memory_order_relaxed) > 0) {
@@ -86,8 +102,18 @@ const char* result_name(VkResult r) {
     }
 }
 
+bool throw_lost(bool on) { return std::exchange(tl_throw_lost, on); }
+bool device_lost() { return g_device_lost.load(std::memory_order_relaxed); }
+void lose_device_for_test(int after) { tl_lose_after = after; }
+
 void check(VkResult r, const char* what) {
+    if (tl_lose_after >= 0 && tl_lose_after-- == 0) r = VK_ERROR_DEVICE_LOST;
     if (r == VK_SUCCESS) return;
+    if (r != VK_ERROR_DEVICE_LOST && gone()) r = VK_ERROR_DEVICE_LOST;
+    if (r == VK_ERROR_DEVICE_LOST) {
+        g_device_lost = true;
+        if (tl_throw_lost) throw DeviceLost{what};
+    }
     // What a player can do about the commonest: a driver that stopped is the driver's (or the
     // GPU's) failure, not something a restart of this program alone prevents next time.
     // (From Mario Kart: Double Dash!!'s host.)
@@ -428,6 +454,13 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
         refusals += "\n  " + opened.label + ": " + result_name(made);
     }
     if (!g.device) die("the graphics driver didn't start: update or reinstall it%s", refusals.c_str());
+    g_device_lost = false;
+    {
+        const std::lock_guard hold(g_probe.lock);
+        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        g_probe.device = g.device;
+        if (vkCreateFence(g.device, &fi, nullptr, &g_probe.fence) != VK_SUCCESS) g_probe.fence = VK_NULL_HANDLE;
+    }
     g_software = g.software();
     if (g.software())
         std::fprintf(stderr, QILIN_APP ": Vulkan: %s draws on the processor, which is slow: there is no graphics card here with a working "
@@ -691,7 +724,55 @@ bool take_shared(const Gpu& gpu, Image& im, const VkMemoryRequirements& req, uin
 }
 }  // namespace
 
+bool Gpu::offered() {
+#if defined(QILIN_IOS)
+    return true;  // (linked in)
+#else
+    if (volkInitialize() != VK_SUCCESS) return false;
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.apiVersion = VK_API_VERSION_1_3;
+    VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    ici.pApplicationInfo = &app;
+#if defined(__APPLE__)
+    const char* const portability = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+    std::vector<VkExtensionProperties> known;
+    (void)detail::enumerate(known, [](uint32_t* count, VkExtensionProperties* entries) {
+        return vkEnumerateInstanceExtensionProperties(nullptr, count, entries);
+    });
+    if (has_extension(known, portability)) {
+        ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+        ici.enabledExtensionCount = 1;
+        ici.ppEnabledExtensionNames = &portability;
+    }
+#endif
+    VkInstance instance = VK_NULL_HANDLE;
+    if (vkCreateInstance(&ici, nullptr, &instance) != VK_SUCCESS) return false;
+    // (Asked of this instance: volk's functions are the one's that draws.)
+    const auto list = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(vkGetInstanceProcAddr(instance, "vkEnumeratePhysicalDevices"));
+    const auto about = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties"));
+    const auto end = reinterpret_cast<PFN_vkDestroyInstance>(vkGetInstanceProcAddr(instance, "vkDestroyInstance"));
+    bool found = false;
+    std::vector<VkPhysicalDevice> devices;
+    if (list && about && detail::enumerate(devices, [&](uint32_t* count, VkPhysicalDevice* entries) { return list(instance, count, entries); }) == VK_SUCCESS)
+        for (VkPhysicalDevice pd : devices) {
+            VkPhysicalDeviceProperties p;
+            about(pd, &p);
+            // (The processor only where it drew before: it is there while the card's driver isn't.)
+            found |= p.apiVersion >= VK_API_VERSION_1_3 && (p.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU || g_software.load());
+        }
+    if (end) end(instance, nullptr);
+    return found;
+#endif
+}
+
 void Gpu::destroy() {
+    if (device) {
+        const std::lock_guard hold(g_probe.lock);
+        if (g_probe.device == device) {
+            if (g_probe.fence) vkDestroyFence(device, g_probe.fence, nullptr);
+            g_probe.device = VK_NULL_HANDLE, g_probe.fence = VK_NULL_HANDLE;
+        }
+    }
     if (device) {
         std::unique_ptr<ImagePool> pool;
         {
@@ -900,7 +981,8 @@ bool Image::try_create(Image& out, const Gpu& gpu, uint32_t width, uint32_t heig
     out = {};
     const VkResult r = refused_for_test() ? VK_ERROR_OUT_OF_DEVICE_MEMORY
                                           : make_image(out, gpu, width, height, format, usage, levels, samples, shared, what);
-    if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_TOO_MANY_OBJECTS) return false;
+    // (Not a smaller picture for want of memory where it is the device that is gone.)
+    if ((r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_TOO_MANY_OBJECTS) && !gone()) return false;
     check(r, what);
     return true;
 }

@@ -109,6 +109,9 @@ public:
     std::string player_controller(unsigned player) const;
     unsigned controllers_connected() const;
     void reset_player_order();
+    // Just before this display goes and another is made in its place (after a lost graphics device): the
+    // controllers stay open, each with its id and its player's port, and the next display takes them over.
+    void leave_pads();
     // Controllers the game reads some other way (its steering wheel: an SDL_JoystickID, which `excluded` says true
     // for) aren't read as pads, nor rumbled, from the next poll; asked at every poll, so a binding changed in the
     // menu takes effect at once. Empty: none.

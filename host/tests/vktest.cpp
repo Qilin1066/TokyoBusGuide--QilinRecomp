@@ -44,6 +44,17 @@ bool png_file() {
     passed &= !qilin::host::load_png(oversized, w, h, decoded, error, std::numeric_limits<uint32_t>::max()) &&
               error == "PNG dimensions exceed the pixel buffer limits" &&
               w == 2 && h == 2 && decoded == std::vector<uint32_t>(pixels, pixels + 4);
+#if defined(_WIN32)
+    // A folder with half a UTF-16 pair in its name, which Windows allows and UTF-8 can't spell: SDL can't
+    // open what is in it. The picture is refused in words, where the name ended the program.
+    const auto odd = directory / fs::path(L"half-\xD83D");
+    passed &= fs::create_directory(odd) && fs::copy_file(path, odd / "picture.png") &&
+              !qilin::host::load_png(odd / "picture.png", w, h, decoded, error) && !error.empty() &&
+              !qilin::host::load_png(odd / "none.png", w, h, decoded, error) &&
+              error.find("half-\xEF\xBF\xBD") != std::string::npos && w == 2 && h == 2;
+    std::error_code gone;
+    fs::remove_all(odd, gone);
+#endif
     for (const auto& entry : fs::directory_iterator(directory))
         passed &= entry.path() == path || entry.path() == blocked || entry.path() == oversized;
     std::error_code ignored;

@@ -173,6 +173,12 @@ function(qilin_host_library game title)
         ${dir}/src/paths.cpp ${dir}/src/image.cpp ${dir}/src/capture.cpp ${dir}/src/cache_file.cpp ${dir}/src/pipeline_cache.cpp
         ${dir}/src/crash_report.cpp ${dir}/src/quit_request.cpp ${dir}/src/start_mark.cpp ${dir}/src/fsr/fsr_constants.cpp)
     target_include_directories(qilin_host_${game} PUBLIC ${dir}/include PRIVATE ${dir}/src ${QILIN_THIRD_PARTY}/fsr1 ${QILIN_THIRD_PARTY}/smaa)
+    # The runtime's path helpers (image.cpp).
+    if(EXISTS ${dir}/../recomp/runtime/path.hpp)
+        target_include_directories(qilin_host_${game} PRIVATE ${dir}/../recomp/runtime)
+    else()
+        target_include_directories(qilin_host_${game} PRIVATE ${dir}/../runtime/include)
+    endif()
     target_compile_definitions(qilin_host_${game} PUBLIC QILIN_APP="${game}" QILIN_APP_TITLE="${title}")
     if(arg_DATA_BESIDE)
         target_compile_definitions(qilin_host_${game} PRIVATE QILIN_DATA_BESIDE)
