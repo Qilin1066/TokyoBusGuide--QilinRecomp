@@ -9,6 +9,9 @@
 #pragma once
 
 #include <volk.h>
+#if defined(__APPLE__)
+#include <vulkan/vulkan_beta.h>  // VK_KHR_portability_subset
+#endif
 
 #include <cstdint>
 #include <functional>
@@ -98,10 +101,17 @@ struct Gpu {
     bool dynamic_blend = false, dynamic_logic = false;
     // Anisotropic texture filtering: the most the device allows, or 1 without it.
     float max_anisotropy = 1.0f;
+    // Whether a sampler's LOD bias has an effect. Metal's samplers have none (VK_KHR_portability_subset's
+    // samplerMipLodBias): the shader adds it there.
+    bool sampler_lod_bias = true;
     // Stores and atomics in fragment shaders (the renderer's per-pixel lists), where the device has them.
     bool fragment_atomics = false;
     // Optional: fragment coverage after early depth/stencil tests, for MSAA transparency lists.
     bool post_depth_coverage = false;
+    // Vulkan through Metal (MoltenVK: a device of the portability subset). A render's area doesn't
+    // limit its multisample resolve there, and an Apple GPU can run a fragment shader for each
+    // sample unasked (the renderer's per-pixel lists). sample_shading: a shader may name its sample.
+    bool portability = false, sample_shading = false;
     // Multisampling: the most samples a pixel the device renders colour,
     // depth and stencil with together (1, 2, 4, 8; every 1.3 device has 4).
     uint32_t max_samples = 1;
