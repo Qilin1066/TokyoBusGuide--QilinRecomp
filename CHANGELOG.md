@@ -9,6 +9,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - RecompLauncher shows a disc image of either game that matches Redump's record as verified, and knows both games' saves.
 
 ### Fixed
+- Files of up to 100 MB that earlier versions could leave in the data folder, when the game ended while it saved its compiled shaders, are removed.
 
 - Sound on a device of a low rate, above all a Bluetooth headset whose microphone is in use, no longer has false notes
   and hiss in it: what such a device can't play came back mirrored, as loud as it was. On every other device the sound
