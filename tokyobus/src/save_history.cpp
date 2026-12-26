@@ -2,6 +2,7 @@
 #include "save_history.hpp"
 #include "file_time.hpp"
 
+#include <stdexcept>
 #include <utility>
 #include <cstdint>
 #include <charconv>
@@ -375,6 +376,8 @@ bool read_restore_selection(const fs::path& data, const fs::path& request, fs::p
         backup = (data / kHistory / qilin::native_path(relative)).make_preferred();
     } catch (const std::system_error& e) {
         return fail(error, "cannot decode the restore request path", e.code());
+    } catch (const std::runtime_error&) {  // (libc++, which the downloads have, throws this)
+        return fail(error, "cannot decode the restore request path");
     }
     return true;
 }
