@@ -21,6 +21,10 @@ public class SDLActivity extends android.app.Activity {
     protected String getMainSharedObject() { return ""; }
     protected String[] getArguments() { return new String[0]; }
     protected static Thread mSDLThread;
+    protected static android.view.SurfaceView mSurface;
+    protected boolean onUnhandledMessage(int command, Object value) { return false; }
+    public static native void nativeSetScreenResolution(int width, int height, int deviceWidth, int deviceHeight, float density, float rate);
+    public static native void onNativeResize();
     public static native void nativeSetenv(String name, String value);
     public static native void nativeSendQuit();
 }
