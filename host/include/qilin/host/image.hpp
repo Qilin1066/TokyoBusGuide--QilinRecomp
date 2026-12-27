@@ -1,5 +1,5 @@
-// PNG files of RGBA8 pictures (SDL's own reader and writer, SDL 3.4): the
-// texture packs' files.
+// PNG files of RGBA8 pictures : the texture packs' files. Written by png_write.cpp;
+// read by png_read.cpp, and by SDL's reader what that leaves (palettes, 16 bits, interlaced).
 #pragma once
 
 #include <cstdint>

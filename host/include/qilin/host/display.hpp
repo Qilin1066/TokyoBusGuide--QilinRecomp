@@ -108,6 +108,18 @@ public:
     // joins again by pressing a button).
     std::string player_controller(unsigned player) const;
     unsigned controllers_connected() const;
+    // Every controller open, as it is now, for a page that tests them: the buttons as SDL has them (none taken by the
+    // menu left out), the sticks (y down) and triggers without a dead zone; all at rest while another window has the
+    // focus. `player`: its place, or -1; `battery`: in percent, or -1 where it has none or doesn't say.
+    struct Controller {
+        std::string name;
+        int player = -1;
+        uint32_t buttons = 0;
+        float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
+        int battery = -1;
+        bool charging = false, rumbles = false;
+    };
+    std::vector<Controller> controllers() const;
     void reset_player_order();
     // Just before this display goes and another is made in its place (after a lost graphics device): the
     // controllers stay open, each with its id and its player's port, and the next display takes them over.
@@ -181,6 +193,11 @@ public:
     void rumble(float low, float high);
     // On a player's pad (0 the first, as pad_state), 0 (off) to 1 (full), both motors alike.
     void rumble(unsigned player, float strength);
+    // The device's own motor (a phone's), 0 (off) to 1, for a game played with the controls on its screen: as rumble(),
+    // to be called at each poll while it is on. Nothing where there is none. phone_tap: one short knock, for a finger
+    // that came down on a control.
+    void phone_rumble(float strength);
+    void phone_tap();
     void rumble(int player, float strength) { rumble(static_cast<unsigned>(player), strength); }  // (rumble(0, 0.5f))
     // Show a frame of RGBA8 pixels, at `aspect` (displayed width / height);
     // `lines`: the console picture's height in its own pixels (whole
@@ -233,6 +250,11 @@ public:
     void present_again(bool drawn_too = false);
     // The time until the next new picture isn't a frame time (a pause).
     void pause_frame_times();
+    // The cache the pictures' own pipelines (the looks with the player's colours, SMAA, FSR) are made through from now
+    // on, so they are kept with the caller's (null: none). Set it back to null before the cache goes; a lost device
+    // (wait_for_card) forgets it.
+    void set_pipeline_cache(VkPipelineCache cache);
+    VkPipelineCache pipeline_cache() const;
     // Whether FSR 1 can be had here (its passes are compute shaders: post.hpp).
     bool fsr_available() const;
     // The intervals between new pictures presented (present and

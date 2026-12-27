@@ -10,6 +10,7 @@
 // Tokyo Bus Guide's.)
 #include "post.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <span>
@@ -100,6 +101,18 @@ void Post::destroy() {
     *this = Post{};
 }
 
+void Post::release() {
+    if (smaa_idle_ >= 30) {
+        for (Image& im : smaa_images_) im.destroy(*gpu_);
+        smaa_done_ = false;
+        if (tables_uploaded_) tables_.destroy(*gpu_);  // (on the GPU since the first picture)
+    }
+    if (fsr_idle_ >= 30) {
+        for (Image& im : fsr_images_) im.destroy(*gpu_);
+        fsr_done_ = false;
+    }
+}
+
 // The pool and the samplers, for both.
 void Post::make_shared() {
     const Gpu& gpu = *gpu_;
@@ -185,7 +198,7 @@ void Post::make_smaa() {
         info.pColorBlendState = &cb;
         info.pDynamicState = &dyn;
         info.layout = smaa_layout_;
-        check(vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, 1, &info, nullptr, &smaa_pipelines_[pass]), "vkCreateGraphicsPipelines");
+        check(vkCreateGraphicsPipelines(gpu.device, cache_, 1, &info, nullptr, &smaa_pipelines_[pass]), "vkCreateGraphicsPipelines");
         for (const auto& s : stages) vkDestroyShaderModule(gpu.device, s.module, nullptr);
     }
     const VkDescriptorSetLayout layouts[3] = {smaa_set_layout_, smaa_set_layout_, smaa_set_layout_};
@@ -232,7 +245,7 @@ void Post::make_fsr() {
         ci.stage.module = module(gpu, code[i]);
         ci.stage.pName = "main";
         ci.layout = fsr_layout_;
-        check(vkCreateComputePipelines(gpu.device, VK_NULL_HANDLE, 1, &ci, nullptr, &fsr_pipelines_[i]), "vkCreateComputePipelines");
+        check(vkCreateComputePipelines(gpu.device, cache_, 1, &ci, nullptr, &fsr_pipelines_[i]), "vkCreateComputePipelines");
         vkDestroyShaderModule(gpu.device, ci.stage.module, nullptr);
     }
     const VkDescriptorSetLayout layouts[2] = {fsr_set_layout_, fsr_set_layout_};
@@ -280,6 +293,7 @@ Post::Result Post::prepare(VkImageView source, uint64_t revision, uint32_t w, ui
         smaa_done_ = fsr_done_ = false;
     }
     sharpness_ = sharpness;
+    smaa_idle_ = smaa ? 0u : std::min(smaa_idle_ + 1, 1000u), fsr_idle_ = fsr ? 0u : std::min(fsr_idle_ + 1, 1000u);
     // (Switched off and on again: tried again.)
     if (!smaa) smaa_refused_ = {};
     if (!fsr) fsr_refused_ = {};

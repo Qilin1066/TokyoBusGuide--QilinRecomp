@@ -213,6 +213,7 @@ void AudioOut::adopt_stream(SDL_AudioStream* replacement) {
         device_frames_ = static_cast<size_t>(std::llround(double(piece) * double(rate_) / double(card.freq)));
     }
     band_limit_.set(rate_, device_rate_);
+    shaper_.set_rate(rate_);
     band_limit_.reset();
     last_pull_.store(0, std::memory_order_relaxed);
     base_target_ms_ = std::max(kTargetMs, 2.0 * device_period_ms_ + 10.0);
@@ -360,6 +361,7 @@ void AudioOut::follow_device_period() {
     }
     device_rate_ = device_rate;
     band_limit_.set(rate_, device_rate_);
+    shaper_.set_rate(rate_);
     if (frames == device_frames_ && period == device_period_ms_) return;
     const size_t queued = queue_.size();
     device_period_ms_ = period;
@@ -443,6 +445,18 @@ bool AudioOut::give(SDL_AudioStream* stream, const int16_t* lr, size_t frames) {
         band_limit_.process(lr, limited_.data(), frames);
         lr = limited_.data();
     }
+    if (const unsigned shape = shape_.load(std::memory_order_relaxed); shape != applied_shape_) {
+        applied_shape_ = shape;
+        shaper_.set({.mono = (shape & 256u) != 0, .night = (shape & 512u) != 0, .balance = int(shape & 255u) - 100});
+    }
+    if (!shaper_.idle()) {
+        if (lr != limited_.data()) {
+            limited_.resize(std::max(limited_.size(), frames * 2));
+            std::copy_n(lr, frames * 2, limited_.data());
+        }
+        shaper_.process(limited_.data(), frames);
+        lr = limited_.data();
+    }
     return SDL_PutAudioStreamData(stream, lr, static_cast<int>(frames * 4));
 }
 
@@ -512,6 +526,7 @@ bool AudioOut::set_stream_rate(unsigned rate) {
     ratio_ppm_.store(1000000, std::memory_order_relaxed);
     rate_ = rate;
     band_limit_.set(rate_, device_rate_);
+    shaper_.set_rate(rate_);
     device_frames_ = static_cast<size_t>(std::llround(device_period_ms_ * double(rate) / 1000.0));
     last_pull_.store(0, std::memory_order_relaxed);
     queue_.clear();
@@ -565,6 +580,10 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
     pushes_.fetch_add(1, std::memory_order_relaxed);
     uint32_t m = max_us_.load(std::memory_order_relaxed);
     while (us > m && !max_us_.compare_exchange_weak(m, us, std::memory_order_relaxed)) {}
+}
+
+void AudioOut::set_shape(const AudioShape& s) {
+    shape_.store(unsigned(std::clamp(s.balance, -100, 100) + 100) | (s.mono ? 256u : 0u) | (s.night ? 512u : 0u), std::memory_order_relaxed);
 }
 
 void AudioOut::set_volume(unsigned percent, bool muted) {

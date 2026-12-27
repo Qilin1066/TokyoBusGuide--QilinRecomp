@@ -813,15 +813,24 @@ uint32_t Gpu::memory_type(uint32_t bits, VkMemoryPropertyFlags want) const {
 
 namespace {
 
-// A buffer of `size` with its memory of the type `pick` chooses, bound and (if host visible) mapped whole.
-Buffer make_buffer(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage,
-                   uint32_t (*pick)(const Gpu&, uint32_t allowed, const void* arg), const void* arg) {
-    Buffer b;
+// A buffer of `size` with its memory of the type `pick` chooses, bound and (if host visible) mapped whole: VK_SUCCESS,
+// or the first call that failed (`what`), with what was made before it given back.
+VkResult make_buffer(Buffer& b, const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage,
+                     uint32_t (*pick)(const Gpu&, uint32_t allowed, const void* arg), const void* arg, const char*& what) {
+    b = {};
     b.size = size;
+    const auto failed = [&](VkResult r, const char* call) {
+        b.destroy(gpu);
+        what = call;
+        return r;
+    };
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = size;
     bci.usage = usage;
-    check(vkCreateBuffer(gpu.device, &bci, nullptr, &b.buffer), "vkCreateBuffer");
+    if (const VkResult r = vkCreateBuffer(gpu.device, &bci, nullptr, &b.buffer); r != VK_SUCCESS) {
+        b.buffer = VK_NULL_HANDLE;
+        return failed(r, "vkCreateBuffer");
+    }
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(gpu.device, b.buffer, &req);
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
@@ -831,10 +840,22 @@ Buffer make_buffer(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage,
     b.allocated = req.size;
     b.coherent = (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
     b.cached = (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
-    check(vkAllocateMemory(gpu.device, &mai, nullptr, &b.memory), "vkAllocateMemory");
-    check(vkBindBufferMemory(gpu.device, b.buffer, b.memory, 0), "vkBindBufferMemory");
+    if (const VkResult r = vkAllocateMemory(gpu.device, &mai, nullptr, &b.memory); r != VK_SUCCESS) {
+        b.memory = VK_NULL_HANDLE;
+        return failed(r, "vkAllocateMemory");
+    }
+    if (const VkResult r = vkBindBufferMemory(gpu.device, b.buffer, b.memory, 0); r != VK_SUCCESS) return failed(r, "vkBindBufferMemory");
     if (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
-        check(vkMapMemory(gpu.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped), "vkMapMemory");
+        if (const VkResult r = vkMapMemory(gpu.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped); r != VK_SUCCESS)
+            return failed(r, "vkMapMemory");
+    return VK_SUCCESS;
+}
+Buffer make_buffer(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage,
+                   uint32_t (*pick)(const Gpu&, uint32_t allowed, const void* arg), const void* arg) {
+    Buffer b;
+    const char* what = "";
+    const VkResult made = make_buffer(b, gpu, size, usage, pick, arg, what);
+    check(made, what);
     return b;
 }
 
@@ -862,17 +883,20 @@ Buffer Buffer::device_local(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlag
     }, &preferred);
 }
 
+namespace {
+uint32_t readback_type(const Gpu& g, uint32_t allowed, const void*) {
+    // Cached and coherent, else cached (invalidated by hand), else what any device has: coherent.
+    constexpr VkMemoryPropertyFlags visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, cached = VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                                    coherent = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    for (const VkMemoryPropertyFlags want : {visible | cached | coherent, visible | cached})
+        for (uint32_t i = 0; i < g.memory.memoryTypeCount; ++i)
+            if ((allowed & (1u << i)) && (g.memory.memoryTypes[i].propertyFlags & want) == want) return i;
+    return g.memory_type(allowed, visible | coherent);
+}
+}  // namespace
+
 Buffer Buffer::readback(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage) {
-    return make_buffer(gpu, size, usage, [](const Gpu& g, uint32_t allowed, const void*) {
-        // Cached and coherent, else cached (invalidated by hand), else what any device has: coherent.
-        constexpr VkMemoryPropertyFlags visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-                                        cached = VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
-                                        coherent = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        for (const VkMemoryPropertyFlags want : {visible | cached | coherent, visible | cached})
-            for (uint32_t i = 0; i < g.memory.memoryTypeCount; ++i)
-                if ((allowed & (1u << i)) && (g.memory.memoryTypes[i].propertyFlags & want) == want) return i;
-        return g.memory_type(allowed, visible | coherent);
-    }, nullptr);
+    return make_buffer(gpu, size, usage, readback_type, nullptr);
 }
 
 void Buffer::invalidate(const Gpu& gpu, VkDeviceSize offset, VkDeviceSize bytes) const {
@@ -999,6 +1023,16 @@ bool Image::try_create(Image& out, const Gpu& gpu, uint32_t width, uint32_t heig
     if ((r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_TOO_MANY_OBJECTS) && !gone()) return false;
     check(r, what);
     return true;
+}
+
+Buffer Buffer::try_readback(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage) {
+    Buffer b;
+    const char* what = "";
+    const VkResult r = refused_for_test() ? VK_ERROR_OUT_OF_DEVICE_MEMORY : make_buffer(b, gpu, size, usage, readback_type, nullptr, what);
+    if ((r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_TOO_MANY_OBJECTS ||
+         r == VK_ERROR_MEMORY_MAP_FAILED) && !gone()) return {};
+    check(r, what);
+    return b;
 }
 
 void Image::refuse_for_test(int after, int count) {

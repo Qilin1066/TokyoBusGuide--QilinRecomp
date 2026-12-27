@@ -193,6 +193,9 @@ struct Buffer {
     // For the GPU to write and the CPU to read back: mapped, host-cached where the device has it (coherent if it can
     // be, else not: invalidate), else plain coherent memory.
     static Buffer readback(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage);
+    // The same, for a picture the game can go on without (a screenshot's): an empty buffer where the device has no
+    // memory for it.
+    static Buffer try_readback(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage);
     // [offset, offset + bytes) made visible to the CPU after the GPU wrote it and the CPU waited for that (with a
     // HOST_READ barrier): nothing for coherent memory; whole nonCoherentAtomSize atoms otherwise.
     void invalidate(const Gpu& gpu, VkDeviceSize offset, VkDeviceSize bytes) const;

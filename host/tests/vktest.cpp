@@ -3,12 +3,15 @@
 // Then the look, the scaling, the second picture, SMAA and FSR 1, and what a
 // paused picture keeps. Exit 77 (skipped) where there's no Vulkan 1.3 device;
 // with QILIN_REQUIRE_GRAPHICS set (CI under Xvfb and Mesa) that is a failure.
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -46,10 +49,10 @@ bool png_file() {
               w == 2 && h == 2 && decoded == std::vector<uint32_t>(pixels, pixels + 4);
 #if defined(_WIN32)
     // A folder with half a UTF-16 pair in its name, which Windows allows and UTF-8 can't spell: SDL can't
-    // open what is in it. The picture is refused in words, where the name ended the program.
+    // open what is in it, the runtime's own reader can. One that is missing is refused in words.
     const auto odd = directory / fs::path(L"half-\xD83D");
     passed &= fs::create_directory(odd) && fs::copy_file(path, odd / "picture.png") &&
-              !qilin::host::load_png(odd / "picture.png", w, h, decoded, error) && !error.empty() &&
+              qilin::host::load_png(odd / "picture.png", w, h, decoded, error) && decoded == std::vector<uint32_t>(pixels, pixels + 4) &&
               !qilin::host::load_png(odd / "none.png", w, h, decoded, error) &&
               error.find("half-\xEF\xBF\xBD") != std::string::npos && w == 2 && h == 2;
     std::error_code gone;
@@ -507,6 +510,85 @@ int main() {
         const std::vector<uint8_t> shown = d.read_back();
         make(d.take_present_stats().uploads == 1 && std::any_of(shown.begin(), shown.end(), [](uint8_t v) { return v == 200; }),
              "a submission refused for want of memory is tried again");
+    }
+    // The player's colours: as worked out from colours_of, whichever pass draws the picture; and a plain grey stays grey
+    // whatever the aid.
+    {
+        using qilin::host::ColourAid;
+        qilin::host::Display t(o);
+        std::vector<uint8_t> flat(64 * 36 * 4);
+        for (size_t i = 0; i < flat.size(); i += 4) flat[i] = 180, flat[i + 1] = 90, flat[i + 2] = 40, flat[i + 3] = 255;
+        const struct {
+            uint8_t bright, contrast, gamma, saturation;
+            ColourAid aid;
+        } wishes[] = {{100, 100, 100, 100, ColourAid::none}, {120, 80, 140, 100, ColourAid::none}, {100, 100, 100, 0, ColourAid::none},
+                      {90, 120, 80, 150, ColourAid::protan}, {100, 100, 100, 100, ColourAid::deutan}, {100, 100, 100, 100, ColourAid::tritan}};
+        for (const auto& wish : wishes)
+            for (int way = 0; way < 6; ++way) {  // the picture's own size, larger, smaller (the area filter), a CRT, SMAA, FSR
+                pic = qilin::host::Picture{};
+                pic.scaling = qilin::host::Scaling::stretch;
+                pic.look = way == 3 ? qilin::host::Look::crt : qilin::host::Look::plain;
+                pic.scanlines = pic.mask = 0;
+                pic.smaa = way == 4, pic.fsr = way == 5;
+                const uint32_t w = way == 1 || way == 5 ? 32 : 64, h = way == 1 || way == 5 ? 18 : 36;
+                qilin::host::Display::Options half = o;
+                half.width = 32, half.height = 18;
+                std::unique_ptr<qilin::host::Display> smaller;
+                if (way == 2) smaller = std::make_unique<qilin::host::Display>(half);
+                qilin::host::Display& on = smaller ? *smaller : t;
+                on.set_picture(pic);
+                on.present(w, h, flat.data(), 16.0f / 9.0f, h);
+                const std::vector<uint8_t> plain = on.read_back();
+                pic.brightness = wish.bright, pic.contrast = wish.contrast, pic.gamma = wish.gamma, pic.saturation = wish.saturation;
+                pic.colour_aid = wish.aid;
+                on.set_picture(pic);
+                on.present(w, h, flat.data(), 16.0f / 9.0f, h);
+                const std::vector<uint8_t> s = on.read_back();
+                const qilin::host::Colours want = qilin::host::colours_of(pic);
+                const size_t at_middle = (size_t{smaller ? 9u : 18u} * (smaller ? 32u : 64u) + 16u) * 4;
+                for (size_t i = 0; i < 3; ++i) {
+                    float v = want.rows[i][3];
+                    for (size_t j = 0; j < 3; ++j) v += want.rows[i][j] * float(plain[at_middle + j]) / 255.0f;
+                    const float out = want.any ? std::pow(std::clamp(v, 0.0f, 1.0f), want.power) * 255.0f : float(plain[at_middle + i]);
+                    if (std::abs(float(s[at_middle + i]) - out) > 1.6f)
+                        std::printf("vktest: colours: way %d, gamma %d, aid %d: %zu is %d, not %.1f\n", way, wish.gamma, int(wish.aid), i,
+                                    s[at_middle + i], double(out)), ++failures;
+                }
+            }
+        for (const ColourAid aid : {ColourAid::protan, ColourAid::deutan, ColourAid::tritan}) {
+            pic = qilin::host::Picture{};
+            pic.colour_aid = aid;
+            for (const auto& row : qilin::host::colours_of(pic).rows)
+                if (std::abs(row[0] + row[1] + row[2] - 1.0f) > 1e-4f) std::puts("vktest: colours: an aid tints greys"), ++failures;
+        }
+    }
+    // SMAA and FSR switched off give their images' memory back after a while, and switched on again draw the same.
+    {
+        qilin::host::Display t(o);
+        std::vector<uint8_t> steps(32 * 18 * 4, 255);
+        for (size_t y = 0; y < 18; ++y)
+            for (size_t x = 0; x < y; ++x) steps[(y * 32 + x) * 4] = steps[(y * 32 + x) * 4 + 1] = 0;
+        pic = qilin::host::Picture{};
+        pic.scaling = qilin::host::Scaling::stretch;
+        const auto shown = [&](bool effects) {
+            pic.smaa = pic.fsr = effects;
+            t.set_picture(pic);
+            t.present(32, 18, steps.data(), 16.0f / 9.0f, 18);
+            return t.read_back();
+        };
+        const std::vector<uint8_t> with = shown(true);
+        std::vector<uint8_t> without;
+        for (int i = 0; i < 40; ++i) without = shown(false);
+        if (with == without) std::puts("vktest: effects: they change nothing here, so the next says little"), ++failures;
+        if (shown(true) != with) std::puts("vktest: effects: another picture after they were off for a while"), ++failures;
+    }
+    // A screenshot's buffer the device has no memory for: none, not the end of the game.
+    {
+        qilin::host::Image::refuse_for_test(0, 1);
+        qilin::host::Buffer none = qilin::host::Buffer::try_readback(d.gpu(), 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        qilin::host::Buffer some = qilin::host::Buffer::try_readback(d.gpu(), 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        if (none.buffer || !some.mapped) std::puts("vktest: a readback buffer refused for want of memory"), ++failures;
+        some.destroy(d.gpu());
     }
     if (!qilin::host::Gpu::overlay_layer("VK_LAYER_VALVE_steam_overlay_64") || qilin::host::Gpu::overlay_layer("VK_LAYER_KHRONOS_validation")) {
         std::puts("vktest: which Vulkan layers are other programs' overlays");

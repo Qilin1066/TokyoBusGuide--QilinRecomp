@@ -24,6 +24,12 @@ public:
     void destroy();
     // FSR's passes are compute shaders: not on a device whose queue has none.
     bool fsr_available() const { return compute_; }
+    // The driver's cache the effects' pipelines are made through (null: none), so a later run needn't compile them.
+    void set_pipeline_cache(VkPipelineCache cache) { cache_ = cache; }
+    // An effect that has been off for a while (30 pictures) still holds its images: release() gives their memory
+    // back. With nothing of ours in flight on the GPU.
+    bool wants_release() const { return (smaa_images_[0].image && smaa_idle_ >= 30) || (fsr_images_[0].image && fsr_idle_ >= 30); }
+    void release();
     bool fsr_upscales(uint32_t w, uint32_t h, uint32_t out_w, uint32_t out_h) const;
 
     struct Result {
@@ -57,6 +63,8 @@ private:
 
     const Gpu* gpu_ = nullptr;
     bool compute_ = false;
+    VkPipelineCache cache_ = VK_NULL_HANDLE;
+    unsigned smaa_idle_ = 0, fsr_idle_ = 0;  // the pictures since each was last asked for
     VkSampler linear_ = VK_NULL_HANDLE, nearest_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     // SMAA: edges, blending weights, the result.

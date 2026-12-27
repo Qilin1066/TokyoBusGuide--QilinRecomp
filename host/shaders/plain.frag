@@ -16,10 +16,8 @@ void main() {
     // The frame's pixels per window pixel, across and down (uv runs 0..1 over the picture's place).
     const vec2 size = vec2(textureSize(frame, 0));
     const vec2 texels = abs(vec2(dFdx(uv.x), dFdy(uv.y))) * size;
-    // (A hair over 1 is still 1:1: the derivatives round, and the average of one tap blurred a picture shown
-    // at its own size through the power curve and back.)
-    if (texels.x <= 1.001 && texels.y <= 1.001) {
-        colour = vec4(textureLod(frame, uv, 0.0).rgb, 1.0);
+    if (texels.x <= 1.001 && texels.y <= 1.001) {  // (at one for one the derivatives are only nearly 1)
+        colour = shown(textureLod(frame, uv, 0.0).rgb);
         return;
     }
     // n taps a side, each at the centre of an equal share of the pixel's footprint (at most 8: an
@@ -30,5 +28,5 @@ void main() {
     vec3 sum = vec3(0.0);
     for (int y = 0; y < n.y; ++y)
         for (int x = 0; x < n.x; ++x) sum += pow(textureLod(frame, first + step_ * vec2(x, y), 0.0).rgb, vec3(2.2));
-    colour = vec4(pow(sum / float(n.x * n.y), vec3(1.0 / 2.2)), 1.0);
+    colour = shown(pow(sum / float(n.x * n.y), vec3(1.0 / 2.2)));
 }

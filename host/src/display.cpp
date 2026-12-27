@@ -35,6 +35,7 @@
 #include <thread>
 #include <utility>
 
+#include "phone_rumble.hpp"
 #include "post.hpp"
 #include "qilin/host/analog.hpp"
 #include "qilin/host/app_front.hpp"
@@ -156,7 +157,9 @@ void need_format(const Gpu& gpu, VkFormat f, VkFormatFeatureFlags want, const ch
 struct Push {
     float lines[2];
     float scanlines, mask;
+    float rows[3][4], power;  // the player's colours (post/grade.glsl)
 };
+static_assert(sizeof(Push) == 68);
 
 VkShaderModule module(const Gpu& gpu, const uint32_t* words, size_t bytes) {
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -620,7 +623,9 @@ struct Display::Impl {
     unsigned deadzone = 25;  // the sticks' (set_stick_deadzone)
     float gyro[3] = {};      // rad/s
     bool gyro_ready = false;
+    PhoneRumble phone_motor{say};
     bool gameplay_release_pending = false;
+    Uint64 release_since = 0;  // when the wait began that is going on (0: not yet)
     bool moved = false;
     float mouse_x = 0, mouse_y = 0;  // window pixels
     float mouse_dx = 0, mouse_dy = 0;  // moved since the last poll, window pixels
@@ -661,7 +666,9 @@ struct Display::Impl {
     VkDescriptorPool dpool = VK_NULL_HANDLE;
     VkSampler linear = VK_NULL_HANDLE, nearest = VK_NULL_HANDLE;
     VkFormat pipeline_format = VK_FORMAT_UNDEFINED;
-    VkPipeline pipelines[2] = {};  // by Look
+    VkPipeline pipelines[4] = {};  // by Look, then those with the player's colours (Picture::brightness and the rest)
+    Colours colours;               // colours_of(picture)
+    VkPipelineCache pipeline_cache = VK_NULL_HANDLE;  // (set_pipeline_cache)
     Post post;  // SMAA and FSR 1 before the look, when the settings ask (post.hpp)
 
     // What was shown last (present_again): any picture, and the last uploaded one. frame and frame2 hold what was
@@ -677,6 +684,7 @@ struct Display::Impl {
     Rect inset{};
     FrameTimes times;
     std::string mode_note;  // what fullscreen chose, and why (even_mode)
+    SDL_DisplayID mode_display = 0;  // the display it was chosen for (0: not full screen)
     std::chrono::steady_clock::time_point last_new{};  // when the last new picture was presented
     bool counting = false;                            // last_new is set
     void count_new(std::chrono::steady_clock::time_point now) {  // a new picture was presented
@@ -758,6 +766,9 @@ struct Display::Impl {
         if (format == pipeline_format) return;
         destroy_pipelines();
         pipeline_format = format;
+        for (unsigned which = 0; which < 2; ++which) pipelines[which] = build_pipeline(format, which, false);
+    }
+    VkPipeline build_pipeline(VkFormat format, unsigned which, bool graded) {
         VkPipelineShaderStageCreateInfo stages[2]{{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
                                                   {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -798,11 +809,20 @@ struct Display::Impl {
         pci.pColorBlendState = &cb;
         pci.pDynamicState = &ds;
         pci.layout = layout;
-        const VkShaderModule frags[2] = {plain, crt};
-        for (int i = 0; i < 2; ++i) {
-            stages[1].module = frags[i];
-            check(vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, 1, &pci, nullptr, &pipelines[i]), "vkCreateGraphicsPipelines");
-        }
+        stages[1].module = which ? crt : plain;
+        const VkBool32 with_colours = graded ? VK_TRUE : VK_FALSE;  // GRADED (shaders/post/grade.glsl)
+        const VkSpecializationMapEntry entry{0, 0, sizeof with_colours};
+        const VkSpecializationInfo constants{1, &entry, sizeof with_colours, &with_colours};
+        stages[1].pSpecializationInfo = &constants;
+        VkPipeline made = VK_NULL_HANDLE;
+        check(vkCreateGraphicsPipelines(gpu.device, pipeline_cache, 1, &pci, nullptr, &made), "vkCreateGraphicsPipelines");
+        return made;
+    }
+    // A look's, with the player's colours if they are any: those are made when first asked for.
+    VkPipeline look_pipeline(unsigned which) {
+        VkPipeline& p = pipelines[which + (colours.any ? 2u : 0u)];
+        if (!p) p = build_pipeline(pipeline_format, which, colours.any);
+        return p;
     }
 
     void destroy_views() {
@@ -1122,12 +1142,13 @@ struct Display::Impl {
         const VkRect2D whole{{0, 0}, dst_size};
         vkCmdSetViewport(cmd, 0, 1, &vp);
         vkCmdSetScissor(cmd, 0, 1, &whole);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[picture.look == Look::crt ? 1 : 0]);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, look_pipeline(picture.look == Look::crt ? 1 : 0));
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &slot.set, 0, nullptr);
         const uint32_t lines = main.lines;
         const double raster_width = std::round(static_cast<double>(lines) * main.aspect);
-        const Push p{{lines ? static_cast<float>(std::clamp(raster_width, 1.0, double{UINT32_MAX})) : vp.width, lines ? float(lines) : vp.height}, picture.scanlines,
-                     picture.mask};
+        Push p{{lines ? static_cast<float>(std::clamp(raster_width, 1.0, double{UINT32_MAX})) : vp.width, lines ? float(lines) : vp.height}, picture.scanlines,
+                     picture.mask, {}, colours.power};
+        for (size_t i = 0; i < 3; ++i) std::copy(colours.rows[i].begin(), colours.rows[i].end(), p.rows[i]);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         inset_bounds = {};
@@ -1137,9 +1158,10 @@ struct Display::Impl {
             if (ivp.width > 0 && ivp.height > 0) {
                 inset_bounds = {ivp.x, ivp.y, ivp.width, ivp.height};
                 vkCmdSetViewport(cmd, 0, 1, &ivp);
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[0]);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, look_pipeline(0));
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &slot.set2, 0, nullptr);
-                const Push q{{ivp.width, ivp.height}, 0, 0};
+                Push q = p;  // (its colours)
+                q.lines[0] = ivp.width, q.lines[1] = ivp.height, q.scanlines = q.mask = 0;
                 vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof q, &q);
                 vkCmdDraw(cmd, 3, 1, 0, 0);
             }
@@ -1297,6 +1319,7 @@ void Display::Impl::let_go_of_card() {
         d.frame2.destroy(d.gpu);
         d.target.destroy(d.gpu);
         d.destroy_pipelines();
+        d.pipeline_cache = VK_NULL_HANDLE;
         d.post.destroy();
         vkDestroySampler(d.gpu.device, d.linear, nullptr);
         vkDestroySampler(d.gpu.device, d.nearest, nullptr);
@@ -1436,7 +1459,7 @@ bool Display::poll() {
     SDL_MouseButtonFlags mouse_pressed = 0;
     for (Impl::Pad& pad : d.pads) pad.pressed = pad.trigger_tap_l = pad.trigger_tap_r = 0;
     const auto clear_focus_input = [&] {
-        d.gameplay_release_pending = true;
+        d.gameplay_release_pending = true, d.release_since = 0;
         mouse_pressed = 0;
         d.buttons = 0, d.moved = false, d.mouse_right = false;
         d.stick_only_dpad = 0;
@@ -1502,6 +1525,10 @@ bool Display::poll() {
             (display_event && e.display.displayID == SDL_GetDisplayForWindow(d.window)))
             d.need_rebuild = true, d.suboptimal_rebuilds = 0;
         if (fullscreen_event) d.fullscreen_changed = true;
+        // Full screen, taken to another display (the system's own shortcut, a display unplugged): the mode is chosen
+        // again for that one, which kept the one before's refresh.
+        if (e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED && d.mode_display && fullscreen())
+            if (const SDL_DisplayID now_on = SDL_GetDisplayForWindow(d.window); now_on && now_on != d.mode_display) d.fullscreen_on(true, now_on);
         if (e.type == SDL_EVENT_JOYSTICK_ADDED && d.options.wheels_as_pads) d.map_wheel(e.jdevice.which);  // (SDL then says it is a gamepad)
         if (e.type == SDL_EVENT_JOYSTICK_ADDED && !SDL_IsGamepad(e.jdevice.which)) list_controllers();  // say why it isn't used
         if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_DID_ENTER_FOREGROUND)
@@ -1727,6 +1754,10 @@ bool Display::poll() {
                             d.left_trigger > 0.10f || d.right_trigger > 0.10f;
         const bool mouse_held_for_release = (mouse_held & (SDL_BUTTON_LMASK | SDL_BUTTON_RMASK)) != 0;
         if (!key_held && !b && !d.mouse_right && !mouse_held_for_release && !d.menu_pad_buttons && !analog) d.gameplay_release_pending = false;
+        // A second and a half at most: a stick that hangs, a pedal that rests half way or a key that sticks held
+        // everything back for good.
+        if (!d.release_since) d.release_since = std::max<Uint64>(SDL_GetTicks(), 1);
+        else if (SDL_GetTicks() - d.release_since > 1500) d.gameplay_release_pending = false;
     }
     return true;
 }
@@ -1776,7 +1807,7 @@ double Display::refresh_rate() const { return window_refresh(impl_->window); }
 bool Display::focused() const { return impl_->has_focus(); }
 bool Display::cursor_hidden() const { return impl_->cursor_idle_hidden || impl_->mouse_captured; }
 void Display::wait_for_gameplay_release() {
-    impl_->gameplay_release_pending = true;
+    impl_->gameplay_release_pending = true, impl_->release_since = 0;
     rumble(false);
 }
 bool Display::gameplay_input_blocked() const { return impl_->gameplay_release_pending; }
@@ -2031,6 +2062,11 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
     // pixels are the point): what the look samples is their result, through the sampler the settings ask for (FSR's
     // smoothly: it is the size it's shown at). The second is always smooth: it is drawn smaller than it is. (The
     // fences were waited for: no set is in use.)
+    // (One switched off a while ago gives its images' memory back: once, with both pictures done.)
+    if (d.post.wants_release()) {
+        for (const Submission& s : d.submissions) wait_fence(d.gpu.device, s.done, "the last picture");
+        d.post.release();
+    }
     const Post::Result fx = d.post.prepare(main.image ? main.view : d.frame.view, main.image ? main.revision : d.upload_revision, main.w,
                                            main.h, d.picture.smaa, want_fsr, placed.extent.width, placed.extent.height, d.picture.sharpness);
     const VkDescriptorImageInfo ii[2]{
@@ -2054,7 +2090,7 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
         readers.swap(d.window_readers);
         const bool rgba_swap = d.swap_format == VK_FORMAT_R8G8B8A8_UNORM || d.swap_format == VK_FORMAT_R8G8B8A8_SRGB;
         if (d.swap_copyable && (bgra || rgba_swap))
-            read_buf = Buffer::readback(d.gpu, VkDeviceSize{dst_size.width} * dst_size.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            read_buf = Buffer::try_readback(d.gpu, VkDeviceSize{dst_size.width} * dst_size.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     }
 
     VkResult presented = VK_SUCCESS;
@@ -2269,6 +2305,50 @@ void Display::present_again(bool drawn_too) {
     }
 }
 
+void Display::set_pipeline_cache(VkPipelineCache cache) {
+    impl_->pipeline_cache = cache;
+    impl_->post.set_pipeline_cache(cache);
+}
+
+std::vector<Display::Controller> Display::controllers() const {
+    std::vector<Controller> all;
+    const Impl& d = *impl_;
+    for (const Impl::Pad& pad : d.pads) {
+        Controller c;
+        const char* const name = SDL_GetGamepadName(pad.pad);
+        c.name = name ? name : "a controller";
+        for (unsigned place = 0; place < Impl::kPlaces; ++place)
+            if (d.at_place(place) == &pad) c.player = int(place);
+        if (focused()) {
+            for (const auto& m : kGamepadButtons)
+                if (SDL_GetGamepadButton(pad.pad, m.sdl)) c.buttons |= m.bit;
+            const auto axis = [&](SDL_GamepadAxis a) { return std::clamp(float(SDL_GetGamepadAxis(pad.pad, a)) / 32767.0f, -1.0f, 1.0f); };
+            c.lx = axis(SDL_GAMEPAD_AXIS_LEFTX), c.ly = axis(SDL_GAMEPAD_AXIS_LEFTY);
+            c.rx = axis(SDL_GAMEPAD_AXIS_RIGHTX), c.ry = axis(SDL_GAMEPAD_AXIS_RIGHTY);
+            c.lt = std::max(axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER), 0.0f), c.rt = std::max(axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), 0.0f);
+        }
+        int percent = -1;
+        const SDL_PowerState power = SDL_GetGamepadPowerInfo(pad.pad, &percent);
+        c.battery = power == SDL_POWERSTATE_ON_BATTERY || power == SDL_POWERSTATE_CHARGING || power == SDL_POWERSTATE_CHARGED ? percent : -1;
+        c.charging = power == SDL_POWERSTATE_CHARGING;
+        const SDL_PropertiesID can = SDL_GetGamepadProperties(pad.pad);
+        c.rumbles = SDL_GetBooleanProperty(can, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
+        all.push_back(std::move(c));
+    }
+    return all;
+}
+
+void Display::phone_rumble(float strength) {
+    Impl& d = *impl_;
+    if (!d.window || !focused() || !std::isfinite(strength)) strength = 0.0f;
+    const auto level = Uint16(std::lround(std::clamp(strength, 0.0f, 1.0f) * 65535.0f));
+    d.phone_motor.update(SDL_GetTicks(), level, level);
+}
+
+void Display::phone_tap() {
+    if (impl_->window && focused()) impl_->phone_motor.tap(SDL_GetTicks());
+}
+
 void Display::pause_frame_times() { impl_->counting = false; }
 
 Gpu& Display::gpu() { return impl_->gpu; }
@@ -2334,7 +2414,9 @@ void Display::set_picture(const Picture& p) {
     impl_->picture.scanlines = strength(p.scanlines, defaults.scanlines);
     impl_->picture.mask = strength(p.mask, defaults.mask);
     impl_->picture.sharpness = strength(p.sharpness, defaults.sharpness);
+    impl_->colours = colours_of(p);
 }
+VkPipelineCache Display::pipeline_cache() const { return impl_->pipeline_cache; }
 const Picture& Display::picture() const { return impl_->picture; }
 bool Display::fsr_available() const { return impl_->post.fsr_available(); }
 
@@ -2395,6 +2477,7 @@ void Display::Impl::fullscreen_on(bool on, SDL_DisplayID display) {
     std::string why;
     const SDL_DisplayMode* mode = on ? even_mode(display, picture, why) : nullptr;
     mode_note = why;
+    mode_display = on ? display : 0;
     // nullptr: borderless, at the desktop's mode. A refusal (no such mode
     // any more, a compositor's) leaves the window as it was: said, in the
     // log and under the menu's setting, rather than nothing happening.

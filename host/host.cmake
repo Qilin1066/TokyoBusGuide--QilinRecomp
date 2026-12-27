@@ -176,8 +176,8 @@ function(qilin_host_library game title)
     cmake_parse_arguments(PARSE_ARGV 2 arg "DATA_BESIDE" "" "")
     set(dir ${QILIN_HOST_DIR})
     add_library(qilin_host_${game} STATIC ${dir}/src/vulkan.cpp ${dir}/src/display.cpp ${dir}/src/post.cpp ${dir}/src/audio.cpp
-        ${dir}/src/paths.cpp ${dir}/src/image.cpp ${dir}/src/capture.cpp ${dir}/src/cache_file.cpp ${dir}/src/pipeline_cache.cpp
-        ${dir}/src/crash_report.cpp ${dir}/src/quit_request.cpp ${dir}/src/start_mark.cpp ${dir}/src/thread_priority_desktop.cpp ${dir}/src/fsr/fsr_constants.cpp)
+        ${dir}/src/paths.cpp ${dir}/src/image.cpp ${dir}/src/png_read.cpp ${dir}/src/png_write.cpp ${dir}/src/capture.cpp ${dir}/src/cache_file.cpp ${dir}/src/pipeline_cache.cpp
+        ${dir}/src/crash_report.cpp ${dir}/src/quit_request.cpp ${dir}/src/start_mark.cpp ${dir}/src/heat.cpp ${dir}/src/thread_priority_desktop.cpp ${dir}/src/fsr/fsr_constants.cpp)
     target_include_directories(qilin_host_${game} PUBLIC ${dir}/include PRIVATE ${dir}/src ${QILIN_THIRD_PARTY}/fsr1 ${QILIN_THIRD_PARTY}/smaa)
     # The runtime's path helpers (image.cpp).
     if(EXISTS ${dir}/../recomp/runtime/path.hpp)
@@ -265,14 +265,19 @@ function(qilin_host_tests game)
 
     # A capture's files, the PNG and tar writers (capture.cpp), read back by an
     # independent reading of each format (from Ridge Racer 7's and Mario Kart: Double Dash!!'s).
-    add_executable(qilin_capture_test ${dir}/tests/capture_test.cpp ${dir}/src/capture.cpp)
+    add_executable(qilin_capture_test ${dir}/tests/capture_test.cpp ${dir}/src/capture.cpp ${dir}/src/png_write.cpp)
     target_include_directories(qilin_capture_test PRIVATE ${dir}/include)
     target_link_libraries(qilin_capture_test PRIVATE qilin_warnings)
     add_test(NAME qilin_capture_test COMMAND qilin_capture_test)
 
+    # PNG files read and written: every filter as SDL's reader has it, damaged files, whole or not at all.
+    add_executable(qilin_image_test ${dir}/tests/image_test.cpp)
+    target_link_libraries(qilin_image_test PRIVATE qilin_host_${game} SDL3::SDL3-static qilin_warnings)
+    add_test(NAME qilin_image_test COMMAND qilin_image_test)
+
     # No window, no GPU: the frame times, the picture's layout, the sticks' dead zone, the rumble's retries, the menu's Back+Start shortcut.
-    # The layout made for a wheel; where the window goes, devices' names, pictures that don't arrive, the sound's cushion, Linux's input devices, the app leaving the front.
-    foreach(name frame_times layout analog rumble menu_shortcut wheel window_place window_watch app_front)
+    # The sound's mono, balance and night mode. The layout made for a wheel; where the window goes, devices' names, pictures that don't arrive, the sound's cushion, Linux's input devices, the app leaving the front.
+    foreach(name audio_shape frame_times layout analog rumble menu_shortcut wheel window_place window_watch app_front)
         add_executable(qilin_${name}_test ${dir}/tests/${name}_test.cpp)
         target_include_directories(qilin_${name}_test PRIVATE ${dir}/include)
         target_link_libraries(qilin_${name}_test PRIVATE qilin_warnings)
