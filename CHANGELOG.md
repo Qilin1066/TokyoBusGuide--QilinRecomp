@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
 ### Added
 
 - The settings menu and the hint at the start call a controller's buttons by the names on your controller: View and Menu, Create and Options, Cross or Circle, instead of an Xbox 360 controller's.
@@ -59,11 +61,6 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Leftover files of up to 100 MB in the data folder, from a game that ended while it saved its compiled shaders, are removed.
 - A `gamecontrollerdb.txt` saved in Windows' Notepad is read in full. One saved as "Unicode" gave no layouts, one saved as "UTF-8 with BOM" lost its first.
 - The download has the full licence texts of the Vulkan headers.
-
-## [0.3.1] - 2026-12-25
-
-### Fixed
-
 - The launcher's Update button finishes (launcher 43): the new version was put in place, but the launcher then stayed at "Unpacking and installing..." for good. 0.3.0 still does that when it updates to this version: end it (on Windows with Task Manager; restarting the computer does it too), then start the launcher again, and the new version is there.
 - Windows: a save that a virus scanner or a cloud folder is using at that moment is waited for, two seconds at most,
   where the game was told at once that it can't be read. If it is still in use then, the picture says so, and nothing is
