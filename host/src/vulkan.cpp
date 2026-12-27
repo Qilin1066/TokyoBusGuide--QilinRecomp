@@ -20,6 +20,8 @@
 
 #if defined(QILIN_IOS)
 #include "qilin/host/ios.hpp"
+#elif defined(__ANDROID__)
+#include <dlfcn.h>
 #endif
 
 namespace qilin::host {
@@ -299,12 +301,33 @@ void Gpu::leave_out_overlays() {
 }
 bool Gpu::overlays_left_out() { return g_overlays_left_out; }
 
+namespace {
+#if !defined(QILIN_IOS)
+bool initialize_vulkan() {
+#if defined(__ANDROID__)
+    // GameActivity sets this only after validating the selected driver. SDL opens this same
+    // library for its Android surface calls, including after a surface or device is lost.
+    if (const char* path = std::getenv("QILIN_TURNIP_LOADER"); path && *path) {
+        static const auto get = [path] {
+            void* handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+            return handle ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(handle, "vkGetInstanceProcAddr")) : nullptr;
+        }();
+        if (!get) return false;
+        volkInitializeCustom(get);
+        return vkCreateInstance != nullptr;
+    }
+#endif
+    return volkInitialize() == VK_SUCCESS;
+}
+#endif
+}
+
 Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swapchain,
                 VkSurfaceKHR (*make_surface)(VkInstance, void*), void* surface_arg, VkSurfaceKHR* surface_out) {
 #if defined(QILIN_IOS)
     volkInitializeCustom(moltenvk_loader());  // linked in: nothing to look for
 #else
-    if (volkInitialize() != VK_SUCCESS)
+    if (!initialize_vulkan())
         die("no Vulkan loader was found: install your GPU's Vulkan 1.3 driver (on macOS, MoltenVK)");
 #endif
     if (volkGetInstanceVersion() < VK_API_VERSION_1_3)
@@ -733,7 +756,7 @@ bool Gpu::offered() {
 #if defined(QILIN_IOS)
     return true;  // (linked in)
 #else
-    if (volkInitialize() != VK_SUCCESS) return false;
+    if (!initialize_vulkan()) return false;
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};

@@ -1204,6 +1204,10 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
                                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     } else {
         driver_ahead::begin();  // (loaded while the window is made)
+#if defined(__ANDROID__)
+        if (const char* path = std::getenv("QILIN_TURNIP_LOADER"); path && *path)
+            SDL_SetHintWithPriority(SDL_HINT_VULKAN_LIBRARY, path, SDL_HINT_OVERRIDE);
+#endif
         // Keep discovering hotplug events in the background (the game is often started from
         // a console, which may keep the focus). poll() still suppresses controls and rumble
         // while another window has focus.
@@ -2160,6 +2164,21 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
     d.present_stats.smaa_passes += fx.smaa_pass ? 3u : 0u;
     d.present_stats.fsr_passes += uint32_t(fx.easu_pass) + uint32_t(fx.rcas_pass);
     const bool shown = presented == VK_SUCCESS || presented == VK_SUBOPTIMAL_KHR;
+#if defined(__ANDROID__)
+    if (d.window && shown) {
+        // A selected driver has completed its first present. Leave the marker behind only if
+        // the process never got this far. The launcher then stops repeating that startup.
+        static const bool turnip_started = [] {
+            if (const char* path = std::getenv("QILIN_TURNIP_STARTUP"); path && *path) {
+                if (const char* ready = std::getenv("QILIN_TURNIP_READY"); ready && std::rename(path, ready) == 0)
+                    return true;
+                (void)std::remove(path);
+            }
+            return true;
+        }();
+        (void)turnip_started;
+    }
+#endif
     std::vector<uint8_t> pixels;
     if (read_buf.buffer) {
         wait_fence(d.gpu.device, slot.done, "a picture to be read back");
