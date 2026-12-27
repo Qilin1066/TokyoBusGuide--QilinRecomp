@@ -1364,7 +1364,8 @@ int run(int argc, char** argv) {
         bool mute_held = false, menu_was_open = false;
         // F3's line on what holds the frame rate back, judged a second at a time.
         double judged = -1.0;
-        uint64_t judged_pictures = 0, judged_wait_us = 0;
+        uint64_t judged_pictures = 0, judged_wait_us = 0, judged_missed = 0;
+        int64_t judged_idle_ns = 0;
         double paced_hz = -1.0, pace_checked = -1.0;
         // The newest picture, if there is one not shown yet: true if it was. `attempted_n`: the newest there was.
         const auto show_newest = [&](uint64_t& attempted_n) {
@@ -1660,15 +1661,22 @@ int run(int argc, char** argv) {
                                    paced > 0.0 ? "the display's" : settings.frame_rate == kFrameRateDisplay ? "the console's: the display isn't near 60 Hz" : "the console's");
                 }
             }
-            // (The card's part alone: what the processor has left isn't measured. frame_tools::card_holds_back.)
             if (settings.performance_overlay && !pause_requested()) {
-                if (const uint64_t pictures = g_frames.load(std::memory_order_relaxed), waited = vk.card_wait_us(); judged < 0 || wall - judged >= 1.0) {
-                    if (judged >= 0 && menu.ok())
-                        menu.set_frame_detail(frame_tools::card_holds_back(pictures - judged_pictures, wall - judged, paced_hz > 0 ? paced_hz : kVblankHz,
-                                                                           static_cast<double>(waited - judged_wait_us) / 1e6)
-                                                  ? "The graphics card is at its limit: a lower render resolution helps"
-                                                  : "");
+                if (judged < 0 || wall - judged >= 1.0) {
+                    const uint64_t pictures = g_frames.load(std::memory_order_relaxed), waited = vk.card_wait_us();
+                    const kernel::Stats timing = kernel::stats();
+                    if (judged >= 0 && menu.ok()) {
+                        const auto limit = waited >= judged_wait_us && timing.missed_vblanks >= judged_missed
+                            ? frame_tools::frame_limit(pictures - judged_pictures, wall - judged, paced_hz > 0 ? paced_hz : kVblankHz,
+                                double(waited - judged_wait_us) / 1e6, double(timing.idle_ns - judged_idle_ns) / 1e9,
+                                timing.missed_vblanks - judged_missed)
+                            : frame_tools::FrameLimit::none;
+                        menu.set_frame_detail(limit == frame_tools::FrameLimit::graphics
+                            ? "The graphics card is at its limit: a lower render resolution helps"
+                            : limit == frame_tools::FrameLimit::processor ? "The processor may be limiting the frame rate" : "");
+                    }
                     judged = wall, judged_pictures = pictures, judged_wait_us = waited;
+                    judged_missed = timing.missed_vblanks, judged_idle_ns = timing.idle_ns;
                 }
             } else if (std::exchange(judged, -1.0) >= 0 && menu.ok()) {
                 menu.set_frame_detail("");

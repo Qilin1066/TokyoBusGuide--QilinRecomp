@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- F3 can flag a likely processor bottleneck when vertical blanks are late.
+
 - PNG textures and captures work in long Windows paths.
 - An interrupted memory-card restoration can finish after the staged card has been moved.
 

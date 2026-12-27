@@ -182,8 +182,12 @@ int main() {
         run(5000, 5010, 2, false);
         check(still == 1, "nor is a computer's sleep one");
     }
-    check(!card_holds_back(0, 0, 60, 0) && !card_holds_back(58, 1, 60, 0.9), "as fast as asked, near enough: nothing holds it back");
-    check(card_holds_back(40, 1, 60, 0.3) && !card_holds_back(40, 1, 60, 0.05), "the card is named only where it was waited for");
+    check(frame_limit(0, 0, 60, 0, 0, 0) == FrameLimit::none &&
+          frame_limit(58, 1, 60, .9, 0, 4) == FrameLimit::none, "invalid samples and an on-time display have no diagnosis");
+    check(frame_limit(40, 1, 60, .3, .02, 4) == FrameLimit::graphics, "the GPU wait explains a missed target");
+    check(frame_limit(40, 1, 60, .05, .02, 4) == FrameLimit::processor, "CPU pressure requires missed VBlanks and little idle time");
+    check(frame_limit(30, 1, 60, .05, .02, 0) == FrameLimit::none &&
+          frame_limit(30, 1, 60, .05, .4, 4) == FrameLimit::none, "a slower game or an idle guest does not blame the CPU");
     if (failures) return 1;
     std::printf("frame tools: ok\n");
     return 0;

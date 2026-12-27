@@ -30,12 +30,18 @@ bool seconds(std::string_view text, double& value);
 // Count complete idle ticks without rounding the integer flip count through seconds.
 uint64_t picture_ticks(uint64_t flips, double idle_seconds);
 
-// Whether the graphics card is what holds the frame rate back, for the frame times (F3): fewer pictures composed than
-// the vertical blanks asked for (one in twenty missed is nothing yet), and the GS's thread waited for the card for a
-// sixth of the time or more. (A game slowed by the processor isn't told: its pictures are composed at every blank all
-// the same.)
-constexpr bool card_holds_back(uint64_t pictures, double seconds, double hz, double card_seconds) {
-    return seconds > 0 && double(pictures) < 0.95 * hz * seconds && card_seconds >= 0.15 * seconds;
+enum class FrameLimit { none, graphics, processor };
+
+// GS fences account for GPU stalls. Low idle time only counts as a CPU signal when
+// the emulated VBlank scheduler has missed deadlines too. A game's deliberate
+// half-rate scenes can produce fewer pictures without either of those delays.
+constexpr FrameLimit frame_limit(uint64_t pictures, double seconds, double hz, double card_seconds,
+                                 double idle_seconds, uint64_t missed_vblanks) {
+    if (seconds <= 0 || hz <= 0 || pictures < 2 || double(pictures) >= 0.95 * hz * seconds) return FrameLimit::none;
+    if (card_seconds >= 0.15 * seconds) return FrameLimit::graphics;
+    if (double(missed_vblanks) >= 0.05 * hz * seconds && idle_seconds >= 0 && idle_seconds <= 0.15 * seconds)
+        return FrameLimit::processor;
+    return FrameLimit::none;
 }
 
 // TOKYOBUS_PRESS with events (any '@' in it): comma-separated <control>[=<value>]@<when>, all valid or none taken.
