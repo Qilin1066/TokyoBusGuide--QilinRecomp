@@ -642,7 +642,7 @@ bool apply_save_restore(const fs::path& data, std::string& error) {
         return fail(error, "the prepared memory card staging directory is missing or invalid", ec);
     const auto staged = stage / kCard;
     const auto incoming = fs::symlink_status(staged, ec);
-    if (incoming.type() == fs::file_type::not_found) {
+    if (incoming.type() == fs::file_type::not_found || ec == std::errc::no_such_file_or_directory) {
         const auto live = fs::symlink_status(card, ec);
         if (live.type() == fs::file_type::not_found && fs::is_directory(fs::symlink_status(aside, ec))) {
             if (!settle_swap(card, error)) return false;

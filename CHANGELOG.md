@@ -4,6 +4,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- PNG textures and captures work in long Windows paths.
+- An interrupted memory-card restoration can finish after the staged card has been moved.
+
 ### Added
 
 - A mute switch in the settings menu, and a key or button of your choice for it. The volume stays as it was.
