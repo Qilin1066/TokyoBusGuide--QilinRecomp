@@ -18,6 +18,7 @@
 
 #include "gs_shaders.inc"
 #include "texture_packs.hpp"
+#include "qilin/host/file_writer.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/host/pipeline_cache.hpp"
 #include "qilin/path.hpp"
@@ -232,6 +233,8 @@ struct GsVk::Impl {
     std::map<std::array<int32_t, 33>, VkPipeline> pipes;
     std::filesystem::path pipeline_file;
     std::unique_ptr<qilin::host::PipelineCache> pipeline_cache;  // (made in init, before the first pipeline)
+    size_t cache_kept = 0;       // its size as last read or written (the file writer's thread once saves_posted)
+    bool saves_posted = false;
     uint64_t pipelines_made = 0, pipeline_us = 0, pipeline_worst_us = 0;  // the whole run's (stats are reset)
     // Readbacks (write-backs, read_picture): host-cached memory where the device has it, as the CPU reads every byte
     // of it (uncached memory reads a load at a time). Each use is waited for before the next, so one is enough.
@@ -344,6 +347,21 @@ struct GsVk::Impl {
         check(r, "vkQueueSubmit");
     }
 
+    // Wait for a slot's work, the time counted (card_wait_us).
+    void wait_for_card(VkFence fence) {
+        const auto from = std::chrono::steady_clock::now();
+        qilin::host::wait_fence(gpu.device, fence, "the game's drawing");
+        self.card_wait_us_.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - from).count()),
+                                     std::memory_order_relaxed);
+    }
+
+    // The pipeline cache with what the display and the menu made through it: its size says that it grew.
+    void save_pipelines() {
+        size_t size = 0;
+        if (vkGetPipelineCacheData(gpu.device, pipeline_cache->handle(), &size, nullptr) == VK_SUCCESS && size != cache_kept) pipeline_cache->created();
+        if (pipeline_cache->save()) cache_kept = size;
+    }
+
     // Submit what is recorded; `wait`: until it is done. Moves to the next slot (waiting for its last use).
     void submit(bool wait) {
         end_rendering();
@@ -354,11 +372,11 @@ struct GsVk::Impl {
             s.submitted = true;
             recording = false;
         }
-        if (wait && s.submitted) qilin::host::wait_fence(gpu.device, s.fence, "the game's drawing");
+        if (wait && s.submitted) wait_for_card(s.fence);
         cur = (cur + 1) % kSlots;
         Slot& n = slots[cur];
         if (n.submitted) {
-            qilin::host::wait_fence(gpu.device, n.fence, "the game's drawing");
+            wait_for_card(n.fence);
             n.submitted = false;
         }
         check(vkResetFences(gpu.device, 1, &n.fence), "vkResetFences");
@@ -605,7 +623,9 @@ struct GsVk::Impl {
                                                                 VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
         }
-        pipeline_cache = std::make_unique<qilin::host::PipelineCache>(gpu, pipeline_file);
+        // (Its own writes two seconds after new pipelines came in the middle of play: save_pipelines_soon instead, and the end.)
+        pipeline_cache = std::make_unique<qilin::host::PipelineCache>(gpu, pipeline_file, std::chrono::hours(24));
+        (void)vkGetPipelineCacheData(gpu.device, pipeline_cache->handle(), &cache_kept, nullptr);
         if (!pipeline_file.empty())
             qilin::rt::log("GS (Vulkan): pipeline cache %s: %zu bytes given back to the driver", qilin::utf8_path(pipeline_file).c_str(),
                            pipeline_cache->loaded());
@@ -654,7 +674,9 @@ struct GsVk::Impl {
             qilin::rt::log("GS (Vulkan): %llu pipelines made in %.1f ms in all, the slowest %.1f ms",
                            static_cast<unsigned long long>(pipelines_made), double(pipeline_us) / 1000.0,
                            double(pipeline_worst_us) / 1000.0);
-        pipeline_cache.reset();  // (what is pending written)
+        if (saves_posted) (void)qilin::host::file_writer().wait();
+        save_pipelines();
+        pipeline_cache.reset();
         readback.destroy(gpu);
         for (Slot& s : slots) {
             retire_slot(s);
@@ -2040,7 +2062,14 @@ struct GsVk::Impl {
         flush();
         end_rendering();
         const VkDeviceSize bytes = VkDeviceSize(w) * h * 4;
-        readback_room(bytes);
+        if (readback.size < bytes) {
+            readback.destroy(gpu);
+            readback = Buffer::try_readback(gpu, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            if (!readback.mapped) {  // (no memory for a copy just now: the picture is left out, the game goes on)
+                w = h = 0;
+                return px;
+            }
+        }
         VkBufferImageCopy c{};
         c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         c.imageExtent = {w, h, 1};
@@ -2087,6 +2116,12 @@ std::string GsVk::only_on_card() const {
     return all.empty() ? "nothing" : all;
 }
 size_t GsVk::pipelines_loaded() const { return d_->pipeline_cache->loaded(); }
+VkPipelineCache GsVk::pipeline_cache() const { return d_->pipeline_cache->handle(); }
+void GsVk::save_pipelines_soon() {
+    if (d_->pipeline_file.empty()) return;
+    d_->saves_posted = true;  // (the renderer's end waits for it)
+    qilin::host::file_writer().post([d = d_.get()] { d->save_pipelines(); });
+}
 GsVk::~GsVk() { d_->destroy(); }
 
 void GsVk::draw(const Gs::DrawCall& call, const RendererOptions& options) {

@@ -32,6 +32,7 @@
 #include "menu_widgets.hpp"
 #include "pad_words.hpp"
 #include "pause.hpp"
+#include "qilin/host/analog.hpp"
 #include "qilin/host/capture.hpp"
 #include "qilin/host/file_writer.hpp"
 #include "qilin/host/audio.hpp"
@@ -205,6 +206,7 @@ Menu::Menu(host::Display& display, Settings& settings, std::filesystem::path fol
     ii.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE;
     ii.MinImageCount = std::max(2u, display.swap_image_count());
     ii.ImageCount = ii.MinImageCount;
+    ii.PipelineCache = display.pipeline_cache();  // (kept between runs with the game's)
     ii.UseDynamicRendering = true;
     VkFormat format = display.swap_format();
     if (format != VK_FORMAT_UNDEFINED) {
@@ -326,6 +328,10 @@ void Menu::take_written_files() {
     {
         const std::lock_guard hold(written_->m);
         banner.swap(written_->capture_banner);
+        if (written_->saves_asked == saves_asked_) {
+            if (written_->restore_pending) restore_pending_ = *std::exchange(written_->restore_pending, std::nullopt);
+            if (written_->save_history) save_history_ = *std::exchange(written_->save_history, std::nullopt);
+        }
     }
     if (banner) {
         banner_ = *banner;
@@ -334,9 +340,53 @@ void Menu::take_written_files() {
     }
 }
 
+void Menu::ask_saves(bool history) {
+    qilin::host::file_writer().post([folder = folder_, history, question = ++saves_asked_, mailbox = written_] {
+        const bool pending = save_restore_pending(folder);
+        std::optional<std::vector<SaveBackup>> found;
+        if (history) found = save_backups(folder);
+        const std::lock_guard hold(mailbox->m);
+        mailbox->saves_asked = question, mailbox->restore_pending = pending;
+        if (history) mailbox->save_history = std::move(found);
+    });
+}
+
+void Menu::switch_mute() {
+    if (!ok_) return;
+    s_.muted = !s_.muted;
+    save();
+    notify(s_.muted ? "The sound is off." : "The sound is on.", 2000);
+}
+
+// Whatever the player or the system does keeps the menu lively for a while (its windows settle over a few frames);
+// a stick's or a trigger's trembling about its middle doesn't.
+void Menu::note_activity(const SDL_Event& e) {
+    constexpr uint64_t kLivelyMs = 500;
+    if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION || e.type == SDL_EVENT_JOYSTICK_AXIS_MOTION) {
+        if (e.type != SDL_EVENT_GAMEPAD_AXIS_MOTION) return;
+        const std::pair<uint32_t, uint8_t> axis{e.gaxis.which, e.gaxis.axis};
+        if (std::abs(int(e.gaxis.value)) > 6000) axes_held_.insert(axis);
+        else if (!axes_held_.erase(axis)) return;
+    } else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) {
+        std::erase_if(axes_held_, [&](const auto& axis) { return axis.first == e.gdevice.which; });
+    } else if (e.type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE || e.type == SDL_EVENT_JOYSTICK_UPDATE_COMPLETE || e.type == SDL_EVENT_GAMEPAD_UPDATE_COMPLETE) {
+        return;
+    }
+    active_until_ = SDL_GetTicks() + kLivelyMs;
+}
+
+bool Menu::resting() const {
+    constexpr uint64_t kAgainMs = 250;
+    const uint64_t now = SDL_GetTicks();
+    if (!open_ || !drawn_ || live_ || close_asked_ || quit_ || capture_ >= 0 || wait_release_ || now < rumble_until_ || now < active_until_ || now < touch_try_until_) return false;
+    if (!axes_held_.empty() || display_.buttons_for_binding() != 0) return false;  // (held, it moves on by itself)
+    return now - drawn_at_ < kAgainMs;
+}
+
 bool Menu::handle(const void* event) {
     const SDL_Event& e = *static_cast<const SDL_Event*>(event);
     if (!ok_) return false;
+    note_activity(e);
     if (e.type == SDL_EVENT_LOCALE_CHANGED && s_.menu_language == 0) qilin::text::choose_language(0);
     switch (e.type) {
         case SDL_EVENT_FINGER_DOWN:
@@ -507,7 +557,7 @@ void Menu::place_touch() {
     SDL_Rect safe{};
     if (!SDL_GetWindowSafeArea(window, &safe) || safe.w <= 0 || safe.h <= 0) safe = {0, 0, width, height};
     touch_.place(touch_layout({float(safe.x), float(safe.y), float(safe.w), float(safe.h)}, menu_scale(window), s_.touch_size, s_.touch_left_handed,
-                              touch_shoulders(hooks_.tbg2, pad_layout())));
+                              touch_shoulders(hooks_.tbg2, pad_layout()), s_.touch_places));
 }
 
 bool Menu::update_touch() {
@@ -531,6 +581,7 @@ bool Menu::finger(const SDL_Event& e) {
     const bool down = e.type == SDL_EVENT_FINGER_DOWN;
     if (down) touch_last_ = true;
     if (open_) {
+        if (moving_.on) return move_touch(e, x, y);
         if (peek_) {  // a touch comes back from looking at the picture, and presses nothing in the menu
             if (down) peek_ = false;
             return true;
@@ -556,6 +607,32 @@ bool Menu::finger(const SDL_Event& e) {
         touch_.up(id, e.type == SDL_EVENT_FINGER_UP, now);
     }
     if (touch_.take_settings()) toggle();
+    return true;
+}
+
+// A finger on a control drags it; one that comes down beside them all is done, and the menu comes back.
+bool Menu::move_touch(const SDL_Event& e, float x, float y) {
+    const uint64_t id = e.tfinger.fingerID;
+    if (e.type == SDL_EVENT_FINGER_DOWN) {
+        if (moving_.part != TouchPart::Count) return true;  // (one at a time)
+        place_touch();
+        const TouchPart part = touch_part_at(touch_.layout(), x, y);
+        if (part == TouchPart::Count) moving_ = {}, peek_ = false;
+        else moving_ = {true, part, id, x, y, s_.touch_places[size_t(part)]};
+        return true;
+    }
+    if (moving_.part == TouchPart::Count || id != moving_.finger) return true;
+    if (e.type == SDL_EVENT_FINGER_MOTION) {
+        auto* const window = static_cast<SDL_Window*>(display_.sdl_window());
+        int width = 0, height = 0;
+        SDL_Rect safe{};
+        if (!SDL_GetWindowSize(window, &width, &height)) return true;
+        if (!SDL_GetWindowSafeArea(window, &safe) || safe.w <= 0 || safe.h <= 0) safe = {0, 0, width, height};
+        s_.touch_places[size_t(moving_.part)] = touch_moved(moving_.part, moving_.from, {float(safe.x), float(safe.y), float(safe.w), float(safe.h)},
+                                                            s_.touch_left_handed, x - moving_.x, y - moving_.y);
+    } else {
+        moving_.part = TouchPart::Count;
+    }
     return true;
 }
 
@@ -727,6 +804,15 @@ void Menu::touch_settings() {
     slider("Their size", &s_.touch_size, Settings::kTouchSizeLeast, Settings::kTouchSizeMost);
     slider("How solid they are", &s_.touch_opacity, Settings::kTouchOpacityLeast, 100);
     trying |= ImGui::Checkbox("Left-handed (steer on the right)", &s_.touch_left_handed);
+    if (touch_device_) {
+        ImGui::Checkbox("Feel each press", &s_.touch_feel);
+        ImGui::Checkbox("Rumble on this device when no controller is connected", &s_.phone_rumble);
+    }
+    if (ImGui::Button("Move them")) moving_ = {}, moving_.on = peek_ = true;
+    if (s_.touch_places != TouchPlaces{}) {
+        ImGui::SameLine();
+        if (ImGui::Button("Back to their own places")) s_.touch_places = {}, trying = true;
+    }
     // Shown over the menu while they change.
     const uint64_t now = SDL_GetTicks();
     if (trying) touch_try_until_ = now + 1200;
@@ -739,7 +825,8 @@ void Menu::touch_settings() {
 void Menu::close() {
     if (open_) save();
     if (open_) ImGui::SetWindowFocus(nullptr);
-    open_ = opening_ = peek_ = false;
+    open_ = opening_ = peek_ = live_ = false;
+    moving_ = {};
     menu_touch_.cancel();
     touch_try_until_ = 0;
     preview_input_.clear();
@@ -808,6 +895,9 @@ void Menu::tick() {
                                "it is held at its next",
                                static_cast<unsigned long long>(kPauseWaitMs));
             opening_ = false, open_ = true, hint_ = false;
+            active_until_ = SDL_GetTicks() + 500;
+            history_loaded_ = false;  // (a save since the last visit added a copy)
+            ask_saves(false);
             finger_menu_ = touch_last_ || (touch_device_ && !controller_connected());
             touch_.release();
             focus_next_ = true;  // (see draw: the window is focused at each visit's first frame)
@@ -861,11 +951,14 @@ void Menu::tick() {
         picture = {touch_.layout(), touch_.show(), touch_.stick(), touch_.pressed(), touch_.pad(), touch_.trigger(TouchKey::Brake), touch_.trigger(TouchKey::Gas), s_.touch_opacity};
     if (drawn_ && picture.show != TouchControls::Show::None && picture == touch_drawn_) return;
     touch_drawn_ = picture;
-    if ((touch || touch_try_until_) && !touch_font_) {
+    if ((touch || touch_try_until_ || moving_.on) && !touch_font_) {
         ImFontAtlas* const fonts = ImGui::GetIO().Fonts;
         if (fonts->Fonts.empty()) fonts->AddFontDefault();  // (the menu's stays the first)
         touch_font_ = fonts->AddFontDefaultVector();
     }
+    if (!peek_) moving_ = {};  // (a key or a button came back from it)
+    drawn_at_ = SDL_GetTicks();
+    live_ = false;  // (the pages say so again)
     qilin::text::name_buttons();
     ImGui_ImplVulkan_NewFrame();
     // (Not while a slider is held: the menu's own size, dragged, would move from under the mouse.)
@@ -879,7 +972,13 @@ void Menu::tick() {
         ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
     ImGui::NewFrame();
     menu_finger_scroll();
-    if (touch) draw_touch(ImGui::GetBackgroundDrawList(), touch_.layout(), touch_.show() == TouchControls::Show::All);
+    if (moving_.on) {
+        place_touch();
+        draw_touch(ImGui::GetBackgroundDrawList(), touch_.layout(), true);
+        say_at_foot("##moving", "Drag each control to where you want it. Touch between them when you are done.");
+    } else if (touch) {
+        draw_touch(ImGui::GetBackgroundDrawList(), touch_.layout(), touch_.show() == TouchControls::Show::All);
+    }
     if (open_ && !peek_) draw_menu();
     if (!open_ && hint_) draw_hint();
     if (banner) draw_banner();
@@ -919,6 +1018,11 @@ void Menu::draw_frame_times() {
         ImGui::PlotLines("##ft", recent.data(), int(recent.size()), 0, nullptr, 0.0f, 50.0f, ImVec2(240.0f, 48.0f));
     }
     if (const double hz = display_.refresh_hz(); hz > 0) ImGui::Text("display %.2f Hz", hz);
+    if (!frame_detail_.empty()) {
+        ImGui::PushTextWrapPos(ImGui::GetStyle().WindowPadding.x + std::max(240.0f, 18 * ImGui::GetFontSize()));
+        ImGui::TextUnformatted(frame_detail_.c_str());
+        ImGui::PopTextWrapPos();
+    }
     ImGui::End();
 }
 
@@ -1113,10 +1217,11 @@ void Menu::open_data_folder() {
 bool Menu::take_capture_frame() {
     std::vector<uint8_t> rgba;
     uint32_t w = 0, h = 0;
-    if (!frame_source_ || !frame_source_(rgba, w, h)) return false;
-    std::vector<uint8_t> png = qilin::host::png_rgb(rgba, w, h);  // (empty if the picture doesn't match its size)
-    if (png.empty()) return false;
-    frames_.push_back(std::move(png));
+    if (!frame_source_ || !frame_source_(rgba, w, h) || rgba.empty() || rgba.size() != size_t{w} * h * 4) return false;
+    // Made a PNG on the file writer's thread, before the archive that takes it: this one draws.
+    auto png = std::make_shared<std::vector<uint8_t>>();
+    frames_.push_back(png);
+    qilin::host::file_writer().post([png, w, h, pixels = std::move(rgba)] { *png = qilin::host::png_rgb(pixels, w, h); });
     return true;
 }
 
@@ -1150,7 +1255,7 @@ void Menu::finish_capture(bool exiting) {
         std::filesystem::create_directories(dir, ec);
         qilin::host::TarWriter tar(file);
         for (size_t i = 0; i < pictures.size(); ++i)
-            tar.add(name + "/frame_" + std::to_string(i + 1) + ".png", pictures[i].data(), pictures[i].size());
+            if (!pictures[i]->empty()) tar.add(name + "/frame_" + std::to_string(i + 1) + ".png", pictures[i]->data(), pictures[i]->size());
         tar.add_text(name + "/tokyobus.ini", settings);
         tar.add_text_file(name + "/tokyobus.log", game_log);
         tar.add_text(name + "/info.txt", details);
@@ -1163,32 +1268,21 @@ void Menu::finish_capture(bool exiting) {
 }
 
 // Where F9's capture went, bottom left, for a few seconds.
-void Menu::draw_banner() {
+void Menu::draw_banner() { say_at_foot("##banner", banner_.c_str()); }
+
+void Menu::draw_hint() { say_at_foot("##hint", kHint); }
+
+void Menu::say_at_foot(const char* id, const char* words) const {
     ImVec2 at, size;
     usable_area(static_cast<SDL_Window*>(display_.sdl_window()), at, size);
     const float pad = 12.0f;
     ImGui::SetNextWindowPos(ImVec2(at.x + pad, at.y + size.y - pad), ImGuiCond_Always, ImVec2(0, 1));
     ImGui::SetNextWindowBgAlpha(0.6f);
-    ImGui::Begin("##banner", nullptr,
+    ImGui::Begin(id, nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings);
     ImGui::PushTextWrapPos(std::max(ImGui::GetFontSize() * 10.0f, size.x - 4 * pad));
-    ImGui::TextUnformatted(banner_.c_str());
-    ImGui::PopTextWrapPos();
-    ImGui::End();
-}
-
-void Menu::draw_hint() {
-    ImVec2 at, size;
-    usable_area(static_cast<SDL_Window*>(display_.sdl_window()), at, size);
-    const float pad = 12.0f;
-    ImGui::SetNextWindowPos(ImVec2(at.x + pad, at.y + size.y - pad), ImGuiCond_Always, ImVec2(0, 1));
-    ImGui::SetNextWindowBgAlpha(0.6f);
-    ImGui::Begin("##hint", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
-                     ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings);
-    ImGui::PushTextWrapPos(std::max(ImGui::GetFontSize() * 10.0f, size.x - 4 * pad));
-    ImGui::TextUnformatted(kHint);
+    ImGui::TextUnformatted(words);
     ImGui::PopTextWrapPos();
     ImGui::End();
 }
@@ -1247,6 +1341,7 @@ void Menu::draw_menu() {
             ImGui::EndTabItem();
         }
         if (hooks_.wheel && ImGui::BeginTabItem("Wheel", nullptr, chosen("Wheel"))) {
+            live_ = true;  // (its meters follow the wheel)
             wheel_page(s_.wheel, *hooks_.wheel, hooks_.tbg2);  // (saved when the menu closes)
             ImGui::EndTabItem();
         }
@@ -1254,6 +1349,94 @@ void Menu::draw_menu() {
     }
     select_page_.clear();
     ImGui::End();
+}
+
+// What each controller does just now: its buttons, its sticks and triggers as the game gets them, its battery.
+void Menu::test_controllers() {
+    if (!ImGui::TreeNode("Test the controllers")) return;
+    live_ = true;
+    const std::vector<host::Display::Controller> all = display_.controllers();
+    if (all.empty()) ImGui::TextDisabled("No controller is connected.");
+    for (size_t i = 0; i < all.size(); ++i) {
+        const host::Display::Controller& c = all[i];
+        ImGui::PushID(int(i));
+        ImGui::Bullet();
+        ImGui::TextUnformatted(c.name.c_str());
+        if (c.battery >= 0) ImGui::TextDisabled(c.charging ? "Battery: %d%%, charging" : "Battery: %d%%", c.battery);
+        std::string pressed;
+        for (uint32_t bits = c.buttons; bits; bits &= bits - 1) {
+            const Binding b{Binding::kPad, lowest_bit(bits), {}};
+            if (pad_button_name(b.pad)) pressed += (pressed.empty() ? "" : ", ") + qilin::text::say(binding_label(b));
+        }
+        ImGui::TextUnformatted(pressed.empty() ? "Press its buttons, move its sticks." : pressed.c_str());
+        // The sticks as dots in their circles, with the dead zone they have in the game; the triggers as bars.
+        const float r = ImGui::GetFontSize() * 2, gap = r * 0.5f;
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImDrawList* const to = ImGui::GetWindowDrawList();
+        const ImU32 edge = ImGui::GetColorU32(ImGuiCol_TextDisabled), dot = ImGui::GetColorU32(ImGuiCol_Text);
+        const auto stick = [&](float left, float x, float y) {
+            const ImVec2 middle(at.x + left + r, at.y + r);
+            to->AddCircle(middle, r, edge);
+            to->AddCircleFilled(ImVec2(middle.x + std::clamp(x, -1.0f, 1.0f) * r, middle.y + std::clamp(y, -1.0f, 1.0f) * r), r * 0.15f, dot);
+        };
+        float lx = c.lx, ly = c.ly, rx = c.rx, ry = c.ry;
+        host::stick_deadzone(lx, ly, s_.stick_deadzone), host::stick_deadzone(rx, ry, s_.stick_deadzone);
+        stick(0, lx, ly), stick(2 * r + gap, rx, ry);
+        const auto trigger = [&](float left, float pull) {
+            const float w = r * 0.4f, h = 2 * r;
+            to->AddRectFilled(ImVec2(at.x + left, at.y + h * (1 - std::clamp(pull, 0.0f, 1.0f))), ImVec2(at.x + left + w, at.y + h), dot);
+            to->AddRect(ImVec2(at.x + left, at.y), ImVec2(at.x + left + w, at.y + h), edge);
+        };
+        trigger(4 * r + 2 * gap, c.lt), trigger(4.4f * r + 3 * gap, c.rt);
+        ImGui::Dummy(ImVec2(4.8f * r + 3 * gap, 2 * r));
+        ImGui::PopID();
+    }
+    ImGui::TreePop();
+}
+
+void Menu::picture_colours() {
+    if (!ImGui::TreeNode("Colours")) return;
+    const auto percent = [](const char* label, unsigned& value, int least, int most) {
+        int v = int(value);
+        if (ImGui::SliderInt(label, &v, least, most, "%d%%", ImGuiSliderFlags_AlwaysClamp)) value = unsigned(v);
+    };
+    percent("Brightness", s_.brightness, 50, 150);
+    percent("Contrast", s_.contrast, 50, 150);
+    percent("Gamma (higher: lighter shadows)", s_.gamma, 50, 200);
+    percent("Saturation", s_.saturation, 0, 200);
+    static constexpr const char* kAids[] = {"Off", "Weak red", "Weak green", "Weak blue"};
+    int aid = int(s_.colour_aid);
+    if (ImGui::Combo("Colour blindness aid", &aid, kAids, 4)) s_.colour_aid = host::ColourAid(aid);
+    if (s_.colour_aid != host::ColourAid::none) percent("The aid's strength", s_.colour_aid_strength, 0, 100);
+    if (ImGui::Button("The game's own colours")) {
+        s_.brightness = s_.contrast = s_.gamma = s_.saturation = s_.colour_aid_strength = 100;
+        s_.colour_aid = host::ColourAid::none;
+    }
+    ImGui::TreePop();
+}
+
+void Menu::one_press() {
+    ImGui::SeparatorText("In one press");
+    const auto set = [this](PicturePreset preset) {
+        set_picture_preset(s_, preset);
+        render_changed();
+    };
+    if (ImGui::Button("Light")) set(PicturePreset::light);
+    ImGui::SameLine();
+    if (ImGui::Button("Balanced")) set(PicturePreset::balanced);
+    ImGui::SameLine();
+    if (ImGui::Button("Best")) set(PicturePreset::best);
+    ImGui::SameLine();
+    if (ImGui::Button("Least delay")) {
+        least_delay(s_);
+#if !defined(QILIN_MENU_HANDHELD)
+        if (display_.fullscreen()) {  // (the mode depends on vsync)
+            display_.set_picture(picture_of(s_));
+            display_.set_fullscreen(true);
+        }
+#endif
+    }
+    ImGui::TextDisabled("Light for a weak graphics card, Best for a strong one. Least delay turns vsync off: the picture may tear.");
 }
 
 void Menu::picture_page() {
@@ -1296,6 +1479,8 @@ void Menu::picture_page() {
         }
     }
 #endif
+
+    one_press();
 
     ImGui::SeparatorText("Shape");
     {
@@ -1380,6 +1565,7 @@ void Menu::picture_page() {
     } else {
         ImGui::Checkbox("Smooth", &s_.smooth);
     }
+    picture_colours();
     if (ImGui::Button("Look at the picture")) peek_ = true;
     ImGui::SameLine();
     ImGui::TextDisabled(finger_menu_ ? "(touch the screen to come back)" : "(any key or button comes back)");
@@ -1472,6 +1658,9 @@ void Menu::performance_page() {
     }
     if (!display_.mode_note().empty()) ImGui::TextWrapped("%s", display_.mode_note().c_str());
 #endif
+#if defined(QILIN_MENU_HANDHELD)
+    ImGui::Checkbox("Ease off when the device is hot or saves its battery", &s_.ease_off);
+#endif
     ImGui::SeparatorText("Measuring");
 #if defined(QILIN_MENU_HANDHELD)
     ImGui::Checkbox("Frame rate and frame-time graph", &s_.performance_overlay);
@@ -1519,6 +1708,7 @@ void Menu::play_page() {
         ImGui::SameLine();
         ImGui::TextDisabled("(how far a stick moves before it steers)");
     }
+    test_controllers();
     touch_settings();
     ImGui::SeparatorText("The DualShock 2's controls (a controller's sticks are its sticks)");
     if (ImGui::BeginTable("bindings", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
@@ -1532,6 +1722,13 @@ void Menu::play_page() {
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
                 ImGui::TextDisabled("Keys for the sticks");
+                ImGui::TableNextColumn();
+                ImGui::TableNextColumn();
+            }
+            if (c == kCtlMute) {  // the program's own
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextDisabled("The program's own");
                 ImGui::TableNextColumn();
                 ImGui::TableNextColumn();
             }
@@ -1584,9 +1781,14 @@ void Menu::play_page() {
     ImGui::SeparatorText("Sound");
     int volume = int(s_.volume);
     if (ImGui::SliderInt("Volume", &volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.volume = unsigned(volume);
+    ImGui::Checkbox("Mute", &s_.muted);
+    ImGui::SameLine();
+    ImGui::TextDisabled("(\"Mute the sound\" above can have a key or a button)");
     ImGui::Checkbox("Stereo", &s_.stereo);
     ImGui::SameLine();
     ImGui::TextDisabled("(off: mono)");
+    ImGui::SliderInt("Balance (left, right)", &s_.balance, -100, 100, "%d", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::Checkbox("Night mode (quiet things louder, loud ones held down)", &s_.night_mode);
 #if !defined(QILIN_MENU_HANDHELD)
     ImGui::Checkbox("Mute when another window has the keyboard", &s_.mute_unfocused);
 #endif
@@ -1607,7 +1809,7 @@ void Menu::play_page() {
                        "kept. Restoring one restarts the game; the present card is kept as a copy first, so a restore can be undone.");
     if (ImGui::TreeNode("Previous saves")) {
         // (The button drawn every frame, the first included: it isn't cut short by the first load.)
-        if (ImGui::Button("Refresh previous saves") || !history_loaded_) save_history_ = save_backups(folder_), history_loaded_ = true;
+        if (ImGui::Button("Refresh previous saves") || !history_loaded_) ask_saves(true), history_loaded_ = true;
         if (save_history_.empty()) ImGui::TextDisabled("No previous saves yet.");
         for (size_t i = 0; i < save_history_.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
@@ -1618,7 +1820,7 @@ void Menu::play_page() {
                 qilin::host::file_writer().wait();  // (an earlier save can't land after this one)
                 if (!save_settings(folder_, s_)) restore_note_ = "The settings couldn't be saved: the restore wasn't asked for.";
                 else if (request_save_restore(folder_, save_history_[i].dir, restore_note_)) {
-                    restore_pending_ = true;
+                    restore_pending_ = true, ++saves_asked_;  // (an answer on its way is about before)
                     restart_program(folder_, restore_note_);  // (returns only if it can't: the note says so)
                 }
             }
@@ -1629,7 +1831,7 @@ void Menu::play_page() {
     if (restore_pending_) {
         ImGui::TextUnformatted("A save restore is queued for the next start.");
         if (ImGui::Button("Cancel queued restore") && cancel_save_restore(folder_, restore_note_))
-            restore_pending_ = false;
+            restore_pending_ = false, ++saves_asked_;
     }
     if (!restore_note_.empty()) ImGui::TextWrapped("%s", restore_note_.c_str());
 

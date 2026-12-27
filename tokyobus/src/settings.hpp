@@ -67,6 +67,15 @@ inline constexpr bool kSleepPauses = true;
 // The controls drawn on the screen for fingers: by themselves on a phone or tablet once it is touched with no controller
 // connected, always, or not at all.
 enum class TouchMode : uint8_t { automatic, always, off };
+// What the player can move of them, and how far each is from its own place, in thousandths of the screen's width (away
+// from the edge its side of the controller is at, so that left-handed mirrors it) and height (up).
+enum class TouchPart : uint8_t { Gas, Brake, Buttons, Pad, L2, R2, L1, R1, Start, Select, Settings, Count };
+inline constexpr const char* kTouchPartNames[size_t(TouchPart::Count)] = {"gas", "brake", "buttons", "pad", "l2", "r2", "l1", "r1", "start", "select", "settings"};
+struct TouchOffset {
+    int in = 0, up = 0;
+    bool operator==(const TouchOffset&) const = default;
+};
+using TouchPlaces = std::array<TouchOffset, size_t(TouchPart::Count)>;
 
 // [display] menu_language's names (menu_text.hpp's languages).
 inline constexpr const char* kMenuLanguages[] = {"english", "german", "french", "spanish", "italian"};
@@ -116,6 +125,10 @@ struct Settings {
     bool smaa = false;                // SMAA 1x anti-aliasing
     bool fsr = false;                 // AMD FSR 1 where the picture is shown larger than it's drawn
     unsigned sharpness = 80;          // FSR's sharpening, 0-100
+    // The finished picture's colours, percent: at 100, and with no aid, they are the game's to the bit.
+    unsigned brightness = 100, contrast = 100, gamma = 100, saturation = 100;
+    qilin::host::ColourAid colour_aid = qilin::host::ColourAid::none;  // for eyes that tell red, green or blue apart less well
+    unsigned colour_aid_strength = 100;
     std::string gpu;                  // the graphics device's name (empty: the best one); from the next start
     // [performance]
     unsigned frame_rate = kFrameRateOriginal;
@@ -125,6 +138,7 @@ struct Settings {
     bool match_refresh = true;        // fullscreen: a refresh that's a multiple of 60 Hz when the desktop's isn't
     bool variable_refresh = false;    // a G-Sync/FreeSync/VRR display: no mode switch, no locking to the refresh
     bool performance_overlay = false; // frame rate, lows and the frame-time graph in a corner (F3 switches it)
+    bool ease_off = false;            // a phone or tablet that is hot or saves its battery: the console's pace, no extras on the picture
     // [controls]
     bool rumble = true;               // the DualShock 2's motors on the controller
     unsigned rumble_strength = 100;   // percent
@@ -136,9 +150,15 @@ struct Settings {
     TouchMode touch = TouchMode::automatic;
     unsigned touch_size = 100, touch_opacity = 60;  // percent: its size, and how solid it is
     bool touch_left_handed = false;                 // steered on the right
+    TouchPlaces touch_places{};                     // moved by the player
+    bool touch_feel = false;                        // a short tick of the phone's motor at each press
+    bool phone_rumble = false;                      // with no controller connected, the phone's own motor plays the rumble
     // [sound]
     unsigned volume = 100;            // 0-100
     bool stereo = true;               // false: mono (both sides the same)
+    int balance = 0;                  // -100 (left alone) to 100 (right alone)
+    bool night_mode = false;          // quiet things louder, loud ones held down
+    bool muted = false;               // silent until it is switched back; the volume stays as it is
     bool mute_unfocused = false;      // silent while another window has the keyboard
     std::string sound_device;         // the playback device by its name; empty: the system's default (from the next start)
     // [console]
@@ -170,6 +190,17 @@ Settings parse_settings_keeping_going(const std::string& text, std::vector<std::
 void set_original_display(Settings& s, bool original);
 // The Picture page's settings as a new file has them; the window, the display and the graphics device stay as they are.
 void default_picture(Settings& s);
+// The picture's quality in one step: what a weak, a usual and a strong graphics card manage. The window, the aspect
+// ratio, the look, the colours and the game's pace stay.
+enum class PicturePreset : uint8_t { light, balanced, best };
+void set_picture_preset(Settings& s, PicturePreset preset);
+// A press shows as soon as the computer can: no vsync, at most one frame waiting.
+void least_delay(Settings& s);
+// The settings as they count while a phone or tablet is hot or saves its battery (ease_off).
+Settings eased(const Settings& s);
+// touch_places as the file writes it ("default", or "gas -20 35, pad 0 10"); false for a text that isn't that.
+std::string touch_places_text(const TouchPlaces& places);
+bool parse_touch_places(const std::string& text, TouchPlaces& places);
 // The file's text for the given settings, with comments explaining each part.
 std::string settings_text(const Settings& s);
 // The vertical blanks' pace for frame_rate (Hz): with display, the display's refresh where it is near 60 Hz (59.5 to 60.5,
@@ -186,7 +217,7 @@ const char* game_frame_rate_text(unsigned game_frame_rate);
 // tokyobus.ini.bad, the rest written back, and what was wrong added to `problems` (for the screen) and the log. A file
 // that is there but can't be read at all (another program has it, a failing disk): the defaults, with saving turned
 // off for the run (Settings::save_allowed) so that it isn't overwritten, and said in `problems` and the log. A file that
-// reads whole is kept as tokyobus.ini.last; one a power cut left empty or full of zeros is put aside as
+// reads whole is kept as tokyobus.ini.last; one a power cut left empty, cut short or full of zeros is put aside as
 // tokyobus.ini.damaged and that one read in its place.
 Settings load_settings(const std::filesystem::path& folder, std::vector<std::string>* problems = nullptr);
 // Write it back (through a temporary file, flushed to the disk before it takes the old one's place, so a failure leaves
@@ -251,9 +282,27 @@ struct HostInput {
 // pull and takes its pressure from it; any other input presses its button all the way (pressure 255). A key bound to
 // a stick's direction pushes that stick all the way.
 PadState compose(const ControlTable& t, const HostInput& in);
+// Whether a control is pressed (the program's own too: kCtlMute).
+bool control_pressed(const ControlTable& t, const HostInput& in, Control c);
 
 // The DualShock 2's motors as the host's rumble (Display::rumble(low, high)), with the settings' rumble and strength:
 // `small` the small motor (on or off), `large` the large motor's speed (0-255, as the game sets it).
 void rumble_strengths(const Settings& s, bool small, uint8_t large, float& low, float& high);
+// A motor's strength as it is sent on: a knock is felt for at least 40 ms, however soon the game ends it (one begun and
+// ended between two looks was hardly felt, or not at all).
+class FeltRumble {
+public:
+    static constexpr uint64_t kLeastMs = 40;
+    float next(float asked, uint64_t now_ms) {
+        if (asked > strength_) strength_ = asked, since_ = now_ms;
+        else if (now_ms - since_ >= kLeastMs) strength_ = asked, since_ = now_ms - kLeastMs;
+        return strength_;
+    }
+    void stop() { strength_ = 0, since_ = 0; }
+
+private:
+    float strength_ = 0;
+    uint64_t since_ = 0;
+};
 
 }  // namespace tokyobus

@@ -30,6 +30,14 @@ bool seconds(std::string_view text, double& value);
 // Count complete idle ticks without rounding the integer flip count through seconds.
 uint64_t picture_ticks(uint64_t flips, double idle_seconds);
 
+// Whether the graphics card is what holds the frame rate back, for the frame times (F3): fewer pictures composed than
+// the vertical blanks asked for (one in twenty missed is nothing yet), and the GS's thread waited for the card for a
+// sixth of the time or more. (A game slowed by the processor isn't told: its pictures are composed at every blank all
+// the same.)
+constexpr bool card_holds_back(uint64_t pictures, double seconds, double hz, double card_seconds) {
+    return seconds > 0 && double(pictures) < 0.95 * hz * seconds && card_seconds >= 0.15 * seconds;
+}
+
 // TOKYOBUS_PRESS with events (any '@' in it): comma-separated <control>[=<value>]@<when>, all valid or none taken.
 //   DualShock 2: cross circle square triangle l1 r1 l2 r2 l3 r3 start select up down left right. A bare button is
 //     pressed all the way (255); a pressure-sensitive one (the D-pad, the face buttons, L1 R1 L2 R2) takes =<0-255> for

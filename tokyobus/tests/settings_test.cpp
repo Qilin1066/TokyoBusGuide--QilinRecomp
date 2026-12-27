@@ -42,7 +42,7 @@ bool refused(const std::string& text, const char* line) {
 
 // Key codes for the test: a name's place in this list, or -1.
 constexpr const char* kKeys[] = {"Z", "X", "A", "S", "Q", "W", "1", "2", "C", "V", "Return", "Backspace", "Up", "Down", "Left", "Right",
-                                 "I", "K", "J", "L", "Keypad 8", "Keypad 2", "Keypad 4", "Keypad 6", "Left Shift"};
+                                 "I", "K", "J", "L", "Keypad 8", "Keypad 2", "Keypad 4", "Keypad 6", "Left Shift", "M"};
 int code_of(const std::string& name) {
     for (int i = 0; i < int(std::size(kKeys)); ++i)
         if (name == kKeys[i]) return i;
@@ -203,7 +203,7 @@ int main() {
     std::string error;
     check(parse_settings(text, back, error), ("the defaults don't read back: " + error).c_str());
     check(settings_text(back) == text, "the defaults read back differently");
-    for (unsigned c = 0; c < kControlCount; ++c) check(!d.controls[c].empty(), "a control with no default");
+    for (unsigned c = 0; c < kControlCount; ++c) check(d.controls[c].empty() == (c == kCtlMute), "the DualShock's controls have a default, the program's own has none");
     check(parse_settings("", back, error) && settings_text(back) == text, "an empty file is the defaults");
 
     Settings changed = d;
@@ -224,6 +224,12 @@ int main() {
     changed.stick_deadzone = 10, changed.rumble = false, changed.rumble_strength = 40;
     changed.volume = 35, changed.stereo = false, changed.mute_unfocused = true, changed.sound_device = "Speakers (Realtek(R) Audio)";
     changed.time_zone = -300;
+    changed.brightness = 90, changed.contrast = 120, changed.gamma = 150, changed.saturation = 0;
+    changed.colour_aid = host::ColourAid::deutan, changed.colour_aid_strength = 70, changed.ease_off = true;
+    changed.muted = true, changed.balance = -35, changed.night_mode = true;
+    changed.touch_feel = true, changed.phone_rumble = true;
+    changed.touch_places[size_t(TouchPart::Gas)] = {-20, 35}, changed.touch_places[size_t(TouchPart::Settings)] = {0, -100};
+    changed.controls[kCtlMute] = {{Binding::kKey, 0, "M"}};
     changed.controls[kCtlCross] = {{Binding::kMouse, 0, {}}, {Binding::kKey, 0, "Left Shift"}};
     changed.controls[kCtlR3].clear();
     check(parse_settings(settings_text(changed), back, error), ("changed settings don't read back: " + error).c_str());
@@ -240,6 +246,56 @@ int main() {
     check(back.stick_deadzone == 10 && !back.rumble && back.rumble_strength == 40, "the sticks' dead zone, the rumble");
     check(back.volume == 35 && !back.stereo && back.mute_unfocused && back.sound_device == "Speakers (Realtek(R) Audio)", "the sound");
     check(back.controls[kCtlR3].empty() && back.controls[kCtlCross].size() == 2, "the controls");
+    check(back.brightness == 90 && back.contrast == 120 && back.gamma == 150 && back.saturation == 0 && back.colour_aid == host::ColourAid::deutan &&
+              back.colour_aid_strength == 70 && back.ease_off && !d.ease_off,
+          "the colours, easing off");
+    check(back.muted && back.balance == -35 && back.night_mode && !d.muted && d.balance == 0 && !d.night_mode, "the sound's switch, balance and night mode");
+    check(back.touch_feel && back.phone_rumble && !d.touch_feel && !d.phone_rumble && back.touch_places == changed.touch_places, "the touch controls' feel and places");
+    check(back.controls[kCtlMute] == changed.controls[kCtlMute], "the mute key");
+    {
+        ControlTable t;
+        t.entries[kCtlMute].pad = host::kPadMisc;
+        HostInput in;
+        check(!control_pressed(t, in, kCtlMute), "mute, not pressed");
+        in.buttons = host::kPadMisc;
+        check(control_pressed(t, in, kCtlMute) && compose(t, in) == PadState{}, "mute is the program's own: the game sees nothing of it");
+    }
+    {
+        TouchPlaces p{};
+        check(parse_touch_places("default", p) && p == TouchPlaces{} && touch_places_text(p) == "default", "touch_places: none moved");
+        check(!parse_touch_places("gas 1", p) && !parse_touch_places("horn 1 2", p) && !parse_touch_places("gas 1 2 3", p) && !parse_touch_places("gas 1001 0", p), "touch_places: refused");
+        Settings t;
+        check(!parse_settings("[sound]\nbalance = 101\n", t, error) && !parse_settings("[display]\ngamma = 20\n", t, error) &&
+                  !parse_settings("[display]\ncolour_aid = pink\n", t, error),
+              "out of range");
+    }
+    {
+        const host::Picture p = picture_of(d), q = picture_of(back);
+        check(p.brightness == 100 && p.contrast == 100 && p.gamma == 100 && p.saturation == 100 && p.colour_aid == host::ColourAid::none, "the game's own colours by default");
+        check(q.brightness == 90 && q.gamma == 150 && q.colour_aid == host::ColourAid::deutan && q.colour_aid_strength == 70, "the player's colours reach the display");
+        Settings o = back;
+        set_original_display(o, true);
+        check(picture_of(o).gamma == 100 && picture_of(o).colour_aid == host::ColourAid::deutan, "Original has the game's colours, and keeps the aid");
+        set_original_display(o, false);
+        check(o.gamma == 150 && settings_text(o) == settings_text(back), "and back");
+    }
+    {
+        Settings s = d;
+        set_picture_preset(s, PicturePreset::best);
+        check(s.render_resolution == 0 && s.anisotropy == 16 && s.smaa && !s.fsr && s.game_frame_rate == d.game_frame_rate && s.frame_rate == d.frame_rate, "Best, the game's pace kept");
+        set_picture_preset(s, PicturePreset::light);
+        check(s.render_resolution == 1 && s.anisotropy == 1 && !s.smaa && s.fsr, "Light");
+        least_delay(s);
+        check(!s.vsync && s.low_latency, "Least delay");
+        s.game_frame_rate = kGameFrameRate60, s.frame_rate = kFrameRateDisplay, s.smaa = true;
+        const Settings e = eased(s);
+        check(!e.smaa && !e.fsr && e.frame_rate == kFrameRateOriginal && e.game_frame_rate == kGameFrameRateOriginal, "eased off");
+    }
+    {
+        FeltRumble r;
+        check(r.next(0.5f, 1000) == 0.5f && r.next(0, 1002) == 0.5f && r.next(0, 1039) == 0.5f && r.next(0, 1040) == 0, "a knock is felt for 40 ms");
+        check(r.next(0.2f, 2000) == 0.2f && r.next(0.9f, 2005) == 0.9f && r.next(0.2f, 2010) == 0.9f && r.next(0.2f, 2045) == 0.2f && r.next(0, 2046) == 0, "a stronger one at once; a long one ends when the game says");
+    }
     check(back.time_zone == -300 && d.time_zone == 540, "the console's clock (Japan's by default)");
     {
         const host::Picture p = picture_of(back);
@@ -359,6 +415,16 @@ int main() {
             check(settings_text(load_settings(folder, &said)) == settings_text(changed) && said.size() == 1, "a damaged file: the last start's settings, said");
             check(std::filesystem::file_size(settings_file(folder).string() + ".damaged", ec) == left.size(), "the damaged file is kept aside");
             check(settings_text(load_settings(folder)) == settings_text(changed), "and the file is whole again");
+        }
+        {  // Cut short in the middle of a line: likewise. One that somebody wrote by hand, however short, is as it is.
+            { std::ofstream(settings_file(folder), std::ios::binary) << settings_text(changed).substr(0, settings_text(changed).find("smaa = ") + 6); }
+            std::vector<std::string> said;
+            check(settings_text(load_settings(folder, &said)) == settings_text(changed) && said.size() == 1, "a file cut short: the last start's settings, said");
+            { std::ofstream(settings_file(folder), std::ios::binary) << "[sound]\nvolume = 12"; }
+            said.clear();
+            const Settings own = load_settings(folder, &said);
+            check(own.volume == 12 && !own.fullscreen && said.empty(), "a short file of the player's own is read as it is");
+            check(save_settings(folder, changed) && settings_text(load_settings(folder)) == settings_text(changed), "the changed settings again");
         }
         {   // The picture's settings back to the defaults: nothing else of the player's.
             Settings s = changed;

@@ -28,7 +28,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
+#include <utility>
 
 #include "qilin/host/display.hpp"
 #include "save_history.hpp"
@@ -111,6 +113,14 @@ public:
     uint32_t game_pad_buttons(uint32_t buttons);
     // What the fingers on the controls drawn on the screen press (main.cpp puts it on the game's pad).
     TouchState touch_state() const { return open_ || opening_ ? TouchState{} : touch_.state(); }
+    // One came down on them since the last call (for a tick of the phone's motor).
+    bool take_touch_press() { return touch_.take_press(); }
+    // Open, and nothing in it changing: it needn't be drawn again just now (it is a few times a second all the same).
+    bool resting() const;
+    // The sound off or on again, its volume kept: saved, and said in the corner (the mute key).
+    void switch_mute();
+    // A line under the frame times (F3): what holds them back, or empty.
+    void set_frame_detail(const char* line) { frame_detail_ = line; }
     // F9's capture for a report (captures/capture-<date>-<time>.tar in the data folder: the next frames as PNG, the log,
     // the settings and what the program knows of the machine). `source` gives the game's last picture (RGBA8, its size)
     // or false when there is none yet; the main loop calls frame_shown() after each new one is shown.
@@ -142,6 +152,7 @@ private:
     void play_page();
     void render_changed();
     void draw_hint();
+    void say_at_foot(const char* id, const char* words) const;
     void draw_banner();
     bool key_bound(const char* name) const;
     void screenshot();             // F12: screenshots/ in the data folder
@@ -152,6 +163,13 @@ private:
     void draw_frame_times();
     void begin_capture(int control);
     void end_capture(uint32_t release_buttons);
+    void note_activity(const SDL_Event& e);  // for resting()
+    void test_controllers();
+    void picture_colours();
+    void one_press();
+    bool move_touch(const SDL_Event& e, float x, float y);  // while the controls are being moved
+    // Asked of the disk on the file writer's thread: a drive asleep or a slow network folder doesn't hold the menu.
+    void ask_saves(bool history);
     bool capture_ready();
     void bind(const Binding& b);
     // Fingers: the controller drawn on the screen (touch_controls.hpp), and the menu itself (menu_touch.hpp).
@@ -183,7 +201,7 @@ private:
     // the banner that says where the capture went, until when.
     std::function<bool(std::vector<uint8_t>&, uint32_t&, uint32_t&)> frame_source_;
     unsigned frames_wanted_ = 0;
-    std::vector<std::vector<uint8_t>> frames_;
+    std::vector<std::shared_ptr<std::vector<uint8_t>>> frames_;  // (filled on the file writer's thread)
     uint64_t capture_last_frame_ms_ = 0, capture_last_picture_ms_ = 0, frames_shown_ = 0;
     bool capture_stuck_ = false;
     std::string banner_;
@@ -200,6 +218,7 @@ private:
     std::vector<SaveBackup> save_history_;
     bool history_loaded_ = false;
     bool restore_pending_ = false;
+    unsigned saves_asked_ = 0;  // only the newest answer counts
     std::string restore_note_;
     std::vector<std::string> refused_pads_;  // controllers this account may not read (Linux)
     uint64_t refused_asked_ = 0;
@@ -228,12 +247,29 @@ private:
     bool finger_menu_ = false;      // the menu was opened by one: laid out for fingers until it closes
     bool finger_sized_ = false;     // the style is
     uint64_t touch_try_until_ = 0;  // the controls shown over the menu while their settings change
+    // "Move them": the menu away, and a finger drags each to where the player wants it.
+    struct Moving {
+        bool on = false;
+        TouchPart part = TouchPart::Count;
+        uint64_t finger = 0;
+        float x = 0, y = 0;  // where it came down
+        TouchOffset from;
+    } moving_;
+    // resting(): when something last happened, when it was last drawn, the sticks held away from their middle, and
+    // whether something on the page moves by itself (the controllers' test, the wheel's page).
+    uint64_t active_until_ = 0, drawn_at_ = 0;
+    std::set<std::pair<uint32_t, uint8_t>> axes_held_;
+    bool live_ = false;
+    std::string frame_detail_;
     std::string about_note_;     // said under the About part's buttons
     // Set by the file writer's thread (it may outlive the menu): a settings save failed; F9's banner.
     std::shared_ptr<std::atomic<bool>> settings_failed_ = std::make_shared<std::atomic<bool>>(false);
     struct Written {
         std::mutex m;
         std::optional<std::string> capture_banner;
+        unsigned saves_asked = 0;  // which question the two below answer
+        std::optional<bool> restore_pending;
+        std::optional<std::vector<SaveBackup>> save_history;
     };
     std::shared_ptr<Written> written_ = std::make_shared<Written>();
 };

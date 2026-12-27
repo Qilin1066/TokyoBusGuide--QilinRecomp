@@ -11,6 +11,8 @@
 // Runtime code: no std::format here.
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 #include "pad_state.hpp"
@@ -28,6 +30,42 @@ struct WheelState {
     uint16_t buttons = 0;
     uint8_t extra = 0;
     bool operator==(const WheelState&) const = default;
+};
+
+// After the settings menu, what is held on the wheel stays out of the game until it is let go, each part by itself: a
+// pedal whose rest isn't quite 0, or a button that sticks, held the whole wheel back for good. A pedal counts as let go
+// under a tenth of its way, or once it has moved a quarter of it since; the steering near its middle, once it has moved
+// likewise, and after a second at the most (where the wheel stands is where the bus is steered).
+class WheelRelease {
+public:
+    void hold() { fresh_ = true; }  // the menu is open, or another window has the keyboard
+    // The wheel as the game may have it. `seconds`: since the last call.
+    WheelState pass(WheelState w, float seconds) {
+        if (!w.connected) {
+            fresh_ = false, held_ = WheelState{};
+            steering_ = accelerator_ = brake_ = false;
+            return w;
+        }
+        if (fresh_) fresh_ = false, held_ = w, steering_ = accelerator_ = brake_ = true, waited_ = 0;
+        waited_ += seconds;
+        const auto let_go = [](float now, float then, float rest) { return std::fabs(now) <= rest || std::fabs(now - then) >= 0.25f; };
+        if (let_go(w.steering, held_.steering, 0.15f) || waited_ >= 1.0f) steering_ = false;
+        if (let_go(w.accelerator, held_.accelerator, 0.10f)) accelerator_ = false;
+        if (let_go(w.brake, held_.brake, 0.10f)) brake_ = false;
+        held_.buttons = static_cast<uint16_t>(held_.buttons & w.buttons), held_.extra = static_cast<uint8_t>(held_.extra & w.extra);
+        if (steering_) w.steering = 0;
+        if (accelerator_) w.accelerator = 0;
+        if (brake_) w.brake = 0;
+        w.buttons = static_cast<uint16_t>(w.buttons & ~held_.buttons), w.extra = static_cast<uint8_t>(w.extra & ~held_.extra);
+        return w;
+    }
+    // Whether the steering is still held back (the wheel's motor rests as long).
+    bool steering_held() const { return fresh_ || steering_; }
+
+private:
+    WheelState held_;
+    float waited_ = 0;
+    bool fresh_ = false, steering_ = false, accelerator_ = false, brake_ = false;
 };
 
 // What the game's force effects (tbg2's LGDEV, LgDev::force) ask of the wheel's motor now, in the wheel's own

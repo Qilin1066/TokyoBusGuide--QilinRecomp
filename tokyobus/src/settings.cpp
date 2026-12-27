@@ -8,6 +8,8 @@
 #include <atomic>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
+#include <iterator>
 #include <sstream>
 #include <set>
 
@@ -25,12 +27,12 @@ constexpr const char* kControlNames[kControlCount] = {
     "cross", "circle", "square", "triangle", "l1", "r1", "l2", "r2", "l3", "r3", "start", "select",
     "up", "down", "left", "right",
     "left_stick_up", "left_stick_down", "left_stick_left", "left_stick_right",
-    "right_stick_up", "right_stick_down", "right_stick_left", "right_stick_right"};
+    "right_stick_up", "right_stick_down", "right_stick_left", "right_stick_right", "mute"};
 constexpr const char* kControlLabels[kControlCount] = {
     "Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "L3 (left stick, pressed)", "R3 (right stick, pressed)",
     "START", "SELECT", "D-pad up", "D-pad down", "D-pad left", "D-pad right",
     "Left stick up", "Left stick down", "Left stick left", "Left stick right",
-    "Right stick up", "Right stick down", "Right stick left", "Right stick right"};
+    "Right stick up", "Right stick down", "Right stick left", "Right stick right", "Mute the sound"};
 
 // Each control's button as the DualShock 2 reports it (PadState): its bit, and its place among the pressures (or -1).
 struct Ds2Button {
@@ -43,6 +45,8 @@ constexpr Ds2Button kDs2[kButtonCount] = {
     {kPs2L3, -1}, {kPs2R3, -1}, {kPs2Start, -1}, {kPs2Select, -1},
     {kPs2Up, kPressUp}, {kPs2Down, kPressDown}, {kPs2Left, kPressLeft}, {kPs2Right, kPressRight},
 };
+
+constexpr const char* kColourAids[] = {"off", "red", "green", "blue"};  // (ColourAid's order: protan, deutan, tritan)
 
 struct PadName {
     const char* name;   // in the file
@@ -246,6 +250,57 @@ void default_picture(Settings& s) {
     s.smaa = d.smaa;
     s.fsr = d.fsr;
     s.sharpness = d.sharpness;
+    s.brightness = d.brightness, s.contrast = d.contrast, s.gamma = d.gamma, s.saturation = d.saturation;
+    s.colour_aid = d.colour_aid, s.colour_aid_strength = d.colour_aid_strength;
+    s.ease_off = d.ease_off;
+}
+
+void set_picture_preset(Settings& s, PicturePreset preset) {
+    const bool light = preset == PicturePreset::light, best = preset == PicturePreset::best;
+    s.render_resolution = light ? 1 : best ? 0 : 2;
+    s.anisotropy = light ? 1 : best ? 16 : 4;
+    s.smaa = best;
+    s.fsr = !best;  // (best is drawn as large as the window holds: nothing to scale up)
+}
+
+void least_delay(Settings& s) {
+    s.vsync = false;
+    s.low_latency = true;  // (for when vsync is put back)
+}
+
+Settings eased(const Settings& s) {
+    Settings e = s;
+    e.smaa = e.fsr = false;
+    e.frame_rate = kFrameRateOriginal;
+    e.game_frame_rate = kGameFrameRateOriginal;  // (half the drawing, before the system slows the game itself)
+    return e;
+}
+
+std::string touch_places_text(const TouchPlaces& places) {
+    std::string out;
+    for (size_t i = 0; i < places.size(); ++i)
+        if (places[i] != TouchOffset{})
+            out += (out.empty() ? "" : ", ") + std::string(kTouchPartNames[i]) + " " + std::to_string(places[i].in) + " " + std::to_string(places[i].up);
+    return out.empty() ? "default" : out;
+}
+
+bool parse_touch_places(const std::string& text, TouchPlaces& places) {
+    TouchPlaces read{};
+    if (const std::string v = lower(trim(text)); !v.empty() && v != "default") {
+        std::istringstream items(v);
+        for (std::string item; std::getline(items, item, ',');) {
+            std::istringstream words(item);
+            std::string name, more;
+            TouchOffset at;
+            if (!(words >> name >> at.in >> at.up) || (words >> more) || std::abs(at.in) > 1000 || std::abs(at.up) > 1000) return false;
+            size_t i = 0;
+            while (i < read.size() && name != kTouchPartNames[i]) ++i;
+            if (i == read.size()) return false;
+            read[i] = at;
+        }
+    }
+    places = read;
+    return true;
 }
 
 void set_original_display(Settings& s, bool original) {
@@ -266,6 +321,7 @@ void set_original_display(Settings& s, bool original) {
         s.hud = Settings{}.hud;
         s.hud_placement = "original";
         s.draw_distance = 1;  // (the game's own far plane: a longer one shows what the console never drew)
+        s.brightness = s.contrast = s.gamma = s.saturation = 100;  // (the aid for colour blindness stays: it is for the eye, not the picture)
         return;
     }
     const auto enhanced = std::move(s.enhanced_display);
@@ -283,6 +339,8 @@ void set_original_display(Settings& s, bool original) {
     s.hud = enhanced->hud;
     s.hud_placement = enhanced->hud_placement;
     s.draw_distance = enhanced->draw_distance;
+    s.brightness = enhanced->brightness, s.contrast = enhanced->contrast;
+    s.gamma = enhanced->gamma, s.saturation = enhanced->saturation;
 }
 
 // Expand preset keys from older settings files.
@@ -309,6 +367,10 @@ host::Picture picture_of(const Settings& s) {
     p.low_latency = s.low_latency;
     p.match_refresh = s.match_refresh;
     p.variable_refresh = s.variable_refresh;
+    p.brightness = static_cast<uint8_t>(s.brightness), p.contrast = static_cast<uint8_t>(s.contrast);
+    p.gamma = static_cast<uint8_t>(s.gamma), p.saturation = static_cast<uint8_t>(s.saturation);
+    p.colour_aid = s.colour_aid;
+    p.colour_aid_strength = static_cast<uint8_t>(s.colour_aid_strength);
     return p;
 }
 
@@ -378,7 +440,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         const std::string name = lower(trim(line.substr(0, eq)));
         // (Each of the DualShock's controls is checked by its own below; rumble, rumble_strength and stick_deadzone, as
         // every other section's settings, here: a second line silently winning over the first was a mistake unsaid.)
-        const bool scalar = section != "controls" || name == "stick_deadzone" || name == "rumble" || name == "rumble_strength" || name == "pause_on_disconnect" || name.starts_with("touch_");
+        const bool scalar = section != "controls" || name == "stick_deadzone" || name == "rumble" || name == "rumble_strength" || name == "pause_on_disconnect" || name.starts_with("touch_") || name == "phone_rumble";
         if (!section.empty() && scalar && section != "?" && !scalar_seen.insert(section + "." + name).second)
             return fail("'" + name + "' is set twice");
         if (section.empty()) return fail("'" + name + "' comes before any [section]");
@@ -489,12 +551,25 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.fsr)) return false;
             } else if (name == "sharpness") {
                 if (!number(s.sharpness, 0, 100)) return false;
+            } else if (name == "brightness" || name == "contrast") {
+                if (!number(name == "contrast" ? s.contrast : s.brightness, 50, 150)) return false;
+            } else if (name == "gamma") {
+                if (!number(s.gamma, 50, 200)) return false;
+            } else if (name == "saturation") {
+                if (!number(s.saturation, 0, 200)) return false;
+            } else if (name == "colour_aid") {
+                size_t i = 0;
+                while (i < std::size(kColourAids) && v != kColourAids[i]) ++i;
+                if (i == std::size(kColourAids)) return fail("colour_aid is off, red, green or blue");
+                s.colour_aid = static_cast<host::ColourAid>(i);
+            } else if (name == "colour_aid_strength") {
+                if (!number(s.colour_aid_strength, 0, 100)) return false;
             } else if (name == "gpu") {
                 s.gpu = value;
             } else {
                 return fail("[display] has no '" + name +
                             "' (fullscreen monitor window_width window_height window_x window_y window_maximized menu_size menu_language pause_unfocused pause_asleep scaling smooth look scanlines mask render_resolution aspect_ratio hud "
-                            "hud_placement hud_inset_x hud_inset_y draw_distance anisotropy texture_packs dump_textures smaa fsr sharpness gpu)");
+                            "hud_placement hud_inset_x hud_inset_y draw_distance anisotropy texture_packs dump_textures smaa fsr sharpness brightness contrast gamma saturation colour_aid colour_aid_strength gpu)");
             }
             return true;
         }
@@ -517,8 +592,10 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.variable_refresh)) return false;
             } else if (name == "performance_overlay") {
                 if (!boolean(s.performance_overlay)) return false;
+            } else if (name == "ease_off") {
+                if (!boolean(s.ease_off)) return false;
             } else {
-                return fail("[performance] has no '" + name + "' (frame_rate game_frame_rate vsync low_latency match_refresh variable_refresh performance_overlay)");
+                return fail("[performance] has no '" + name + "' (frame_rate game_frame_rate vsync low_latency match_refresh variable_refresh performance_overlay ease_off)");
             }
             return true;
         }
@@ -527,12 +604,24 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!number(s.volume, 0, 100)) return false;
             } else if (name == "stereo") {
                 if (!boolean(s.stereo)) return false;
+            } else if (name == "muted") {
+                if (!boolean(s.muted)) return false;
+            } else if (name == "night_mode") {
+                if (!boolean(s.night_mode)) return false;
+            } else if (name == "balance") {
+                const bool left = v.starts_with('-');
+                unsigned x = 0;
+                const std::string digits = left ? v.substr(1) : v;
+                bool good = !digits.empty() && digits.size() <= 3;
+                for (char ch : digits) good = good && std::isdigit(static_cast<unsigned char>(ch)), x = x * 10 + unsigned(ch - '0');
+                if (!good || x > 100) return fail("balance is a whole number from -100 to 100");
+                s.balance = left ? -static_cast<int>(x) : static_cast<int>(x);
             } else if (name == "mute_unfocused") {
                 if (!boolean(s.mute_unfocused)) return false;
             } else if (name == "device") {
                 s.sound_device = value;
             } else {
-                return fail("[sound] has no '" + name + "' (volume stereo mute_unfocused device)");
+                return fail("[sound] has no '" + name + "' (volume stereo balance night_mode muted mute_unfocused device)");
             }
             return true;
         }
@@ -573,13 +662,17 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         if (name == "touch_size") return number(s.touch_size, Settings::kTouchSizeLeast, Settings::kTouchSizeMost);
         if (name == "touch_opacity") return number(s.touch_opacity, Settings::kTouchOpacityLeast, 100);
         if (name == "touch_left_handed") return boolean(s.touch_left_handed);
+        if (name == "touch_feel") return boolean(s.touch_feel);
+        if (name == "phone_rumble") return boolean(s.phone_rumble);
+        if (name == "touch_places")
+            return parse_touch_places(value, s.touch_places) || fail("touch_places is default, or a control, how far in and how far up (gas -20 35, pad 0 10)");
         unsigned c = 0;
         while (c < kControlCount && name != kControlNames[c]) ++c;
         if (c == kControlCount)
             return fail("'" + name + "' isn't one of the DualShock 2's controls (cross circle square triangle l1 r1 l2 r2 l3 r3 "
-                        "start select up down left right, left_stick_up/down/left/right, right_stick_up/down/left/right) "
+                        "start select up down left right, left_stick_up/down/left/right, right_stick_up/down/left/right), mute "
                         "or rumble, rumble_strength, pause_on_disconnect, stick_deadzone, touch_controls, touch_size, touch_opacity, "
-                        "touch_left_handed");
+                        "touch_left_handed, touch_places, touch_feel, phone_rumble");
         if (seen[c]) return fail("'" + name + "' is set twice");
         seen[c] = true;
         std::vector<Binding> bindings;  // (the control's own are kept if the line doesn't read)
@@ -723,6 +816,16 @@ std::string settings_text(const Settings& s) {
         "smaa = " + b(s.smaa) + "\n"
         "fsr = " + b(s.fsr) + "\n"
         "sharpness = " + std::to_string(s.sharpness) + "\n"
+        "# The picture's colours, in percent: brightness and contrast 50 to 150, gamma 50 to 200 (higher: lighter\n"
+        "# shadows), saturation 0 (grey) to 200. All at 100 they are the game's own.\n"
+        "brightness = " + std::to_string(s.brightness) + "\n"
+        "contrast = " + std::to_string(s.contrast) + "\n"
+        "gamma = " + std::to_string(s.gamma) + "\n"
+        "saturation = " + std::to_string(s.saturation) + "\n"
+        "# An aid for colour blindness: off, or the colour the eye sees weakly: red, green or blue. What it misses\n"
+        "# goes into colours it tells apart, 0 to 100 percent of it.\n"
+        "colour_aid = " + kColourAids[static_cast<size_t>(s.colour_aid)] + "\n"
+        "colour_aid_strength = " + std::to_string(s.colour_aid_strength) + "\n"
         "# The graphics device, by name (empty: the best one). From the next start.\n"
         "gpu = " + q(s.gpu) + "\n"
         "\n"
@@ -744,6 +847,9 @@ std::string settings_text(const Settings& s) {
         "variable_refresh = " + b(s.variable_refresh) + "\n"
         "# Frame rate, 1% and 0.1% lows and a graph of recent frame times in a corner (F3 switches it).\n"
         "performance_overlay = " + b(s.performance_overlay) + "\n"
+        "# On a phone or tablet that is hot, or told to save its battery: the console's own pace and no anti-aliasing\n"
+        "# or upscaling until that is over.\n"
+        "ease_off = " + b(s.ease_off) + "\n"
         "\n"
         "[controls]\n"
         "# rumble: the DualShock 2's motors on the controller, at rumble_strength percent.\n"
@@ -760,6 +866,13 @@ std::string settings_text(const Settings& s) {
         "touch_size = " + std::to_string(s.touch_size) + "\n"
         "touch_opacity = " + std::to_string(s.touch_opacity) + "\n"
         "touch_left_handed = " + b(s.touch_left_handed) + "\n"
+        "# Where they are: default, or each moved one (gas, brake, buttons, pad, l2, r2, l1, r1, start, select,\n"
+        "# settings) with how far, in thousandths of the screen: away from its edge, then up. The settings menu\n"
+        "# moves them with a finger.\n"
+        "touch_places = " + touch_places_text(s.touch_places) + "\n"
+        "# A short tick of the phone's motor at each press; and, with no controller connected, the rumble on it.\n"
+        "touch_feel = " + b(s.touch_feel) + "\n"
+        "phone_rumble = " + b(s.phone_rumble) + "\n"
         "# The DualShock 2. Each of its controls takes a list of inputs, separated by commas; an empty list\n"
         "# leaves it unused. The settings menu's Controls page sets them by pressing them.\n"
         "#   pad:<button>  a controller's button by an Xbox pad's names: Up Down Left Right A B X Y Start Back\n"
@@ -771,7 +884,7 @@ std::string settings_text(const Settings& s) {
         "# The face buttons are where they sit on the DualShock: cross at the bottom (an Xbox pad's A), circle on\n"
         "# the right (B). A controller's sticks are the DualShock's sticks; the left_stick_ and right_stick_ lines\n"
         "# are keys for them, each pushing its stick all the way. The pressure-sensitive buttons are pressed all\n"
-        "# the way by a button or a key, part way by a trigger.\n";
+        "# the way by a button or a key, part way by a trigger. mute is the program's own: it switches the sound off and on.\n";
     for (unsigned c = 0; c < kControlCount; ++c) {
         t += kControlNames[c];
         t += " =";
@@ -784,6 +897,11 @@ std::string settings_text(const Settings& s) {
          "# (mute_unfocused); and the playback device, by name (empty: the system's default), from the next start.\n"
          "volume = " + std::to_string(s.volume) + "\n"
          "stereo = " + b(s.stereo) + "\n"
+         "# The balance, -100 (left alone) to 100 (right alone); night mode: quiet things louder, loud ones held down;\n"
+         "# muted: silent, the volume kept (the control mute switches it).\n"
+         "balance = " + std::to_string(s.balance) + "\n"
+         "night_mode = " + b(s.night_mode) + "\n"
+         "muted = " + b(s.muted) + "\n"
          "mute_unfocused = " + b(s.mute_unfocused) + "\n"
          "device = " + q(s.sound_device) + "\n"
          "\n"
@@ -903,7 +1021,7 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     bool missing = false;
     if (qilin::settings_io::read_text(file, text, missing)) {
         seen(file, text);
-        // Damaged (a power cut as it was written: nothing in it, or zeros), every setting was at its default, the controls
+        // Damaged (a power cut as it was written: nothing in it, zeros, or only its beginning), every setting was at its default, the controls
         // too: the file as it was at the last good start instead, the damaged one kept aside.
         const auto beside = [&file](const char* ending) {
             std::filesystem::path p = file;
@@ -913,9 +1031,16 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         const auto damaged = [](const std::string& t) {
             return t.find('\0') != std::string::npos || t.find_first_not_of(" \t\r\n") == std::string::npos;
         };
+        // Cut short: it stops in the middle of a line, before the last section, which the good copy has. (A file somebody
+        // wrote by hand, however short, ends its last line, or isn't the beginning of that copy.)
+        const auto cut_short = [](const std::string& t, const std::string& whole) {
+            return t.back() != '\n' && t.find("[wheel]") == std::string::npos && whole.find("[wheel]") != std::string::npos &&
+                   (t.size() >= 4096 || whole.starts_with(t));
+        };
         const std::filesystem::path good = beside(".last");
         bool no_last = false;
-        if (std::string last; damaged(text) && qilin::settings_io::read_text(good, last, no_last) && !damaged(last)) {
+        if (std::string last; (damaged(text) || text.back() != '\n') && qilin::settings_io::read_text(good, last, no_last) &&
+                              !damaged(last) && (damaged(text) || cut_short(text, last))) {
             const bool aside = host::atomic_write(beside(".damaged"), text);
             qilin::rt::log("settings: %s was damaged%s: the settings of the last start are used", name.c_str(),
                            aside ? " (kept beside it, .damaged)" : "");
@@ -996,22 +1121,25 @@ ControlTable control_table(const Settings& s, const std::function<int(const std:
     return t;
 }
 
-PadState compose(const ControlTable& t, const HostInput& in) {
+// How far a control is pressed, 0 to 1.
+static float pressed_by(const ControlTable::Entry& e, const HostInput& in) {
     constexpr uint32_t kTriggers = host::kPadLT | host::kPadRT;
     constexpr float kHeld = 1.0f / 16;
-    // How far each control is pressed, 0 to 1.
-    const auto amount = [&](unsigned c) {
-        const ControlTable::Entry& e = t.entries[c];
-        float pull = 0;
-        if ((e.pad & host::kPadLT) && in.left_trigger > kHeld) pull = std::max(pull, std::min(in.left_trigger, 1.0f));
-        if ((e.pad & host::kPadRT) && in.right_trigger > kHeld) pull = std::max(pull, std::min(in.right_trigger, 1.0f));
-        if (e.pad & in.buttons & ~kTriggers) return 1.0f;
-        if (e.mouse && (in.buttons & host::kPadClick)) return 1.0f;
-        if (in.key_down)
-            for (const int code : e.keys)
-                if (in.key_down(code)) return 1.0f;
-        return pull;
-    };
+    float pull = 0;
+    if ((e.pad & host::kPadLT) && in.left_trigger > kHeld) pull = std::max(pull, std::min(in.left_trigger, 1.0f));
+    if ((e.pad & host::kPadRT) && in.right_trigger > kHeld) pull = std::max(pull, std::min(in.right_trigger, 1.0f));
+    if (e.pad & in.buttons & ~kTriggers) return 1.0f;
+    if (e.mouse && (in.buttons & host::kPadClick)) return 1.0f;
+    if (in.key_down)
+        for (const int code : e.keys)
+            if (in.key_down(code)) return 1.0f;
+    return pull;
+}
+
+bool control_pressed(const ControlTable& t, const HostInput& in, Control c) { return pressed_by(t.entries[c], in) > 0; }
+
+PadState compose(const ControlTable& t, const HostInput& in) {
+    const auto amount = [&](unsigned c) { return pressed_by(t.entries[c], in); };
     PadState pad;
     for (unsigned c = 0; c < kButtonCount; ++c) {
         const float a = amount(c);

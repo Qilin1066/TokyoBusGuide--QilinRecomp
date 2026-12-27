@@ -1,7 +1,9 @@
 // padman (pad.hpp, docs/iop.md for the request layouts as libpad sends them).
 #include "pad.hpp"
 
+#include <algorithm>
 #include <cstring>
+#include <utility>
 
 #include "iop.hpp"
 #include "qilin/rt/report.hpp"
@@ -68,6 +70,15 @@ Rumble Pads::rumble(unsigned port) const {
         else if (p.align[i] == 1) r.large_motor = a[12 + i];
     }
     return r;
+}
+
+static Rumble stronger(const Rumble& a, const Rumble& b) {
+    return {a.small_motor || b.small_motor, std::max(a.large_motor, b.large_motor)};
+}
+
+Rumble Pads::take_rumble(unsigned port) {
+    if (port >= ports_.size()) return {};
+    return stronger(rumble(port), std::exchange(ports_[port].knock, Rumble{}));
 }
 
 void Pads::command(RpcCall& c) {
@@ -187,8 +198,11 @@ void Pads::write(unsigned index) {
 }
 
 void Pads::vsync() {
-    for (unsigned i = 0; i < ports_.size(); ++i)
-        if (ports_[i].open) write(i);
+    for (unsigned i = 0; i < ports_.size(); ++i) {
+        if (!ports_[i].open) continue;
+        ports_[i].knock = stronger(ports_[i].knock, rumble(i));
+        write(i);
+    }
 }
 
 }  // namespace tokyobus::iop

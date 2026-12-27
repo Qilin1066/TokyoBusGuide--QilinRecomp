@@ -27,6 +27,7 @@ public:
         return {p.pulls, p.underruns, p.short_frames};
     }
     void set_volume(unsigned percent, bool muted) override { out_.set_volume(percent, muted); }
+    void set_shape(int balance, bool night) override { out_.set_shape({false, night, balance}); }  // (mono: the mixer's own)
     void on_mixer_thread() override {
         if (!qilin::host::set_audio_thread_priority(qilin::host::AudioThread::mixer))
             qilin::rt::log("sound: the system refused the mixer's thread a higher priority; it runs at the usual one");

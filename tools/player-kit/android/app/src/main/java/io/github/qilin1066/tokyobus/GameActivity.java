@@ -1,7 +1,9 @@
 package io.github.qilin1066.tokyobus;
 
+import android.app.GameManager;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
+import android.os.PowerManager;
 import android.view.Display;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -51,6 +53,14 @@ public final class GameActivity extends SDLActivity {
 
     @Override protected String[] getArguments() {
         return new String[] { LauncherActivity.discFile(this, game()).getAbsolutePath() };
+    }
+
+    // Whether the player saves the battery: Android's battery saver, or its game dashboard's "Battery saver" for this game.
+    // Asked by the game (host/src/heat.cpp).
+    public boolean savesPower() {
+        PowerManager power = getSystemService(PowerManager.class);
+        GameManager games = getSystemService(GameManager.class);
+        return power != null && power.isPowerSaveMode() || games != null && games.getGameMode() == GameManager.GAME_MODE_BATTERY;
     }
 
     // The game's word (main.cpp): the pictures a second it shows, 0 for as many as the screen does. The screen's own rate

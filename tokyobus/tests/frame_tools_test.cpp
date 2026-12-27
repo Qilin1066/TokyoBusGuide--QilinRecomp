@@ -182,6 +182,8 @@ int main() {
         run(5000, 5010, 2, false);
         check(still == 1, "nor is a computer's sleep one");
     }
+    check(!card_holds_back(0, 0, 60, 0) && !card_holds_back(58, 1, 60, 0.9), "as fast as asked, near enough: nothing holds it back");
+    check(card_holds_back(40, 1, 60, 0.3) && !card_holds_back(40, 1, 60, 0.05), "the card is named only where it was waited for");
     if (failures) return 1;
     std::printf("frame tools: ok\n");
     return 0;

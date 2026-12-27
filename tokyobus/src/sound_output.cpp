@@ -61,6 +61,7 @@ public:
         return s;
     }
     void set_volume(unsigned percent, bool muted) override { s_->volume = percent, s_->muted = muted; }
+    void set_shape(int balance, bool night) override { s_->balance = balance, s_->night = night; }
 
 private:
     // The card takes `pull` frames at a time by the clock.
@@ -99,10 +100,13 @@ std::unique_ptr<AudioSink> make_null_sink(std::shared_ptr<NullSinkState> state, 
     return std::make_unique<NullSink>(std::move(state), std::max<size_t>(pull, 1));
 }
 
-OutputSettings output_settings(const Settings& s) { return {std::min(s.volume, 100u), s.stereo, s.mute_unfocused}; }
+OutputSettings output_settings(const Settings& s) {
+    return {std::min(s.volume, 100u), s.stereo, s.mute_unfocused, s.muted, std::clamp(s.balance, -100, 100), s.night_mode};
+}
 
 SoundOutput::SoundOutput(Source source, std::unique_ptr<AudioSink> sink, OutputSettings s)
-    : source_(std::move(source)), sink_(std::move(sink)), volume_(s.volume), stereo_(s.stereo), mute_unfocused_(s.mute_unfocused) {
+    : source_(std::move(source)), sink_(std::move(sink)), volume_(s.volume), stereo_(s.stereo), mute_unfocused_(s.mute_unfocused),
+      muted_(s.muted), night_(s.night), balance_(s.balance) {
     if (!sink_) qilin::rt::fatal("sound: the mixer was given no output");
     // A system short of threads or memory for a moment: tried again a few times, 20 ms apart and longer. The sound
     // modules' timers run in the mixer, so the game can't go on without it (tbg2 waits for its sound driver for
@@ -141,6 +145,8 @@ void SoundOutput::set_settings(const OutputSettings& s) {
     volume_ = std::min(s.volume, 100u);
     stereo_ = s.stereo;
     mute_unfocused_ = s.mute_unfocused;
+    muted_ = s.muted, night_ = s.night;
+    balance_ = std::clamp(s.balance, -100, 100);
 }
 
 void SoundOutput::run() {
@@ -155,7 +161,8 @@ void SoundOutput::run() {
                    kRate, kBlock, pull, config.target_frames, config.target_frames * 1000.0 / kRate);
     std::array<int16_t, kBlock * 2> block{};
     unsigned volume = ~0u;
-    bool muted = false, prime = true;
+    bool muted = false, prime = true, night = false;
+    int balance = 0;
     qilin::host::AudioCushion cushion;  // (more kept queued while the card keeps running dry)
     int cushion_ms = 0;
     pacer.reset(now_ns());
@@ -183,8 +190,11 @@ void SoundOutput::run() {
             continue;
         }
         const unsigned v = volume_.load(std::memory_order_relaxed);
-        const bool m = mute_unfocused_.load(std::memory_order_relaxed) && !focused_.load(std::memory_order_relaxed);
+        const bool m = muted_.load(std::memory_order_relaxed) || (mute_unfocused_.load(std::memory_order_relaxed) && !focused_.load(std::memory_order_relaxed));
         if (v != volume || m != muted) volume = v, muted = m, sink_->set_volume(volume, muted);
+        const int b = balance_.load(std::memory_order_relaxed);
+        const bool at_night = night_.load(std::memory_order_relaxed);
+        if (b != balance || at_night != night) balance = b, night = at_night, sink_->set_shape(balance, night);
         if (times) {
             // (TOKYOBUS_IOP_TIMES: a block that took 3 ms or more to make, the sound lock's wait included.)
             const auto t0 = Clock::now();

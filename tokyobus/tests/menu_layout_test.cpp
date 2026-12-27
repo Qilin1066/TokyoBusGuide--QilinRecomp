@@ -44,6 +44,12 @@ void Display::move_to(const std::string&) {}
 bool Display::fullscreen() const { return true; }
 void Display::set_fullscreen(bool) {}
 void Display::set_picture(const Picture&) {}
+VkPipelineCache Display::pipeline_cache() const { return VK_NULL_HANDLE; }
+std::vector<Display::Controller> Display::controllers() const {
+    Controller c;
+    c.name = "PlayStation DualSense Wireless Controller", c.player = 0, c.buttons = 0x7FFFFF, c.lx = 0.5f, c.rt = 1, c.battery = 80, c.charging = true;
+    return {c, c};
+}
 }  // namespace qilin::host
 
 namespace tokyobus {
@@ -142,6 +148,8 @@ struct MenuLayoutTest {
         page("the hint", {}, &Menu::draw_hint);
         menu.notify("tokyobus.ini: 2 lines didn't read and went back to the default (the old file is tokyobus.ini.bad):\n  line 3: vsync is true or false\n  Settings changes won't be saved this run.", 60000);
         page("a notice", {}, &Menu::draw_banner);
+        menu.notify("Drag each control to where you want it. Touch between them when you are done.", 60000);
+        page("the controls being moved", {}, &Menu::draw_banner);
         page("Picture", {});
         page("Picture, back to the defaults", [] {
             auto& bars = ::ImGui::GetCurrentContext()->TabBars;
@@ -153,10 +161,16 @@ struct MenuLayoutTest {
         asked("the picture");
         s.look = qilin::host::Look::crt, s.fsr = true, s.hud_placement = "custom", s.gpu = "AMD Radeon RX 9070 XT";
         page("Picture, a television", {});
+        page("Picture, its colours", press_on(0, "Colours"));
+        s.colour_aid = qilin::host::ColourAid::deutan;
+        page("Picture, its colours with the aid", {});
         page("Performance", tab(1));
         page("Play", tab(2));
         s.touch = TouchMode::always;
         page("Play, the controls on the screen", {});
+        s.touch_places[0] = {-40, 30};
+        page("Play, the controls moved", {});
+        page("Play, the controllers' test", press_on(2, "Test the controllers"));
         page("Play, previous saves", press_on(2, "Previous saves"));
         s.wheel.enabled = true, s.wheel.angle_source = "moza";
         page("Wheel", tab(3));

@@ -1505,6 +1505,11 @@ static void test_output() {
     }));
     out.set_focused(true);
     CHECK(settles([&] { return !state->muted; }));
+    CHECK(state->balance == 0 && !state->night);
+    out.set_settings({50, true, false, true, -40, true});  // muted by the player, the volume kept; the balance and night mode
+    CHECK(settles([&] { return state->muted && state->volume == 50 && state->balance == -40 && state->night && state->last_left == 1000 && state->last_right == 0; }));
+    out.set_settings({50, false, true});
+    CHECK(settles([&] { return !state->muted && state->balance == 0 && !state->night; }));
     tokyobus::request_pause(true);
     CHECK(settles([] { return tokyobus::held_at(tokyobus::HoldPoint::sound); }));
     const uint64_t held = out.blocks();

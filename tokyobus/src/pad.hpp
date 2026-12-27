@@ -37,6 +37,9 @@ public:
     void set_wheel(unsigned port, const WheelState& wheel, const WheelPadMapping& mapping = {});
     void vsync();  // write the EE's buffers
     Rumble rumble(unsigned port) const;
+    // The strongest since the last call: a knock the game began and ended in between is still told, once. (The game
+    // sets its motors as often as once a vertical blank, and is looked at at each.)
+    Rumble take_rumble(unsigned port);
 
     // The EE buffer's layout (as libpad reads it).
     static constexpr uint32_t kHalf = 0x80;
@@ -58,6 +61,7 @@ private:
         bool connected = true;
         WheelState wheel;
         WheelPadMapping wheel_mapping;
+        Rumble knock;  // take_rumble's, since it was last asked
     };
     void command(RpcCall& c);
     void write(unsigned port);

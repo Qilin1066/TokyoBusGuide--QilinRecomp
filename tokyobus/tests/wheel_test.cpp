@@ -28,6 +28,31 @@ void check(bool ok, const char* what, int line) {
 #define CHECK(x) check((x), #x, __LINE__)
 bool near(float a, float b, float eps = 1e-3f) { return std::fabs(a - b) <= eps; }
 
+void test_release() {
+    const WheelState turned{.connected = true, .steering = 0.6f, .accelerator = 1.0f, .brake = 0.12f, .buttons = 0x4001, .extra = 1};
+    WheelRelease r;
+    CHECK(r.pass(turned, 0.01f) == turned);  // (no menu was open)
+    r.hold();
+    WheelState w = r.pass(turned, 0.01f);
+    CHECK(r.steering_held() && w == WheelState{.connected = true});
+    // A pedal that never rests quite at 0 holds nothing else back: the accelerator let go and pressed again counts.
+    w = turned, w.accelerator = 0.05f, w.buttons = 1;
+    w = r.pass(w, 0.01f);
+    CHECK(near(w.accelerator, 0.05f) && w.brake == 0 && w.buttons == 0);
+    w = r.pass(turned, 0.01f);
+    CHECK(near(w.accelerator, 1) && w.brake == 0 && w.buttons == 0x4000 && w.extra == 0 && w.steering == 0);
+    // Pressed on from where it was, it counts too; the steering after a second.
+    w = turned, w.brake = 0.4f;
+    w = r.pass(w, 1.0f);
+    CHECK(near(w.brake, 0.4f) && near(w.steering, 0.6f) && !r.steering_held());
+    // Turned to the middle, the steering is the game's at once; a wheel gone meanwhile holds nothing.
+    r.hold();
+    w = r.pass({.connected = true, .steering = 0.1f}, 0.01f);
+    CHECK(near(w.steering, 0.1f) && !r.steering_held());
+    r.hold();
+    CHECK(r.pass({}, 0.01f) == WheelState{} && r.pass(turned, 0.01f) == turned);
+}
+
 void test_maths() {
     // A 900-degree wheel: full axis is 450 degrees; 540 of them for the game's lock.
     CHECK(near(angle_of_axis(1.0f, 900, 0), 450));
@@ -546,6 +571,7 @@ void test_reconnect() {
 
 int main(int argc, char** argv) {
     test_maths();
+    test_release();
     test_settings();
     test_sdl(argc > 1 ? argv[1] : nullptr);
     test_reconnect();

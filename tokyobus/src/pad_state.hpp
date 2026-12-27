@@ -16,6 +16,7 @@ enum Control : unsigned {
     kCtlUp, kCtlDown, kCtlLeft, kCtlRight,
     kCtlLeftUp, kCtlLeftDown, kCtlLeftLeft, kCtlLeftRight,
     kCtlRightUp, kCtlRightDown, kCtlRightLeft, kCtlRightRight,
+    kCtlMute,  // the program's own: the sound off and on, its volume kept (nothing presses it until the player chooses)
     kControlCount
 };
 inline constexpr unsigned kButtonCount = kCtlLeftUp;  // the controls before the stick directions

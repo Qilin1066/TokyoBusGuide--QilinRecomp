@@ -99,6 +99,7 @@
 #include "qilin/host/picture_rate.hpp"
 #include "qilin/host/crash_report.hpp"
 #include "qilin/host/display.hpp"
+#include "qilin/host/heat.hpp"
 #include "qilin/host/quit_request.hpp"
 #include "qilin/host/screen_rest.hpp"
 #include "qilin/host/start_mark.hpp"
@@ -729,6 +730,25 @@ private:
 
 #if defined(TOKYOBUS_WINDOW)
 // What a report needs of the computer: no names of the player's, no folders.
+// The phone or tablet is hot, or told to save its battery ([performance] ease_off): asked every few seconds.
+#if defined(__ANDROID__) || defined(QILIN_IOS)
+bool ease_off_now() {
+    using clock = std::chrono::steady_clock;
+    static clock::time_point next{};
+    static bool hot = false, saving = false;
+    if (const auto now = clock::now(); now >= next) {
+        next = now + std::chrono::seconds(5);
+        const bool h = qilin::host::hot_after(hot, qilin::host::thermal_status()), s = qilin::host::power_saving();
+        if (h != hot) qilin::rt::log("the device %s", h ? "is hot: the console's own pace and no extras until it has cooled (ease_off)" : "has cooled");
+        if (s != saving) qilin::rt::log("the device %s", s ? "saves its battery: the console's own pace and no extras meanwhile (ease_off)" : "no longer saves its battery");
+        hot = h, saving = s;
+    }
+    return hot || saving;
+}
+#else
+constexpr bool ease_off_now() { return false; }
+#endif
+
 void log_computer(qilin::host::Display& display, const Settings& settings) {
     qilin::rt::log("computer: %s, %d threads, %d MB of memory", SDL_GetPlatform(), SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM());
     std::string layers;
@@ -1199,6 +1219,7 @@ int run(int argc, char** argv) {
             display.set_stick_deadzone(settings.stick_deadzone);
             display.set_queue_lock(&queue);
             GsVk& vk = vk_made.emplace(display.gpu(), gs.local_memory());
+            display.set_pipeline_cache(vk.pipeline_cache());  // (SMAA's, FSR's and the colours' are kept with the game's; the menu's too)
             vk.set_texture_packs(&packs);
             vk.queue_lock = &queue;
             vk.on_present = [&newest, &vk_made](const GsVk::Picture& pic) {
@@ -1247,7 +1268,8 @@ int run(int argc, char** argv) {
             set_hud(gs.options, r);
         };
         hooks.reload_texture_packs = [&packs] { packs.reload(); };
-        hooks.game_frame_rate_changed = [](unsigned choice) { set_game_frame_rate(choice); };
+        bool easing = false;  // [performance] ease_off just now: the settings count as eased() has them
+        hooks.game_frame_rate_changed = [&easing](unsigned choice) { set_game_frame_rate(easing ? kGameFrameRateOriginal : choice); };
         hooks.game_frame_rate_supported = game_frame_rate_supported(game.key);
         hooks.capture_info = [] {
             const kernel::Stats st = kernel::stats();
@@ -1290,9 +1312,10 @@ int run(int argc, char** argv) {
         // the app there, as it may without another word.
         std::unique_lock gs_kept(g_gs_mutex, std::defer_lock);
         bool held_away = false;  // paused for that, and by nothing else
-        const auto away_step = [&menu, &gs_kept, &held_away] {
+        const auto away_step = [&menu, &vk, &gs_kept, &held_away] {
             if (!pause_requested()) request_pause(held_away = true);
             menu.keep_changes();
+            vk.save_pipelines_soon();  // (if they grew)
             if (!qilin::host::settle_writes(std::chrono::seconds(2))) qilin::rt::log("saves: still being written as the app left the front");
             for (int k = 0; !gs_kept.owns_lock() && !gs_kept.try_lock(); ++k) {
                 if (k >= 500) {
@@ -1336,7 +1359,12 @@ int run(int argc, char** argv) {
         double fps_next = fps_every;
         uint64_t frames_logged = 0, vif1_logged = 0, vblanks_logged = 0;
         auto last = std::chrono::steady_clock::now();
-        bool wait_wheel_release = false;
+        WheelRelease wheel_release;
+        FeltRumble felt_low, felt_high;
+        bool mute_held = false, menu_was_open = false;
+        // F3's line on what holds the frame rate back, judged a second at a time.
+        double judged = -1.0;
+        uint64_t judged_pictures = 0, judged_wait_us = 0;
         double paced_hz = -1.0, pace_checked = -1.0;
         // The newest picture, if there is one not shown yet: true if it was. `attempted_n`: the newest there was.
         const auto show_newest = [&](uint64_t& attempted_n) {
@@ -1443,6 +1471,7 @@ int run(int argc, char** argv) {
             display.set_live_resize({});
             display.set_background_step({});
             menu_made.reset();
+            display.set_pipeline_cache(VK_NULL_HANDLE);  // (it goes with the renderer)
             request_pause(true);  // (an open menu ended its own)
             {
                 const std::lock_guard use(shown_use);
@@ -1470,6 +1499,7 @@ int run(int argc, char** argv) {
             draw_with_card();
             menu_made.emplace(display, settings, folder, queue, opt.title, hooks);
             set_steps();
+            judged = -1.0;
             pads_playing = 0;
             held_away = held_unfocused = false;
             settled_at = g_frames.load(std::memory_order_relaxed) + 4;
@@ -1558,8 +1588,12 @@ int run(int argc, char** argv) {
                 kernel::request_exit(0);
                 break;
             }
+            // The menu open and nothing in it changing: a few pictures of it a second are enough.
+            const bool menu_rests = menu.ok() && menu.resting();
             if (menu.ok()) {
-                drawing([&] { menu.tick(); });
+                if (!menu_rests) drawing([&] { menu.tick(); });
+                if (const bool open_now = menu.is_open(); open_now != std::exchange(menu_was_open, open_now) && open_now && !lost)
+                    vk.save_pipelines_soon();  // (never in the middle of play)
                 if (menu.take_controls_changed()) {
                     unknown.clear();  // (only this table's: the list isn't kept growing over a session's changes)
                     controls = control_table(settings, key_code, unknown);
@@ -1608,12 +1642,17 @@ int run(int argc, char** argv) {
                     case frame_tools::StillWatch::Say::nothing: break;
                 }
             }
+            // A phone or tablet that is hot, or saves its battery: the console's own pace and no extras meanwhile.
+            if (const bool ease = settings.ease_off && ease_off_now(); ease || easing) {
+                display.set_picture(picture_of(ease ? eased(settings) : settings));
+                if (std::exchange(easing, ease) != ease) set_game_frame_rate(ease ? kGameFrameRateOriginal : settings.game_frame_rate);
+            }
             // [performance] frame_rate (settings.hpp): display paces the vertical blanks by a display near 60 Hz. Looked at
             // twice a second: the menu changes it, and the window can move to another display.
             if (pace_checked < 0.0 || wall - pace_checked >= 0.5) {
                 pace_checked = wall;
                 qilin::host::ask_picture_rate(60);  // (either way: "display" follows a display near 60 Hz only)
-                const double paced = display_paced_hz(settings.frame_rate, display.refresh_hz());
+                const double paced = display_paced_hz(easing ? kFrameRateOriginal : settings.frame_rate, display.refresh_hz());
                 if (paced != paced_hz) {
                     paced_hz = paced;
                     const double hz = kernel::set_vblank_hz(paced > 0.0 ? paced : kVblankHz);
@@ -1621,9 +1660,22 @@ int run(int argc, char** argv) {
                                    paced > 0.0 ? "the display's" : settings.frame_rate == kFrameRateDisplay ? "the console's: the display isn't near 60 Hz" : "the console's");
                 }
             }
+            // (The card's part alone: what the processor has left isn't measured. frame_tools::card_holds_back.)
+            if (settings.performance_overlay && !pause_requested()) {
+                if (const uint64_t pictures = g_frames.load(std::memory_order_relaxed), waited = vk.card_wait_us(); judged < 0 || wall - judged >= 1.0) {
+                    if (judged >= 0 && menu.ok())
+                        menu.set_frame_detail(frame_tools::card_holds_back(pictures - judged_pictures, wall - judged, paced_hz > 0 ? paced_hz : kVblankHz,
+                                                                           static_cast<double>(waited - judged_wait_us) / 1e6)
+                                                  ? "The graphics card is at its limit: a lower render resolution helps"
+                                                  : "");
+                    judged = wall, judged_pictures = pictures, judged_wait_us = waited;
+                }
+            } else if (std::exchange(judged, -1.0) >= 0 && menu.ok()) {
+                menu.set_frame_detail("");
+            }
             qilin::host::rest_screen(pause_requested());  // (the game and its sound wait: the screen may go off)
             sound_out->set_focused(display.focused());
-            sound_out->set_settings(sound::output_settings(settings));  // (the menu's volume, stereo: at once)
+            sound_out->set_settings(sound::output_settings(settings));  // (the menu's volume, stereo, balance: at once)
             HostInput in;
             // (Back and Start as the game may see them: not while they may be the menu's shortcut, nor once it fired.)
             in.buttons = menu.ok() ? menu.game_pad_buttons(display.buttons()) : display.buttons();
@@ -1635,6 +1687,10 @@ int run(int argc, char** argv) {
             std::unique_lock iop_lock(g_iop_mutex);
             if (menu_open) display.wait_for_gameplay_release();
             const bool block_pad = menu_open || !display.focused() || display.gameplay_input_blocked();
+            // The mute key or button: at the press, whatever else is held.
+            const bool mute_now = !block_pad && control_pressed(controls, in, kCtlMute);
+            if (mute_now && !mute_held) menu.switch_mute();
+            mute_held = mute_now;
             PadState pad = block_pad ? PadState{} : compose(controls, in);
             if (!block_pad && menu.ok()) pad = touched_pad(pad, menu.touch_state(), settings.wheel.pad, menu.pad_layout());
             if (!menu_open) apply_script(script, t, pad);
@@ -1644,13 +1700,9 @@ int run(int argc, char** argv) {
             const auto now = std::chrono::steady_clock::now();
             WheelState w = wheel.poll(std::chrono::duration<float>(now - last).count());
             const bool wheel_inactive = menu_open || !display.focused();
-            if (wheel_inactive) wait_wheel_release = true;
-            const bool block_wheel = wait_wheel_release;
-            if (!wheel_inactive && (!w.connected ||
-                (std::abs(w.steering) <= 0.15f && w.accelerator <= 0.10f && w.brake <= 0.10f && !w.buttons && !w.extra)))
-                wait_wheel_release = false;
-            wheel.pause(block_wheel);
-            if (block_wheel) w = WheelState{.connected = w.connected};
+            if (wheel_inactive) wheel_release.hold(), w = WheelState{.connected = w.connected};
+            else w = wheel_release.pass(w, std::chrono::duration<float>(now - last).count());
+            wheel.pause(wheel_inactive || wheel_release.steering_held());
             if (!menu_open) script.events.apply(g_clock_ticks.load(std::memory_order_relaxed), w);
             last = now;
             if (tbg2 && settings.wheel.tbg2_mode == "lgdev") {
@@ -1661,18 +1713,26 @@ int run(int argc, char** argv) {
                 iop.pads().set_wheel(0, w, settings.wheel.pad);
                 wheel.set_force({});
             }
-            const iop::Rumble r = iop.pads().rumble(0);
+            const iop::Rumble r = iop.pads().take_rumble(0);
             iop_lock.unlock();
             float low = 0, high = 0;
             const bool trying = menu.ok() && menu.trying_rumble();  // (the menu's "Try it", both motors)
             rumble_strengths(settings, trying || r.small_motor, trying ? uint8_t{255} : r.large_motor, low, high);
-            display.rumble(block_pad && !trying ? 0.0f : low, block_pad && !trying ? 0.0f : high);
+            const auto now_ms = static_cast<uint64_t>(wall * 1000.0);
+            if (block_pad && !trying) felt_low.stop(), felt_high.stop(), low = high = 0;
+            else low = felt_low.next(low, now_ms), high = felt_high.next(high, now_ms);
+            display.rumble(low, high);
+#if defined(__ANDROID__) || defined(QILIN_IOS)
+            // With no controller connected, the phone's own motor plays it; and a tick at each press, if asked for.
+            display.phone_rumble(settings.phone_rumble && !pads_playing ? std::max(low, high) : 0.0f);
+            if (menu.ok() && menu.take_touch_press() && settings.touch_feel) display.phone_tap();
+#endif
             bool presented = false;
             uint64_t attempted_n = presented_n;
             drawing([&] {
                 const std::lock_guard use(shown_use);
                 presented = show_newest(attempted_n);
-                if (attempted_n == presented_n && !presented && menu.ok() && menu.is_open())
+                if (attempted_n == presented_n && !presented && !menu_rests && menu.ok() && menu.is_open())
                     display.present_again(true);  // (the last picture is GsVk's drawn image, kept as it is)
             });
             capture_shown(presented);
@@ -1681,7 +1741,7 @@ int run(int argc, char** argv) {
             // the window and the pads are still polled while no picture comes (a pause, the menu).
             if (!presented) {
                 std::unique_lock lk(newest.m);
-                newest.composed.wait_for(lk, std::chrono::milliseconds(2), [&] { return newest.n != attempted_n && newest.pic.image; });
+                newest.composed.wait_for(lk, std::chrono::milliseconds(menu_rests ? 10 : 2), [&] { return newest.n != attempted_n && newest.pic.image; });
             }
             if (settings.render_resolution == 0) {  // "the window's": GsVk picks the scale from its height
                 int ww = 0, wh = 0;
@@ -1692,18 +1752,27 @@ int run(int argc, char** argv) {
             if (seconds > 0 && wall > seconds) kernel::request_exit(0);  // (the host's seconds, whatever the clock)
             if (end_reached(wall)) kernel::request_exit(0);
         }
+        // The window's place, then the window away at once: what is left to write is written behind it. (Not as the system
+        // signs out: it gives a program whose window shows the time to finish.)
+        const Settings was = settings;
+        settings.fullscreen = display.fullscreen();
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+        (void)display.window_geometry(settings.window_x, settings.window_y, settings.window_width, settings.window_height, settings.window_maximized);
+        if (!qilin::host::quit_requested()) SDL_HideWindow(static_cast<SDL_Window*>(display.sdl_window()));
+#endif
+        {
+            sound::OutputSettings quiet = sound::output_settings(settings);
+            quiet.muted = true;
+            sound_out->set_settings(quiet);
+        }
         // (No menu: closed while it waited for a graphics card.)
         if (menu_made) menu.finish_pending_capture();  // (and waits for the settings the menu was writing: written before this one)
+        display.set_pipeline_cache(VK_NULL_HANDLE);
         qilin::host::start_done();       // (closed before the first picture, by the player: no failed start)
         display.set_live_resize({});
         display.set_background_step({});
         // Full screen switched (F11, Alt+Enter) since the menu last saved, and the window's place and size: kept for the
         // next start. Full screen was lost when the game was closed without the menu being opened.
-        const Settings was = settings;
-        settings.fullscreen = display.fullscreen();
-#if !defined(QILIN_IOS) && !defined(__ANDROID__)
-        (void)display.window_geometry(settings.window_x, settings.window_y, settings.window_width, settings.window_height, settings.window_maximized);
-#endif
         if (settings_text(settings) != settings_text(was) && !save_settings(folder, settings))
             qilin::rt::log("settings: the window's place can't be kept for the next start (%s can't be written)",
                            qilin::utf8_path(settings_file(folder)).c_str());

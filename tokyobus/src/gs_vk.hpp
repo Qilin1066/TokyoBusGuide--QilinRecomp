@@ -83,7 +83,8 @@ public:
     void finish();
     // Every page the GPU holds newer than local memory, written back (tests compare local memory).
     void write_back_all() { sync_local(0, 512); }
-    // The last picture composed, as RGBA8 (tests).
+    // The last picture composed, as RGBA8 (screenshots, captures, tests); empty before there is one, and where the card
+    // has no memory for the copy just now.
     std::vector<uint8_t> read_picture(uint32_t& width, uint32_t& height);
 
     struct Stats {
@@ -107,6 +108,14 @@ public:
     // The bytes of the pipeline cache given back from the file at the start (0: none: a first run, another GPU or
     // driver, a damaged file).
     size_t pipelines_loaded() const;
+    // The cache those are made through, for what else draws with this device (the display's effects, the menu), so that
+    // theirs are kept too. Gone with the renderer.
+    VkPipelineCache pipeline_cache() const;
+    // Written on the file writer's thread, if it grew: for when the game stands still (the menu open), so that play
+    // isn't disturbed. Else it is written when the renderer goes.
+    void save_pipelines_soon();
+    // How long the GS's thread has waited for the graphics card, in microseconds, since the renderer was made. Any thread.
+    uint64_t card_wait_us() const { return card_wait_us_.load(std::memory_order_relaxed); }
 
     struct Impl;
 
@@ -117,6 +126,7 @@ private:
     template <class Work>
     void work(const Work& w);  // `w`, unless the device is lost, which it may find
     std::atomic<const char*> lost_{nullptr};
+    std::atomic<uint64_t> card_wait_us_{0};
 };
 
 }  // namespace tokyobus

@@ -64,6 +64,50 @@ void layouts() {
             }
 }
 
+// Moved by the player: each by itself, the four buttons together, mirrored for the other hand, never off the screen.
+void places() {
+    const TouchArea safe{40, 10, 1000, 480};
+    for (const bool left : {false, true}) {
+        const TouchLayout own = touch_layout(safe, 1, 100, left, Four);
+        CHECK(touch_layout(safe, 1, 100, left, Four, TouchPlaces{}) == own);
+        for (size_t i = 0; i < size_t(TouchPart::Count); ++i) {
+            const TouchPart part = TouchPart(i);
+            CHECK(touch_part_at(own, touch_part(own, part).x, touch_part(own, part).y) == part);
+            TouchPlaces moved{};
+            moved[i] = touch_moved(part, {}, safe, left, -30, 24);
+            const TouchLayout l = touch_layout(safe, 1, 100, left, Four, moved);
+            for (size_t k = 0; k < kTouchKeys; ++k) {
+                const bool goes = part == TouchPart::Buttons ? k < 4 : TouchKey(k) == touch_part_key(part);
+                const float dx = l.spots[k].x - own.spots[k].x, dy = l.spots[k].y - own.spots[k].y;
+                // (Those at an edge go only as far as it.)
+                CHECK(goes ? dx <= 0 && dx >= -30.01f && dy >= 0 && dy <= 24.01f && (dx < 0 || dy > 0) : dx == 0 && dy == 0);
+            }
+            for (const TouchOffset far_off : {TouchOffset{1000, 1000}, TouchOffset{-1000, -1000}}) {
+                moved[i] = far_off;
+                const TouchSpot s = touch_part(touch_layout(safe, 1, 100, left, Four, moved), part);
+                CHECK(s.x - s.w >= safe.x - 0.01f && s.x + s.w <= safe.x + safe.w + 0.01f && s.y - s.h >= safe.y - 0.01f && s.y + s.h <= safe.y + safe.h + 0.01f);
+            }
+        }
+        // The same offsets for the other hand: the mirror image.
+        TouchPlaces pedal{};
+        pedal[size_t(TouchPart::Brake)] = {50, 60};
+        const TouchSpot a = touch_layout(safe, 1, 100, left, None, pedal).at(TouchKey::Brake), b = touch_layout(safe, 1, 100, !left, None, pedal).at(TouchKey::Brake);
+        CHECK(close_to(a.x - safe.x, safe.x + safe.w - b.x) && close_to(a.y, b.y));
+        // Shoulders that aren't drawn stay away, wherever they were moved.
+        pedal[size_t(TouchPart::L1)] = {50, -60};
+        CHECK(touch_layout(safe, 1, 100, left, Two, pedal).at(TouchKey::L1) == TouchSpot{});
+    }
+    const TouchLayout l = touch_layout(safe, 1, 100, false, None);
+    CHECK(touch_part_at(l, l.middle, safe.y + safe.h / 2) == TouchPart::Count);
+    TouchControls t;
+    t.place(l);
+    t.update(TouchMode::always, true, false, 0);
+    t.down(1, l.at(TouchKey::Cross).x, l.at(TouchKey::Cross).y, 0);
+    CHECK(t.take_press() && !t.take_press());
+    t.down(2, l.stick.x, l.stick.y, 0);
+    CHECK(!t.take_press());  // (steering doesn't tick)
+}
+
 void fingers() {
     const TouchLayout l = touch_layout({0, 0, 900, 420}, 1, 100, false, TouchShoulders::Four);
     const auto ready = [&](TouchControls& t) {
@@ -361,6 +405,7 @@ void menu_touch() {
 
 int main() {
     layouts();
+    places();
     fingers();
     pad();
     menu_touch();

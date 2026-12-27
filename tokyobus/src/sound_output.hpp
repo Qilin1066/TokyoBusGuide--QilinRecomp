@@ -2,8 +2,8 @@
 // 48 kHz, paced by the sound card (host/'s AudioPacer, as Ridge Racer 7's mixer is), and hands it to the card
 // (host/'s AudioOut) with little queued: the card's request plus one block.
 //
-// From the settings ([sound]): the volume, stereo or mono (a downmix here, after the game's own mix), silence while
-// the window is in the background (mute_unfocused), and the playback device. The PS2 makes stereo only, and host/'s
+// From the settings ([sound]): the volume, stereo or mono (a downmix here, after the game's own mix), silence when
+// the player says so (muted) and while the window is in the background (mute_unfocused), the balance and night mode, and the playback device. The PS2 makes stereo only, and host/'s
 // AudioOut plays stereo: a 5.1 card gets the stereo as the system spreads it (there is no 5.1 setting; docs/sound.md).
 // The pause (pause.hpp): the thread holds before taking a block, after fading the card's queue out, and starts its
 // schedule again afterwards.
@@ -37,6 +37,8 @@ public:
     virtual size_t pull_frames() const = 0;
     virtual void fade_out() = 0;
     virtual void set_volume(unsigned percent, bool muted) = 0;
+    // The balance, -100 (left alone) to 100 (right alone), and night mode (quiet things louder, loud ones held down).
+    virtual void set_shape(int balance, bool night) { (void)balance, (void)night; }
     // Since the last call (the mixer's thread): the card's takes, how many found less queued than they take (an
     // underrun: the card played silence or a gap there), and the frames they were short by.
     struct Shortfalls {
@@ -55,6 +57,8 @@ struct NullSinkState {
     std::atomic<uint64_t> frames_put{0};
     std::atomic<unsigned> volume{100};
     std::atomic<bool> muted{false};
+    std::atomic<int> balance{0};
+    std::atomic<bool> night{false};
     std::atomic<int16_t> last_left{0}, last_right{0};
     std::atomic<uint32_t> fades{0};
 };
@@ -67,6 +71,9 @@ struct OutputSettings {
     unsigned volume = 100;    // 0-100
     bool stereo = true;
     bool mute_unfocused = false;
+    bool muted = false;
+    int balance = 0;  // -100 to 100
+    bool night = false;
 };
 OutputSettings output_settings(const Settings& s);
 
@@ -105,7 +112,8 @@ private:
     Source source_;
     std::unique_ptr<AudioSink> sink_;
     std::atomic<unsigned> volume_;
-    std::atomic<bool> stereo_, mute_unfocused_, focused_{true}, stop_{false};
+    std::atomic<bool> stereo_, mute_unfocused_, muted_, night_, focused_{true}, stop_{false};
+    std::atomic<int> balance_;
     std::atomic<uint64_t> blocks_{0};
     std::atomic<uint64_t> card_pulls_{0}, underruns_{0}, short_frames_{0}, late_wakes_{0}, forced_{0}, resyncs_{0};
     std::atomic<int64_t> latest_ns_{0};
