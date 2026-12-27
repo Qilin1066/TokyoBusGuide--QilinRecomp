@@ -4,6 +4,33 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- A mute switch in the settings menu, and a key or button of your choice for it. The volume stays as it was.
+- Sound: a left and right balance, and a night mode that raises quiet sounds and holds loud ones down.
+- Picture: brightness, contrast, gamma and saturation, and an aid for eyes that see red, green or blue weakly. Until you change them the picture is as it was.
+- "Light", "Balanced" and "Best" set the picture's quality in one press, and "Least delay" the shortest way from a press to the screen.
+- "Test the controllers" on the Play page shows what each controller sends, and its battery.
+- The controls on the screen can be moved to where your thumbs want them. "Feel each press" gives a short tick on a phone with a motor, and the phone can play the rumble while no controller is connected.
+- Phones and tablets: with "Ease off" on the Performance page (off until you turn it on), the game keeps the console's own pace and leaves out anti-aliasing and upscaling while the device is hot or saves its battery.
+- The frame times (F3) say when the graphics card is what holds the picture back.
+- A guide to common problems and what to do about them: docs/troubleshooting.md.
+
+### Changed
+
+- The settings menu is drawn only a few times a second while nothing in it changes.
+- Compiled shaders are written to the disk while the menu is open or as the game ends, no longer in the middle of play; those of anti-aliasing, upscaling and the menu are kept too.
+- The window closes at once when you quit; what is left to save is written behind it.
+- PNG textures load faster, and the pictures of a problem report are made without stopping the game.
+
+### Fixed
+
+- A steering wheel with a pedal that never rests quite at zero, or a button that sticks, works again after the settings menu closes.
+- Short knocks of the rumble are felt.
+- A settings file cut short by a power cut is replaced by the last good one.
+- A screenshot the graphics card has no memory for is left out; it ended the game.
+- The list of previous saves no longer holds up the menu on a slow drive.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

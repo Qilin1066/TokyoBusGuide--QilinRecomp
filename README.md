@@ -143,6 +143,8 @@ full screen; none of these, nor Esc and F1, can be bound to the game's buttons. 
 `qilin/tokyobus1` or `qilin/tokyobus2` (`%LOCALAPPDATA%` on Windows, `~/.local/share` on Linux,
 `~/Library/Application Support` on macOS). `docs/settings.md` lists every key.
 
+If something doesn't work, [docs/troubleshooting.md](docs/troubleshooting.md) says what to do.
+
 The same folder holds the rest of what the game keeps:
 
 - `tokyobus.log`: the last run's messages, written from the start. When something goes wrong, it says what; attach it
