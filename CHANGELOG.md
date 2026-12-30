@@ -26,7 +26,6 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Fixed
 
 - Windows: the game can save in a data folder with a very long path (some 175 characters and more). Every change to the memory card was refused there.
-- Putting an earlier save back that was cut off (a power cut, say) is finished at the next start.
 - A settings file cut short by a power cut is replaced by the last good one.
 - Android: uninstalling the app offers to keep its data, the saves among it.
 - Android: turning the phone's bold text on or off while the game is in the background no longer ends the game.
