@@ -33,6 +33,7 @@
 #include "pad_words.hpp"
 #include "pause.hpp"
 #include "qilin/host/analog.hpp"
+#include "qilin/host/paths.hpp"
 #include "qilin/host/capture.hpp"
 #include "qilin/host/file_writer.hpp"
 #include "qilin/host/audio.hpp"
@@ -1174,7 +1175,7 @@ void Menu::screenshot() {
             const std::filesystem::path file = dir / qilin::native_path(base + (n > 1 ? " (" + std::to_string(n) + ")" : std::string()) + ".png");
             const qilin::host::NewPng result = host::save_new_png(file, w, h, pixels.data(), error);
             if (result == qilin::host::NewPng::kept) continue;  // (one already so named)
-            said = result == qilin::host::NewPng::written ? "Screenshot: " + qilin::utf8_path(file) : "The screenshot couldn't be written: " + error;
+            said = result == qilin::host::NewPng::written ? "Screenshot: " + qilin::utf8_path(host::plain_folder(file)) : "The screenshot couldn't be written: " + error;
             break;
         }
         const std::lock_guard hold(mailbox->m);
@@ -1205,7 +1206,7 @@ std::string Menu::report_details() const {
 void Menu::open_data_folder() {
     // (Saves, screenshots, captures and texture packs are all in it.)
     std::string url = "file://";
-    const std::u8string generic = folder_.generic_u8string();
+    const std::u8string generic = host::plain_folder(folder_).generic_u8string();
     const std::string path(generic.begin(), generic.end());
     if (!path.starts_with('/')) url += '/';
     for (const char ch : path) {
@@ -1219,7 +1220,7 @@ void Menu::open_data_folder() {
         }
     }
     about_note_.clear();
-    if (!SDL_OpenURL(url.c_str())) about_note_ = std::string("The folder couldn't be opened: ") + SDL_GetError() + ". It is " + qilin::utf8_path(folder_);
+    if (!SDL_OpenURL(url.c_str())) about_note_ = std::string("The folder couldn't be opened: ") + SDL_GetError() + ". It is " + qilin::utf8_path(host::plain_folder(folder_));
 }
 
 bool Menu::take_capture_frame() {
@@ -1270,7 +1271,7 @@ void Menu::finish_capture(bool exiting) {
         const bool ok = tar.close();
         const std::lock_guard hold(mailbox->m);
         mailbox->capture_banner =
-            ok ? "Captured for a report: " + qilin::utf8_path(file) : "The capture couldn't be written to " + qilin::utf8_path(file);
+            ok ? "Captured for a report: " + qilin::utf8_path(host::plain_folder(file)) : "The capture couldn't be written to " + qilin::utf8_path(host::plain_folder(file));
     });
     frames_.clear();
 }
@@ -1885,8 +1886,8 @@ void Menu::play_page() {
 #endif
     ImGui::TextWrapped("Graphics: Vulkan. Window, sound and input: SDL3 (zlib). Menu: Dear ImGui (MIT). SMAA (MIT, Jimenez et al.). "
                        "AMD FidelityFX FSR 1 (MIT).");
-    ImGui::TextWrapped("Settings file: %s", qilin::utf8_path(settings_file(folder_)).c_str());
-    ImGui::TextWrapped("Data folder (saves, captures, texture packs): %s", qilin::utf8_path(folder_).c_str());
+    ImGui::TextWrapped("Settings file: %s", qilin::utf8_path(host::plain_folder(settings_file(folder_))).c_str());
+    ImGui::TextWrapped("Data folder (saves, captures, texture packs): %s", qilin::utf8_path(host::plain_folder(folder_)).c_str());
 }
 
 }  // namespace tokyobus

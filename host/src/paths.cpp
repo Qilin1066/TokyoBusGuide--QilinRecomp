@@ -180,6 +180,17 @@ std::string save_dir_variable() {
     return name + "_SAVE_DIR";
 }
 
+std::filesystem::path long_folder(const std::filesystem::path& folder) {
+#if defined(_WIN32)
+    const std::wstring text = folder.lexically_normal().make_preferred().native();
+    if (text.size() < 160 || !folder.is_absolute() || text.starts_with(L"\\\\?\\") || text.starts_with(L"\\\\.\\")) return folder;
+    if (text.starts_with(L"\\\\")) return std::filesystem::path(L"\\\\?\\UNC" + text.substr(1));
+    return std::filesystem::path(L"\\\\?\\" + text);
+#else
+    return folder;
+#endif
+}
+
 std::filesystem::path user_folder() {
     static const std::filesystem::path folder = [] {
         std::filesystem::path p;
@@ -198,6 +209,7 @@ std::filesystem::path user_folder() {
             if (ec) die("can't resolve %s: %s", utf8(p).c_str(), ec.message().c_str());
             p = absolute;
         }
+        p = long_folder(p);
         std::filesystem::create_directories(p, ec);
         if (ec) die("can't create %s: %s", utf8(p).c_str(), ec.message().c_str());
         return p;

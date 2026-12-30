@@ -220,11 +220,16 @@ std::vector<std::string> refused_pads() {
 
 // The player's own gamecontrollerdb.txt, beside the program or in the data folder.
 void use_controller_db(const std::string& data_folder) {
+#if defined(_WIN32)
+    constexpr const char* kSeparator = "\\";  // (a long data folder is given as \\?\C:\..., where "/" separates nothing)
+#else
+    constexpr const char* kSeparator = "/";
+#endif
     const char* const base = SDL_GetBasePath();
     std::string last;
     for (const std::string& folder : {std::string(base ? base : ""), data_folder}) {
         if (folder.empty()) continue;
-        const std::string path = folder + (folder.back() == '/' || folder.back() == '\\' ? "" : "/") + "gamecontrollerdb.txt";
+        const std::string path = folder + (folder.back() == '/' || folder.back() == '\\' ? "" : kSeparator) + "gamecontrollerdb.txt";
         if (path == last || !SDL_GetPathInfo(path.c_str(), nullptr)) continue;
         last = path;
         // Read here, as the settings are: saved by Notepad as "Unicode" (UTF-16) SDL finds no layout in it, and
@@ -2329,6 +2334,15 @@ void Display::set_pipeline_cache(VkPipelineCache cache) {
     impl_->post.set_pipeline_cache(cache);
 }
 
+// The button printed B or Circle; the right one where the pad's letters aren't known.
+static bool b_button_held(SDL_Gamepad* pad) {
+    for (const SDL_GamepadButton button : {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH}) {
+        const SDL_GamepadButtonLabel label = SDL_GetGamepadButtonLabel(pad, button);
+        if (label == SDL_GAMEPAD_BUTTON_LABEL_B || label == SDL_GAMEPAD_BUTTON_LABEL_CIRCLE) return SDL_GetGamepadButton(pad, button);
+    }
+    return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST);
+}
+
 std::vector<Display::Controller> Display::controllers() const {
     std::vector<Controller> all;
     const Impl& d = *impl_;
@@ -2341,6 +2355,7 @@ std::vector<Display::Controller> Display::controllers() const {
         if (focused()) {
             for (const auto& m : kGamepadButtons)
                 if (SDL_GetGamepadButton(pad.pad, m.sdl)) c.buttons |= m.bit;
+            c.b_held = b_button_held(pad.pad);
             const auto axis = [&](SDL_GamepadAxis a) { return std::clamp(float(SDL_GetGamepadAxis(pad.pad, a)) / 32767.0f, -1.0f, 1.0f); };
             c.lx = axis(SDL_GAMEPAD_AXIS_LEFTX), c.ly = axis(SDL_GAMEPAD_AXIS_LEFTY);
             c.rx = axis(SDL_GAMEPAD_AXIS_RIGHTX), c.ry = axis(SDL_GAMEPAD_AXIS_RIGHTY);

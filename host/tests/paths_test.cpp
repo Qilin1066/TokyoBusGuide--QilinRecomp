@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
     }
     const fs::path folder = qilin::host::user_folder();
     if (relative) fs::current_path(initial_cwd);
-    const bool same_folder = folder == dir || (relative && fs::equivalent(folder, dir, ec));
+    const bool same_folder = qilin::host::plain_folder(folder) == dir || (relative && fs::equivalent(folder, dir, ec));
     check(same_folder, "the data folder is the expected location, every character kept");
     check(fs::is_directory(dir, ec), "the data folder is made");
     check(!own_variable || !fs::exists(other, ec), "the game's own variable comes before QILIN_SAVE_DIR");
@@ -102,6 +102,22 @@ int main(int argc, char** argv) {
     check(portable || relative_xdg || utf8(folder).ends_with(tail) || utf8(folder).ends_with(windows_tail),
           "the data folder's name in messages is UTF-8");
 
+    {
+        using qilin::host::long_folder, qilin::host::plain_folder;
+        const fs::path deep = dir / std::string(90, 'a') / std::string(90, 'b'), given = long_folder(deep);
+        check(plain_folder(given) == deep && long_folder(given) == given, "a long folder and back");
+        check(long_folder("saves") == fs::path("saves") && plain_folder(dir) == dir, "others stay as they are");
+#if defined(_WIN32)
+        check(given.native().starts_with(L"\\\\?\\"), "a long folder without the limit of 260");
+        const fs::path share = fs::path(L"\\\\server\\share") / std::string(150, 'c');
+        check(long_folder(share).native().starts_with(L"\\\\?\\UNC\\server\\") && plain_folder(long_folder(share)) == share, "one on a server too");
+#endif
+        fs::create_directories(given, ec);
+        const fs::path file = given / std::string(90, 'd');
+        std::string back;
+        check(!ec && qilin::host::atomic_write(file, "kept") && qilin::host::read_file(file, back) && back == "kept", "a file past 260 characters");
+        fs::remove_all(given.parent_path(), ec);
+    }
     std::string bytes;
     check(qilin::host::atomic_write(folder / "memory_card_a1.bin", std::string(128, '\x5A')), "write a memory card there");
     check(qilin::host::read_file(folder / "memory_card_a1.bin", bytes) && bytes == std::string(128, '\x5A'), "read it back");

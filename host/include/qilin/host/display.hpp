@@ -115,6 +115,7 @@ public:
         std::string name;
         int player = -1;
         uint32_t buttons = 0;
+        bool b_held = false;  // the button printed B or Circle, wherever it is (a Nintendo pad's B is below its A)
         float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
         int battery = -1;
         bool charging = false, rumbles = false;

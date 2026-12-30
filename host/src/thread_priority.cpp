@@ -187,6 +187,7 @@ void report_game_work(int64_t period_ns) {
     Session& s = session();
     const std::unique_lock l(s.lock, std::try_to_lock);  // (not held up behind a thread joining: at the next blank)
     if (!l.owns_lock()) return;
+    if (s.tried && !s.usable) return;  // (nobody to tell: the threads' times needn't be read)
     int64_t busy = 0;
     for (Session::Member& m : s.members) {
         const int64_t now = cpu_ns(m.clock);
