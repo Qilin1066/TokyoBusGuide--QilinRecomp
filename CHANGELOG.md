@@ -4,22 +4,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
-- Load PNG images with short repeating patterns faster.
-- F3 can flag a likely processor bottleneck when vertical blanks are late.
-
-- PNG textures and captures work in long Windows paths.
-- An interrupted memory-card restoration can finish after the staged card has been moved.
-
 ### Added
 
 - A mute switch in the settings menu, and a key or button of your choice for it. The volume stays as it was.
 - Sound: a left and right balance, and a night mode that raises quiet sounds and holds loud ones down.
 - Picture: brightness, contrast, gamma and saturation, and an aid for eyes that see red, green or blue weakly. Until you change them the picture is as it was.
 - "Light", "Balanced" and "Best" set the picture's quality in one press, and "Least delay" the shortest way from a press to the screen.
-- "Test the controllers" on the Play page shows what each controller sends, and its battery.
+- "Test the controllers" on the Play page shows what each controller sends, and its battery. Every button can be tried: the controllers leave the menu alone meanwhile, and B held for a second ends the test.
 - The controls on the screen can be moved to where your thumbs want them. On Android "Feel each press" gives a short tick on a phone with a motor, and the phone can play the rumble while no controller is connected.
 - Phones and tablets: with "Ease off" on the Performance page (off until you turn it on), the game keeps the console's own pace and leaves out anti-aliasing and upscaling while the device is hot or saves its battery.
-- The frame times (F3) say when the graphics card is what holds the picture back.
+- The frame times (F3) say when the graphics card or the processor holds the picture back.
 - A guide to common problems and what to do about them: docs/troubleshooting.md.
 
 ### Changed
@@ -31,15 +25,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
-- Windows: the game can save in a data folder with a very long name. Every change to the memory card was refused there.
-- Android: turning the phone's bold text on or off while the game is in the background no longer ends the game.
-- "Test the controllers" can test every button: the menu no longer takes A, Start and the shoulder buttons meanwhile. B held for a second ends the test.
+- Windows: the game can save in a data folder with a very long path (some 175 characters and more). Every change to the memory card was refused there.
+- Putting an earlier save back that was cut off (a power cut, say) is finished at the next start.
+- A settings file cut short by a power cut is replaced by the last good one.
 - Android: uninstalling the app offers to keep its data, the saves among it.
+- Android: turning the phone's bold text on or off while the game is in the background no longer ends the game.
 - A steering wheel with a pedal that never rests quite at zero, or a button that sticks, works again after the settings menu closes.
 - Short knocks of the rumble are felt.
-- A settings file cut short by a power cut is replaced by the last good one.
 - A screenshot the graphics card has no memory for is left out; it ended the game.
 - The list of previous saves no longer holds up the menu on a slow drive.
+- Windows: PNG textures and captures work in folders with very long paths.
 
 ## [0.4.0] - 2026-12-27
 
