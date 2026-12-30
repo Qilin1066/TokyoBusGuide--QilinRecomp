@@ -1031,7 +1031,7 @@ int run(int argc, char** argv) {
     iop::Config ic;
     ic.game = game.game;
     ic.disc = qilin::native_path(disc);
-    ic.memory_cards = folder / "memcards";
+    ic.memory_cards = card_folder_of(folder).parent_path();  // (named as the history names it)
     ic.time_zone = settings.time_zone;  // the console's clock ([console] time_zone)
     // The IOP's host thread (iop.hpp, Config): TOKYOBUS_IOP_HOST_THREAD=0 does the disc reads and the card's work
     // inside the call again; TOKYOBUS_IOP_HOST_WAIT=1 keeps the thread but has every answer wait for it at its time.

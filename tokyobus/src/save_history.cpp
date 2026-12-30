@@ -273,7 +273,29 @@ void prune_card_stages(const fs::path& parent, std::string_view active = {}) {
 
 }  // namespace
 
-fs::path card_folder_of(const fs::path& data) { return data / "memcards" / kCard; }
+namespace {
+// The data folder, once its own name is long, in Windows' form without the limit of 260 characters (\\?\ before it). A
+// copy's name in the history is longer than the card's own files', so in such a folder a save fitted and its copy
+// didn't: each change to the card was refused.
+fs::path storage_folder(const fs::path& data) {
+#if defined(_WIN32)
+    const auto unlimited = [](const fs::path& p) { return p.native().starts_with(L"\\\\?\\") || p.native().starts_with(L"\\\\.\\"); };
+    if (unlimited(data)) return data;
+    std::error_code ec;
+    fs::path whole = fs::absolute(data, ec);
+    if (ec) return data;
+    if (unlimited(whole)) return whole;
+    whole = whole.lexically_normal().make_preferred();
+    const std::wstring& name = whole.native();
+    if (name.size() < 120) return data;
+    return fs::path(name.starts_with(L"\\\\") ? L"\\\\?\\UNC\\" + name.substr(2) : L"\\\\?\\" + name);
+#else
+    return data;
+#endif
+}
+}  // namespace
+
+fs::path card_folder_of(const fs::path& data) { return storage_folder(data) / "memcards" / kCard; }
 
 namespace {
 
@@ -458,7 +480,8 @@ bool retain_backups(const fs::path& data, const fs::path& dir, std::string& erro
 
 }  // namespace
 
-bool backup_card(const fs::path& data, std::string& error) {
+bool backup_card(const fs::path& given, std::string& error) {
+    const fs::path data = storage_folder(given);
     const std::lock_guard lock(history_mutex);
     fs::path snapshot;
     if (!snapshot_card(data, snapshot, error)) return false;
@@ -469,7 +492,8 @@ bool backup_card(const fs::path& data, std::string& error) {
     return true;
 }
 
-std::vector<SaveBackup> save_backups(const fs::path& data) {
+std::vector<SaveBackup> save_backups(const fs::path& given) {
+    const fs::path data = storage_folder(given);
     const std::lock_guard lock(history_mutex);
     std::vector<SaveBackup> out;
     std::error_code ec;
@@ -516,7 +540,8 @@ std::vector<SaveBackup> save_backups(const fs::path& data) {
     return out;
 }
 
-bool request_save_restore(const fs::path& data, const fs::path& backup, std::string& error) {
+bool request_save_restore(const fs::path& given, const fs::path& backup, std::string& error) {
+    const fs::path data = storage_folder(given);
     const std::lock_guard lock(history_mutex);
     if (!backup_ok(data, backup, error)) return false;
     const fs::path request = data / kRequest;
@@ -526,13 +551,15 @@ bool request_save_restore(const fs::path& data, const fs::path& backup, std::str
     return true;
 }
 
-bool save_restore_pending(const fs::path& data) {
+bool save_restore_pending(const fs::path& given) {
+    const fs::path data = storage_folder(given);
     std::error_code ec;
     return fs::is_regular_file(fs::symlink_status(data / kApplying, ec)) ||
            fs::is_regular_file(fs::symlink_status(data / kRequest, ec));
 }
 
-bool cancel_save_restore(const fs::path& data, std::string& error) {
+bool cancel_save_restore(const fs::path& given, std::string& error) {
+    const fs::path data = storage_folder(given);
     const std::lock_guard lock(history_mutex);
     std::error_code ec;
     for (const char* name : {kApplying, kRequest}) {
@@ -562,7 +589,8 @@ bool cancel_save_restore(const fs::path& data, std::string& error) {
     return true;
 }
 
-bool apply_save_restore(const fs::path& data, std::string& error) {
+bool apply_save_restore(const fs::path& given, std::string& error) {
+    const fs::path data = storage_folder(given);
     const std::lock_guard lock(history_mutex);
     const fs::path card = card_folder_of(data);
     const auto aside = card.parent_path() / "card0.old";
