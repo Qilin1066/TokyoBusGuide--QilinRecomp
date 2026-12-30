@@ -828,7 +828,8 @@ void Menu::close() {
     if (open_) save();
     if (open_) ImGui::SetWindowFocus(nullptr);
     open_ = opening_ = peek_ = live_ = false;
-    testing_ = pads_tested_ = end_test_ = false;
+    testing_ = pads_tested_ = false;
+    end_test_ = true;  // (left open, the test had the controller at once when the menu was next opened with it)
     moving_ = {};
     menu_touch_.cancel();
     touch_try_until_ = 0;
@@ -1366,7 +1367,7 @@ void Menu::test_controllers() {
     const std::vector<host::Display::Controller> all = display_.controllers();
     testing_ = !all.empty();
     if (all.empty()) ImGui::TextDisabled("No controller is connected.");
-    else ImGui::TextDisabled("Hold B (or Circle) for a second to end the test.");
+    else ImGui::TextDisabled("Hold Pad B for a second to end the test.");
     if (!std::ranges::any_of(all, [](const host::Display::Controller& c) { return (c.buttons & host::kPadB) != 0; })) test_end_since_ = 0;
     else if (test_end_since_ == 0) test_end_since_ = SDL_GetTicks();
     else if (SDL_GetTicks() - test_end_since_ >= 1000) end_test_ = true, test_end_since_ = 0;

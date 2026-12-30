@@ -267,7 +267,7 @@
 {"Colour blindness aid", {"Hilfe bei Farbenblindheit", "Aide au daltonisme", "Ayuda para daltonismo", "Aiuto per daltonici"}},
 {"The aid's strength", {"Stärke der Hilfe", "Force de l'aide", "Fuerza de la ayuda", "Forza dell'aiuto"}},
 {"The game's own colours", {"Die Farben des Spiels", "Les couleurs du jeu", "Los colores del juego", "I colori del gioco"}},
-{"Hold B (or Circle) for a second to end the test.", {"B (oder Kreis) eine Sekunde halten beendet die Prüfung.", "Maintenez B (ou Rond) une seconde pour finir le test.", "Mantén pulsado B (o Círculo) un segundo para terminar la prueba.", "Tieni premuto B (o Cerchio) per un secondo per finire la prova."}},
+{"Hold Pad B for a second to end the test.", {"Pad B eine Sekunde halten beendet die Prüfung.", "Maintenez Pad B une seconde pour finir le test.", "Mantén pulsado Pad B un segundo para terminar la prueba.", "Tieni premuto Pad B per un secondo per finire la prova."}},
 {"Test the controllers", {"Controller ausprobieren", "Essayer les manettes", "Probar los mandos", "Prova i controller"}},
 {"No controller is connected.", {"Kein Controller ist angeschlossen.", "Aucune manette n'est connectée.", "No hay ningún mando conectado.", "Nessun controller è collegato."}},
 {"Battery: {0}%, charging", {"Akku: {0} %, lädt", "Batterie : {0} %, en charge", "Batería: {0} %, cargando", "Batteria: {0} %, in carica"}},
