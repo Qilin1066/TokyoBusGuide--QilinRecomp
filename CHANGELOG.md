@@ -32,7 +32,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Fixed
 
 - Windows: the game can save in a data folder with a very long name. Every change to the memory card was refused there.
-- Android: changing the phone's font weight or grammatical gender while the game is in the background no longer ends the game.
+- Android: turning the phone's bold text on or off while the game is in the background no longer ends the game.
 - A steering wheel with a pedal that never rests quite at zero, or a button that sticks, works again after the settings menu closes.
 - Short knocks of the rumble are felt.
 - A settings file cut short by a power cut is replaced by the last good one.
