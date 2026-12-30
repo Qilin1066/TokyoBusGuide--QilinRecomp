@@ -1,6 +1,7 @@
 // The saves' history (save_history.hpp) for a memory card that is a folder: copies kept before the card changes, five,
 // listed newest first; a restore asked for is done at the next start, the present card kept first; a restore cut short
 // is put right; what isn't a copy in the history is refused.
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -71,6 +72,29 @@ void check_deep_folder(const fs::path& root) {
     fs::remove_all(top, ec);
 }
 
+// One long enough that the card's files still fit in Windows' 260 characters, but not their copies' names: given by its
+// plain name, each change to the card was refused for want of a copy.
+void check_long_folder(const fs::path& root) {
+    fs::path data = root / "long";
+    while (data.native().size() < 170) data /= std::string(std::min<size_t>(40, 191 - data.native().size()), 'd');
+    const fs::path card = tokyobus::card_folder_of(data);
+    std::string error;
+    save(card, "long 0");
+    check(tokyobus::backup_card(data, error), "a card in a long folder copied before it changes");
+    save(card, "long 1");
+    const auto kept = tokyobus::save_backups(data);
+    check(kept.size() == 1 && saved(kept[0].dir) == "long 0", "its copy listed");
+    check(kept.size() == 1 && tokyobus::request_save_restore(data, kept[0].dir, error) && tokyobus::apply_save_restore(data, error) &&
+              saved(card) == "long 0" && saved(data / "memcards" / "card0") == "long 0",
+          "and put back, the same card by its plain name");
+    fs::path top = root / "long";
+#if defined(_WIN32)
+    top = fs::path(L"\\\\?\\" + fs::absolute(top).make_preferred().native());
+#endif
+    std::error_code ec;
+    fs::remove_all(top, ec);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -93,6 +117,7 @@ int main(int argc, char** argv) {
 
     check(tokyobus::backup_card(root, error) && tokyobus::save_backups(root).empty(), "no card yet: nothing kept, no error");
     check_deep_folder(root);
+    check_long_folder(root);
     fs::create_directories(card);
     check(tokyobus::backup_card(root, error) && tokyobus::save_backups(root).empty(), "an empty card: nothing kept");
 

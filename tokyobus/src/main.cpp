@@ -729,7 +729,6 @@ private:
 };
 
 #if defined(TOKYOBUS_WINDOW)
-// What a report needs of the computer: no names of the player's, no folders.
 // The phone or tablet is hot, or told to save its battery ([performance] ease_off): asked every few seconds.
 #if defined(__ANDROID__) || defined(QILIN_IOS)
 bool ease_off_now() {
@@ -749,6 +748,7 @@ bool ease_off_now() {
 constexpr bool ease_off_now() { return false; }
 #endif
 
+// What a report needs of the computer: no names of the player's, no folders.
 void log_computer(qilin::host::Display& display, const Settings& settings) {
     qilin::rt::log("computer: %s, %d threads, %d MB of memory", SDL_GetPlatform(), SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM());
     std::string layers;
