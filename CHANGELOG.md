@@ -17,7 +17,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Picture: brightness, contrast, gamma and saturation, and an aid for eyes that see red, green or blue weakly. Until you change them the picture is as it was.
 - "Light", "Balanced" and "Best" set the picture's quality in one press, and "Least delay" the shortest way from a press to the screen.
 - "Test the controllers" on the Play page shows what each controller sends, and its battery.
-- The controls on the screen can be moved to where your thumbs want them. "Feel each press" gives a short tick on a phone with a motor, and the phone can play the rumble while no controller is connected.
+- The controls on the screen can be moved to where your thumbs want them. On Android "Feel each press" gives a short tick on a phone with a motor, and the phone can play the rumble while no controller is connected.
 - Phones and tablets: with "Ease off" on the Performance page (off until you turn it on), the game keeps the console's own pace and leaves out anti-aliasing and upscaling while the device is hot or saves its battery.
 - The frame times (F3) say when the graphics card is what holds the picture back.
 - A guide to common problems and what to do about them: docs/troubleshooting.md.
@@ -32,6 +32,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Fixed
 
 - Windows: the game can save in a data folder with a very long name. Every change to the memory card was refused there.
+- Android: changing the phone's font weight or grammatical gender while the game is in the background no longer ends the game.
 - A steering wheel with a pedal that never rests quite at zero, or a button that sticks, works again after the settings menu closes.
 - Short knocks of the rumble are felt.
 - A settings file cut short by a power cut is replaced by the last good one.

@@ -804,10 +804,12 @@ void Menu::touch_settings() {
     slider("Their size", &s_.touch_size, Settings::kTouchSizeLeast, Settings::kTouchSizeMost);
     slider("How solid they are", &s_.touch_opacity, Settings::kTouchOpacityLeast, 100);
     trying |= ImGui::Checkbox("Left-handed (steer on the right)", &s_.touch_left_handed);
+#if defined(__ANDROID__)  // (SDL has no motor of an iPhone's or iPad's to play)
     if (touch_device_) {
         ImGui::Checkbox("Feel each press", &s_.touch_feel);
         ImGui::Checkbox("Rumble on this device when no controller is connected", &s_.phone_rumble);
     }
+#endif
     if (ImGui::Button("Move them")) moving_ = {}, moving_.on = peek_ = true;
     if (s_.touch_places != TouchPlaces{}) {
         ImGui::SameLine();
