@@ -828,7 +828,7 @@ void Menu::close() {
     if (open_) save();
     if (open_) ImGui::SetWindowFocus(nullptr);
     open_ = opening_ = peek_ = live_ = false;
-    testing_ = pads_tested_ = false;
+    testing_ = pads_tested_ = end_test_ = false;
     moving_ = {};
     menu_touch_.cancel();
     touch_try_until_ = 0;
