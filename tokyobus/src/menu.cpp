@@ -378,7 +378,7 @@ void Menu::note_activity(const SDL_Event& e) {
 bool Menu::resting() const {
     constexpr uint64_t kAgainMs = 250;
     const uint64_t now = SDL_GetTicks();
-    if (!open_ || !drawn_ || live_ || close_asked_ || quit_ || capture_ >= 0 || wait_release_ || now < rumble_until_ || now < active_until_ || now < touch_try_until_) return false;
+    if (!open_ || !drawn_ || live_ || pads_tested_ || close_asked_ || quit_ || capture_ >= 0 || wait_release_ || now < rumble_until_ || now < active_until_ || now < touch_try_until_) return false;
     if (!axes_held_.empty() || display_.buttons_for_binding() != 0) return false;  // (held, it moves on by itself)
     return now - drawn_at_ < kAgainMs;
 }
@@ -427,7 +427,7 @@ bool Menu::handle(const void* event) {
         (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK || e.gbutton.button == SDL_GAMEPAD_BUTTON_START)) {
         pad_shortcut = menu_shortcut_.button(e.gbutton.which, e.gbutton.button == SDL_GAMEPAD_BUTTON_START,
                                              e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, open_,
-                                             display_.focused() && !peek_ && !preview_input_.waiting() && capture_ < 0 && !wait_release_,
+                                             display_.focused() && !peek_ && !preview_input_.waiting() && capture_ < 0 && !wait_release_ && !pads_tested_,
                                              SDL_GetTicks());
     }
     if (capture_ >= 0 && lost_focus) {
@@ -810,9 +810,9 @@ void Menu::touch_settings() {
         ImGui::Checkbox("Rumble on this device when no controller is connected", &s_.phone_rumble);
     }
 #endif
-    if (ImGui::Button("Move them")) moving_ = {}, moving_.on = peek_ = true;
+    if (touch_device_ && ImGui::Button("Move them")) moving_ = {}, moving_.on = peek_ = true;  // (with a finger only)
     if (s_.touch_places != TouchPlaces{}) {
-        ImGui::SameLine();
+        if (touch_device_) ImGui::SameLine();
         if (ImGui::Button("Back to their own places")) s_.touch_places = {}, trying = true;
     }
     // Shown over the menu while they change.
@@ -828,6 +828,7 @@ void Menu::close() {
     if (open_) save();
     if (open_) ImGui::SetWindowFocus(nullptr);
     open_ = opening_ = peek_ = live_ = false;
+    testing_ = pads_tested_ = false;
     moving_ = {};
     menu_touch_.cancel();
     touch_try_until_ = 0;
@@ -960,7 +961,11 @@ void Menu::tick() {
     }
     if (!peek_) moving_ = {};  // (a key or a button came back from it)
     drawn_at_ = SDL_GetTicks();
-    live_ = false;  // (the pages say so again)
+    // The test over: the controllers work the menu again once its buttons are let go (one stuck: after a second).
+    if (testing_) pads_tested_ = true, test_over_ = 0;
+    else if (pads_tested_ && test_over_ == 0) test_over_ = SDL_GetTicks();
+    if (pads_tested_ && test_over_ && (display_.buttons_for_binding() == 0 || SDL_GetTicks() - test_over_ >= 1000)) pads_tested_ = false, test_over_ = 0;
+    live_ = testing_ = false;  // (the pages say so again)
     qilin::text::name_buttons();
     ImGui_ImplVulkan_NewFrame();
     // (Not while a slider is held: the menu's own size, dragged, would move from under the mouse.)
@@ -970,7 +975,7 @@ void Menu::tick() {
     else ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
     ImGui_ImplSDL3_NewFrame();
     menu_finger_input();
-    if (!display_.focused() || peek_ || preview_input_.waiting())
+    if (!display_.focused() || peek_ || preview_input_.waiting() || pads_tested_)
         ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
     ImGui::NewFrame();
     menu_finger_scroll();
@@ -1355,10 +1360,16 @@ void Menu::draw_menu() {
 
 // What each controller does just now: its buttons, its sticks and triggers as the game gets them, its battery.
 void Menu::test_controllers() {
+    if (std::exchange(end_test_, false)) ImGui::SetNextItemOpen(false);
     if (!ImGui::TreeNode("Test the controllers")) return;
     live_ = true;
     const std::vector<host::Display::Controller> all = display_.controllers();
+    testing_ = !all.empty();
     if (all.empty()) ImGui::TextDisabled("No controller is connected.");
+    else ImGui::TextDisabled("Hold B (or Circle) for a second to end the test.");
+    if (!std::ranges::any_of(all, [](const host::Display::Controller& c) { return (c.buttons & host::kPadB) != 0; })) test_end_since_ = 0;
+    else if (test_end_since_ == 0) test_end_since_ = SDL_GetTicks();
+    else if (SDL_GetTicks() - test_end_since_ >= 1000) end_test_ = true, test_end_since_ = 0;
     for (size_t i = 0; i < all.size(); ++i) {
         const host::Display::Controller& c = all[i];
         ImGui::PushID(int(i));
@@ -1438,7 +1449,7 @@ void Menu::one_press() {
         }
 #endif
     }
-    ImGui::TextDisabled("Light for a weak graphics card, Best for a strong one. Least delay turns vsync off: the picture may tear.");
+    ImGui::TextDisabled("Light for a weak graphics card, Best for a strong one: they set the resolution, the texture filtering, SMAA and FSR. Least delay turns vsync off: the picture may tear.");
 }
 
 void Menu::picture_page() {

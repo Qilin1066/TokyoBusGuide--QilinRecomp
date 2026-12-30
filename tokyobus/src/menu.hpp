@@ -260,6 +260,10 @@ private:
     uint64_t active_until_ = 0, drawn_at_ = 0;
     std::set<std::pair<uint32_t, uint8_t>> axes_held_;
     bool live_ = false;
+    // The controllers' test on show: no controller works the menu then, or its own buttons couldn't be tested; nor after
+    // it until its buttons are let go.
+    bool testing_ = false, pads_tested_ = false, end_test_ = false;
+    uint64_t test_end_since_ = 0, test_over_ = 0;  // SDL ticks: B held since, the test closed at (0: neither)
     std::string frame_detail_;
     std::string about_note_;     // said under the About part's buttons
     // Set by the file writer's thread (it may outlive the menu): a settings save failed; F9's banner.
