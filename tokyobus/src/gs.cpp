@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include "qilin/rt/report.hpp"
@@ -110,8 +111,9 @@ void Gs::write_privileged(uint32_t addr, uint64_t v) {
     case 0x1010: write_imr(v); return;
     case 0x1040: busdir_ = v & 1; return;
     case 0x1080: siglblid_ = v; return;
-    default: qilin::rt::fatal("GS: write of 0x%016llx to unknown privileged register 0x%08x",
-                              static_cast<unsigned long long>(v), addr);
+    default:
+        if (!std::exchange(unassigned_said_, true))
+            qilin::rt::log("GS: a write of 0x%016llx to 0x%08x, where the GS has no register: ignored", static_cast<unsigned long long>(v), addr);
     }
 }
 
@@ -132,7 +134,9 @@ uint64_t Gs::read_privileged(uint32_t addr) {
     case 0x0090: return dispfb_[1];
     case 0x00A0: return display_[1];
     case 0x00E0: return bgcolor_;
-    default: qilin::rt::fatal("GS: read of unknown privileged register 0x%08x", addr);
+    default:
+        if (!std::exchange(unassigned_said_, true)) qilin::rt::log("GS: a read of 0x%08x, where the GS has no register: 0", addr);
+        return 0;
     }
 }
 
@@ -188,6 +192,12 @@ void Gs::write_register(uint32_t reg, uint64_t v) {
     case 0x06: case 0x07: {
         Context& c = ctx_[reg - 6];
         c.tex0 = v;
+        // (The GS has no texture larger than 1024 a side: a size written above that is taken as that. It stopped the game.)
+        for (const unsigned at : {26u, 30u})
+            if (const uint64_t size = bits(v, at, 4); size > 10) {
+                if (!std::exchange(tex_size_said_, true)) qilin::rt::log("GS: a texture of 2^%u texels a side: taken as 2^10", static_cast<unsigned>(size));
+                c.tex0 = (c.tex0 & ~(uint64_t{15} << at)) | uint64_t{10} << at;
+            }
         load_clut(v);
         return;
     }
@@ -252,15 +262,15 @@ void Gs::write_register(uint32_t reg, uint64_t v) {
         return;
     }
     // A+D padding in tbg2's packets, always with 0: 0x7F (libgraph's SCE_GS_NOP) and 0x0F (the GIF's NOP descriptor
-    // number used as an address). No GS register is at either and the GS ignores such writes; any other value or
-    // unassigned address still stops the game.
+    // number used as an address). No GS register is at either and the GS ignores such writes, as it does any other
+    // value there and any other address without a register: said once (they stopped the game).
     case 0x0F:
     case 0x7F:
-        if (v != 0) qilin::rt::fatal("GS: write of 0x%016llx to the unassigned address 0x%02x", static_cast<unsigned long long>(v), reg);
-        return;
+        if (v == 0) return;
+        [[fallthrough]];
     default:
-        qilin::rt::fatal("GS: write of 0x%016llx to unknown general register 0x%02x",
-                         static_cast<unsigned long long>(v), reg);
+        if (!std::exchange(unassigned_said_, true))
+            qilin::rt::log("GS: a write of 0x%016llx to 0x%02x, where the GS has no register: ignored, as it does", static_cast<unsigned long long>(v), reg);
     }
 }
 
@@ -434,8 +444,9 @@ void Gs::vertex_kick(uint64_t xyz, bool has_fog, bool draw) {
     unsigned need = kNeed[prim_type];
     queue_[queued_++] = vx;
     if (queued_ < need) return;
-    if (draw) {
-        if (prim_type == 7) qilin::rt::fatal("GS: drawing with PRIM type 7 (prohibited)");
+    if (draw && prim_type == 7) {  // (no such primitive: nothing to draw)
+        if (!std::exchange(prim7_said_, true)) qilin::rt::log("GS: a vertex with PRIM type 7, which draws nothing");
+    } else if (draw) {
         Vertex v[3];
         for (unsigned i = 0; i < need; ++i) v[i] = queue_[i];
         // Widescreen: 2D (sprites; with flat_paths, PATH2/3 and PATH1 while the game draws 2D there) placed for it.

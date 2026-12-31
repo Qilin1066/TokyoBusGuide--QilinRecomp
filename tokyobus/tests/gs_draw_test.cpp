@@ -777,6 +777,30 @@ int main() {
         CHECK(shown == 2 && w == 64 && h == 32 && black, "display off: %d pictures, %ux%u, black %d", shown, w, h, int(black));
     }
 
+    // What a game shouldn't write goes by, as on the console (each stopped the game): a register that isn't there, a PRIM
+    // type that isn't, a texture larger than there is.
+    {
+        auto g = std::make_unique<Gs>();
+        setup(*g);
+        g->write_register(0x7F, 5);
+        g->write_register(0x0F, 5);
+        g->write_register(0x30, 5);
+        g->write_privileged(0x120000F0, 5);
+        CHECK(g->read_privileged(0x120000F0) == 0, "a privileged address without a register reads as 0");
+        sprite(*g, 10, 10, 20, 20, 0, rgbaq(255, 0, 0, 0x80), 7);
+        CHECK(px(*g, 12, 12) == 0, "PRIM type 7 draws nothing");
+        g->local_memory().write(PSMCT32, 0x2000, 16, 3, 2, 0x80112233u);
+        g->write_register(0x06, uint64_t(0x2000) | uint64_t(16) << 14 | uint64_t(PSMCT32) << 20 | uint64_t(15) << 26 | uint64_t(12) << 30 |
+                                    uint64_t(1) << 34 | uint64_t(1) << 35);
+        g->write_register(0x14, 0);
+        g->write_register(0x00, 6 | 1 << 4 | 1 << 8);
+        g->write_register(0x03, 0);
+        g->write_register(0x05, xyz(0, 0, 0));
+        g->write_register(0x03, uint64_t(8 * 16) | uint64_t(8 * 16) << 16);
+        g->write_register(0x05, xyz(8, 8, 0));
+        CHECK(px(*g, 3, 2) == 0x80112233u, "a texture of 2^15 x 2^12: %08x", px(*g, 3, 2));
+    }
+
     if (failures) { std::printf("gs_draw_test: %d failures\n", failures); return 1; }
     std::printf("gs_draw_test: ok\n");
     return 0;

@@ -292,6 +292,7 @@ private:
     bool xfer_active_ = false;
     bool xfer_started_ = false;  // a host->local transfer was started (TRXDIR 0) since the last other or RESET
     bool xfer_excess_said_ = false;
+    bool unassigned_said_ = false, prim7_said_ = false, tex_size_said_ = false;  // (logged once each)
     uint32_t xfer_x_ = 0, xfer_y_ = 0;
     std::vector<uint8_t> xfer_carry_;
     std::vector<U128> readback_;
