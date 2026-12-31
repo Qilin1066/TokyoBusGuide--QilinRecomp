@@ -323,6 +323,9 @@ void test_disc_away(const fs::path& work) {
     CHECK(d.open(iso));
     std::vector<uint8_t> want(kSectorSize), got(kSectorSize);
     CHECK(d.try_read(22, 1, want.data()));
+    // (Before each cut a read from the image's start: the C library may keep the last piece read, macOS's does, and
+    // answer from it without looking at the file.)
+    CHECK(d.try_read(0, 1, got.data()));
     // Cut short under the open file: the read fails, and works once the whole image is back.
     fs::copy_file(iso, aside);
     fs::resize_file(iso, 20 * kSectorSize);
@@ -336,6 +339,7 @@ void test_disc_away(const fs::path& work) {
     });
     CHECK(d.try_read(22, 1, got.data()) && got == want);
     back.join();
+    CHECK(d.try_read(0, 1, got.data()));
     // Another disc of the same size in its place: not read from.
     fs::resize_file(iso, 20 * kSectorSize);
     std::thread swap([&] {
