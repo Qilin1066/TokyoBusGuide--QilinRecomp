@@ -28,7 +28,8 @@ set(QILIN_HOST_DIR ${CMAKE_CURRENT_LIST_DIR})
 # counted for a crash to wait for (writes_under_way.hpp).
 find_package(Threads REQUIRED)
 add_library(qilin_file_store STATIC ${QILIN_HOST_DIR}/src/file_store.cpp ${QILIN_HOST_DIR}/src/file_writer.cpp
-    ${QILIN_HOST_DIR}/src/short_memory.cpp ${QILIN_HOST_DIR}/src/writes_under_way.cpp ${QILIN_HOST_DIR}/src/thread_priority.cpp)
+    ${QILIN_HOST_DIR}/src/short_memory.cpp ${QILIN_HOST_DIR}/src/writes_under_way.cpp ${QILIN_HOST_DIR}/src/thread_priority.cpp
+    ${QILIN_HOST_DIR}/src/sent_messages.cpp)
 target_include_directories(qilin_file_store PUBLIC ${QILIN_HOST_DIR}/include)
 target_link_libraries(qilin_file_store PRIVATE qilin_warnings PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 add_executable(qilin_file_store_test ${QILIN_HOST_DIR}/tests/file_store_test.cpp)

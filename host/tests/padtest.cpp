@@ -560,6 +560,13 @@ int main() {
             SDL_OnApplicationDidEnterForeground();
             check(!d.in_background() && kept == 2 && show_pixel(), "a call over the game, and back before the next poll: the pictures go on");
             d.set_background_step({});
+            // Away and back so fast that SDL tells nobody: only the window is another one (Android's, set here by hand).
+            const unsigned remade = d.surfaces_remade();
+            int another = 0;
+            SDL_SetPointerProperty(SDL_GetWindowProperties(test_window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, &another);
+            check(show_pixel() && show_pixel() && d.surfaces_remade() == remade + 1, "another native window, unannounced: another surface, once");
+            SDL_ClearProperty(SDL_GetWindowProperties(test_window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER);
+            check(show_pixel() && d.surfaces_remade() == remade + 1, "none just now: the surface stays");
             check(!d.take_low_memory(), "memory is asked for back: not yet");
             SDL_OnApplicationDidReceiveMemoryWarning();
             d.poll();

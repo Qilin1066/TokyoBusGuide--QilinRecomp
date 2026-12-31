@@ -39,4 +39,18 @@ private:
     std::atomic<bool> away_{false}, returned_{false};
 };
 
+// The native window the picture's surface was made on. A phone gives the game another one each time it was away, and
+// SDL's words on the app don't say so for sure: a pause and its end that come within one of the game's pictures cancel
+// each other out (Android_SendLifecycleEvent), and neither is told. So the window is looked at itself. The surface
+// holds on to its window, so another one never has the same address.
+class SurfaceWindow {
+public:
+    void made_on(const void* window) { window_ = window; }
+    // Null: it has none just now (between two), and there is nothing to make a surface on.
+    bool another(const void* now) const { return now && now != window_; }
+
+private:
+    const void* window_ = nullptr;
+};
+
 }  // namespace qilin::host

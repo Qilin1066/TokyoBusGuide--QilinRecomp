@@ -52,7 +52,7 @@ bool gone() {
 void say_fault() {
     const std::lock_guard hold(g_probe.lock);
     if (!g_probe.device) return;
-    if (!g_probe.faults) {
+    if (!g_probe.faults || !vkGetDeviceFaultInfoEXT) {
         std::fputs(QILIN_APP ": the graphics device is lost; this driver gives no reason (no VK_EXT_device_fault)\n", stderr);
         return;
     }

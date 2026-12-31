@@ -38,6 +38,16 @@ int main() {
     constexpr Word kWords[] = {Word::will_leave, Word::has_left, Word::will_come_back, Word::in_front, Word::ending};
     check(back_once(run({Word::will_leave, Word::has_left, Word::will_come_back, Word::in_front})), "the home screen and back");
     check(back_once(run({Word::will_leave, Word::in_front})), "Control Centre or a call over the game, and back");
+    {
+        // Away and back within one picture: no word of it, but another window (Android).
+        const int first = 0, second = 0;
+        qilin::host::SurfaceWindow on;
+        on.made_on(&first);
+        check(!on.another(&first) && !on.another(nullptr), "the same window, or none just now: the surface stays");
+        check(on.another(&second), "another window without a word from the system: another surface");
+        on.made_on(&second);
+        check(!on.another(&second), "made on it: once");
+    }
     check(back_once(run({Word::will_leave, Word::will_leave, Word::has_left, Word::has_left, Word::will_come_back, Word::in_front, Word::in_front})),
           "every word twice: told once each way");
     check(back_once(run({Word::has_left, Word::in_front})), "leaving known only once it has happened");

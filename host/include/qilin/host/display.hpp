@@ -161,6 +161,8 @@ public:
     // Whether a phone's or tablet's system has asked for memory back since the last call: what isn't needed now
     // should be let go, or the system may end the app.
     bool take_low_memory();
+    // How often the window's surface was made again (tests).
+    unsigned surfaces_remade() const;
     // Run as the app leaves the front, or the system ends it, from inside poll():
     // what is only in memory is written there, and other threads' GPU work is
     // stopped, as the system may stop the app right after without another word.

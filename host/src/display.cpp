@@ -396,6 +396,10 @@ struct Display::Impl {
     // iPadOS and Android: whether the app is in front (not in the background, nor another app's or the
     // system's view over it). Nothing is drawn or submitted while it isn't.
     AppFront front;
+    SurfaceWindow surface_window;
+    unsigned surfaces_remade = 0;
+    // Android's; null elsewhere.
+    const void* native_window() const { return SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr); }
     std::function<void()> on_background;  // (set_background_step)
     std::thread::id loop_thread;
     bool app_watched = false;
@@ -869,6 +873,8 @@ struct Display::Impl {
         surface = VK_NULL_HANDLE;
         need_rebuild = true;
         waitable_id = 0;
+        ++surfaces_remade;
+        surface_window.made_on(native_window());  // (before: one that changes meanwhile is seen at the next picture)
 #if defined(QILIN_IOS)
         surface = make_metal_surface(gpu.instance, window);
 #else
@@ -1289,6 +1295,7 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
         SDL_DestroyProperties(props);
         if (!d.window) die("can't open a window: %s", SDL_GetError());
         d.loop_thread = std::this_thread::get_id();
+        d.surface_window.made_on(d.native_window());
         d.app_watched = SDL_AddEventWatch(Impl::app_watch, &d);
 #if !defined(QILIN_IOS) && !defined(__ANDROID__)
         // (Dragged down to a few pixels, the settings menu couldn't be used in it.)
@@ -1840,6 +1847,7 @@ void Display::wait_for_gameplay_release() {
 }
 bool Display::gameplay_input_blocked() const { return impl_->gameplay_release_pending; }
 bool Display::in_background() const { return impl_->front.away(); }
+unsigned Display::surfaces_remade() const { return impl_->surfaces_remade; }
 bool Display::take_low_memory() { return impl_->low_memory.exchange(false, std::memory_order_relaxed); }
 void Display::set_background_step(std::function<void()> step) { impl_->on_background = std::move(step); }
 Display::PadState Display::pad_state() const { return pad_state(0); }
@@ -2004,14 +2012,11 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
             return false;
         }
         // Back in front: the window's images may have changed size, or be out of date.
-        if (d.front.take_return()) {
-            d.need_rebuild = true, d.suboptimal_rebuilds = 0;
-#if defined(__ANDROID__)
-            // Its window is another one now, and not every driver says that the old one's surface is lost: some refuse
-            // new images for it again and again, and after ten seconds of that the game ended. (From Captain Toad's.)
-            d.recreate_surface(true);
-#endif
-        }
+        if (d.front.take_return()) d.need_rebuild = true, d.suboptimal_rebuilds = 0;
+        // Its window is another one (Android, after each time away), and not every driver says that the old one's surface
+        // is lost: some refuse new images for it again and again, and after ten seconds of that the game ended. (From
+        // Captain Toad's; the window itself is asked, see SurfaceWindow.)
+        if (d.surface_window.another(d.native_window())) d.recreate_surface(true);
         if (d.need_rebuild || d.vsync_built != d.picture.vsync ||
             (!d.picture.vsync && d.vrr_built != d.picture.variable_refresh) || d.low_latency_built != d.picture.low_latency || !d.swapchain ||
             (d.want_copyable && !d.built_for_copy)) {
