@@ -74,7 +74,7 @@ public final class TurnipArchiveTest {
     }
 
     public static void main(String[] args) throws IOException {
-        Path parent = Files.createTempDirectory("toy-turnip-test-");
+        Path parent = Files.createTempDirectory("tokyobus-turnip-test-");
         try {
             byte[] valid = zip(LIBRARY, 183, 2);
             checkPack(parent, valid, true);

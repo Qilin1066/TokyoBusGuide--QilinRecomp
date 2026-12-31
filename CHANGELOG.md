@@ -30,9 +30,12 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - A disc image that can't be read for a moment (a USB or network drive asleep, unplugged or out of reach) no longer ends the game: it is read again, and if that doesn't help the game pauses and asks you to connect the drive, with "Try again" and "Quit". Music and voices wait with it.
 - Android: a touch or a press on the game takes it out of its pause while another window keeps the focus (a handheld's floating panel, a chat bubble, a split screen).
+- Android: the system's bars no longer lie over the game.
+- Android: back from another app the window's surface is made anew, where some makers' drivers refused the old one until the game ended.
 - The pause for another window says why it is there, and no longer begins before the first picture.
 - Phones and tablets: textures no longer in use are given back as the app leaves the front, or when the system is short of memory.
 - Graphics commands the console ignores no longer end the game.
+- When the graphics driver stops, the log holds the driver's own reason, where it gives one.
 - Windows: the game can save in a data folder with a very long path (some 175 characters and more). Every change to the memory card was refused there.
 - A settings file cut short by a power cut is replaced by the last good one.
 - Android: uninstalling the app offers to keep its data, the saves among it.
