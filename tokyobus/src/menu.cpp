@@ -534,6 +534,13 @@ void Menu::open_for(const std::string& why) {
     toggle();
 }
 
+void Menu::ask_about_disc() {
+    if (!ok_) return;
+    disc_question_ = true;
+    active_until_ = SDL_GetTicks() + 500;  // (drawn now, had the menu been open and at rest)
+    if (!wants_pause()) toggle();
+}
+
 void Menu::toggle() {
     if (open_ || opening_) {
         close();
@@ -828,7 +835,7 @@ void Menu::touch_settings() {
 void Menu::close() {
     if (open_) save();
     if (open_) ImGui::SetWindowFocus(nullptr);
-    open_ = opening_ = peek_ = live_ = false;
+    open_ = opening_ = peek_ = live_ = disc_question_ = false;
     testing_ = pads_tested_ = false;
     end_test_ = true;  // (left open, the test had the controller at once when the menu was next opened with it)
     moving_ = {};
@@ -1330,6 +1337,19 @@ void Menu::draw_menu() {
             quit_ = true;
             ImGui::CloseCurrentPopup();
         }
+        ImGui::end_question();
+    }
+    if (disc_question_ && !ImGui::IsPopupOpen("Disc?")) ImGui::OpenPopup("Disc?");
+    if (begin_question(static_cast<SDL_Window*>(display_.sdl_window()), "Disc?")) {
+        ImGui::TextUnformatted("The disc image can't be read. Connect its drive again, then try again.");
+        ImGui::TextUnformatted("If the drive is connected, the image may be damaged.");
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (ImGui::Button("Try again")) {
+            close_asked_ = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Quit")) quit_ = true;
         ImGui::end_question();
     }
     ImGui::Separator();

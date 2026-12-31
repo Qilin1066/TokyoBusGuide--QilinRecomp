@@ -85,6 +85,13 @@ if(TARGET tokyobus_window AND NOT QILIN_IOS AND NOT ANDROID)
         endif()
     endforeach()
     target_compile_definitions(tokyobus_menu_layout_phone_test PRIVATE QILIN_MENU_HANDHELD=1)
+    # A phone's words to the app (out of the front, short of memory), from SDL's own calls to main.cpp's and the menu's
+    # handlers. With a window and Vulkan 1.3; skips (77) without, as qilin_vktest.
+    add_executable(tokyobus_app_events_test ${qilin_src}/tokyobus/tests/app_events_test.cpp)
+    target_link_libraries(tokyobus_app_events_test PRIVATE qilin_host_tokyobus SDL3::SDL3-static qilin_warnings)
+    qilin_tool(tokyobus_app_events_test)
+    add_test(NAME tokyobus_app_events_test COMMAND tokyobus_app_events_test)
+    set_tests_properties(tokyobus_app_events_test PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 endif()
 
 add_executable(tokyobus_save_history_test ${qilin_src}/tokyobus/tests/save_history_test.cpp ${qilin_src}/tokyobus/src/save_history.cpp)

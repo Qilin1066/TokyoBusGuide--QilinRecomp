@@ -150,6 +150,8 @@ struct MenuLayoutTest {
         page("a notice", {}, &Menu::draw_banner);
         menu.notify("Drag each control to where you want it. Touch between them when you are done.", 60000);
         page("the controls being moved", {}, &Menu::draw_banner);
+        menu.notify("Paused: another app is in front. Touch the picture to go on.", 60000);
+        page("the pause's note", {}, &Menu::draw_banner);
         page("Picture", {});
         page("Picture, back to the defaults", [] {
             auto& bars = ::ImGui::GetCurrentContext()->TabBars;
@@ -178,6 +180,10 @@ struct MenuLayoutTest {
         page("Wheel, combined pedals", {});
         page("Quit?", press("Quit the game"));
         asked("quit");
+        menu.disc_question_ = true;
+        page("Disc?", {});
+        asked("the disc");
+        menu.disc_question_ = false;
         ::ImGui::DestroyContext();
     }
 };

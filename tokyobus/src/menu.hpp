@@ -96,6 +96,10 @@ public:
     }
     // Opens the menu for the player, saying why.
     void open_for(const std::string& why);
+    // The disc image can't be read: the menu opens (or is open) with that question over it. "Try again", or the menu
+    // closed in any other way, ends it.
+    void ask_about_disc();
+    bool asks_about_disc() const { return disc_question_; }
     // Once per pass of the main loop, after the display's poll: opens once
     // the game's frames have stopped, builds the menu's (or the hint's, or
     // the frame times') drawing.
@@ -190,6 +194,7 @@ private:
     std::string title_;
     Hooks hooks_;
     bool ok_ = false, opening_ = false, open_ = false, quit_ = false, close_asked_ = false;
+    bool disc_question_ = false;  // (until the menu closes)
     bool focus_next_ = false;  // focus the settings window at the next draw (each visit's first)
     bool sdl_backend_ = false, vulkan_backend_ = false;
     bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false;

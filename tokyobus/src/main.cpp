@@ -44,6 +44,7 @@
 #include "sha256.hpp"
 #include "sound_output.hpp"
 #include "dev_clock.hpp"
+#include "disc_wait.hpp"
 #include "dmac.hpp"
 #include "fault.hpp"
 #include "fine_condition.hpp"
@@ -77,6 +78,7 @@
 #include "vu_programs.hpp"
 #include "widescreen.hpp"
 #if defined(__ANDROID__)
+#include <malloc.h>
 #include <SDL3/SDL_main.h>
 #endif
 
@@ -651,7 +653,13 @@ std::atomic<iop::Iop*> g_exit_iop{nullptr};
 // at most `limit`: the process ending cut a save the player had just made off part way, and the card kept the old one.
 void wait_for_iop_saves(std::chrono::milliseconds limit) {
     iop::Iop* const io = g_exit_iop.load(std::memory_order_acquire);
-    if (io && !io->wait_host_done(limit)) qilin::rt::log("IOP: its host work (a save?) still running at the end");
+    if (!io) return;
+    const auto until = std::chrono::steady_clock::now() + limit;
+    bool done = false;
+    // (In steps: a disc read that began to wait for the player just as the game ended is let go again.)
+    while (!(done = io->wait_host_done(std::chrono::milliseconds(100))) && std::chrono::steady_clock::now() < until)
+        if (disc_wait().ended()) disc_wait().end();
+    if (!done) qilin::rt::log("IOP: its host work (a save?) still running at the end");
 }
 
 void gs_wait() {
@@ -1247,10 +1255,10 @@ int run(int argc, char** argv) {
         draw_with_card();
         GsVk& vk = *vk_made;
         uint64_t presented_n = 0;
-        // (In an optional: it goes before the pause that ends the run, which would hold its thread at the sound's hold
+        // (Behind a pointer: it goes before the pause that ends the run, which would hold its thread at the sound's hold
         // point, where joining it would wait for good.)
-        std::optional<sound::SoundOutput> sound_out;
-        sound_out.emplace([&sound_modules, &wav](int16_t* lr, size_t frames) {
+        std::unique_ptr<sound::SoundOutput> sound_out;
+        sound_out = std::make_unique<sound::SoundOutput>([&sound_modules, &wav](int16_t* lr, size_t frames) {
             sound_modules.system().render(lr, frames);
             wav.write(lr, frames);
         },
@@ -1324,6 +1332,13 @@ int run(int argc, char** argv) {
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
+#if defined(__ANDROID__) || defined(QILIN_IOS)
+            // (The system ends the largest apps first.)
+            if (gs_kept.owns_lock()) vk.release_unused();
+#endif
+#if defined(__ANDROID__)
+            mallopt(M_PURGE, 0);  // (what the program has freed, which its allocator keeps for later)
+#endif
             std::fflush(nullptr);
         };
         const auto last_picture = [&vk, &gs_kept](std::vector<uint8_t>& rgba, uint32_t& w, uint32_t& h) {
@@ -1424,10 +1439,14 @@ int run(int argc, char** argv) {
             menu.set_frame_source(last_picture);  // F9's capture
         };
         set_steps();
+        if (display.in_background()) away_step();  // (left before there was a step to run)
         frame_tools::StillWatch still;
         double watched = 0.0;
         unsigned pads_playing = 0;
         bool held_unfocused = false;  // [display] pause_unfocused holds the game now
+        uint64_t note_shown = 0;      // the picture shown again under its note, last (SDL ticks)
+        bool disc_asked = false;      // the menu asks about a disc image that can't be read
+        if (menu.ok()) disc_wait().ask_player();
         // The graphics device lost (the driver stopped or reset the GPU: a driver's fault or update, a card
         // overheating, the computer woken from sleep), found by the GS's thread (GsVk::lost) or by this one. The game is
         // paused where it is, what it still draws drawn in software; the window, the device, GsVk and the menu are made
@@ -1611,15 +1630,40 @@ int run(int argc, char** argv) {
                 // The menu's pause is its own: closing it ends any, and this one is taken again if it is still wanted.
                 const bool settling = g_frames.load(std::memory_order_relaxed) < settled_at && std::chrono::steady_clock::now() < settled_by;
                 if (!settling && std::exchange(menu_again, false)) menu.open_for(kDrawsAgain);
-                const bool away = settings.pause_unfocused && !display.focused() && !settling;
-                if (menu.wants_pause()) held_unfocused = false;
-                else if (away != held_unfocused) request_pause(held_unfocused = away);
+                // (On Android the other window can keep the focus for good, a handheld's floating panel: a touch on the
+                // picture gives it back to the game, GameActivity.java.)
+                const bool away = !menu.wants_pause() && waits_unfocused(settings.pause_unfocused, display.focused(), settling, window_presents != 0, held_unfocused);
+                if (away != held_unfocused) {
+                    held_unfocused = away;
+                    if (!menu.wants_pause()) request_pause(away);
+#if defined(__ANDROID__)
+                    menu.notify(away ? "Paused: another app is in front. Touch the picture to go on." : "", away ? uint64_t{1} << 40 : 0);
+#else
+                    menu.notify(away ? "Paused: another window is in front." : "", away ? uint64_t{1} << 40 : 0);
+#endif
+                    qilin::rt::log("%s", away ? "another window has the focus: the game is paused (pause_unfocused)" : "the game goes on");
+                }
+                // A disc read that failed for two seconds waits for the player (disc_wait.hpp).
+                if (disc_asked && !menu.asks_about_disc()) {
+                    disc_asked = false;
+                    disc_wait().again();
+                    for (int k = 0; k < 100 && disc_wait().wanted(); ++k) SDL_Delay(1);  // (until those that waited have begun again)
+                } else if (!disc_asked && disc_wait().wanted()) {
+                    qilin::rt::log("the disc image still can't be read: the player is asked");
+                    disc_asked = true;
+                    menu.ask_about_disc();
+                }
                 unsigned pads = 0;
                 for (unsigned player = 0; player < 4; ++player) pads += display.pad_state(player).controller_instance != 0;
                 if (pads < std::exchange(pads_playing, pads) && settings.pause_on_disconnect && !menu.wants_pause()) {
                     qilin::rt::log("a controller that was playing was disconnected: the settings menu opens (pause_on_disconnect)");
                     menu.open_for("A controller was disconnected: the game is paused. Connect it again, then close this menu (Esc).");
                 }
+            }
+            if (display.take_low_memory() && !lost) {
+                qilin::rt::log("the system asked for memory back: textures and what can be made again are let go");
+                const std::lock_guard lk(g_gs_mutex);
+                vk.release_unused();
             }
             if (wall - watched >= 0.5) {
                 watched = wall;
@@ -1692,7 +1736,13 @@ int run(int argc, char** argv) {
             display.right_stick(in.right_x, in.right_y);
             display.triggers(in.left_trigger, in.right_trigger);
             const bool menu_open = menu.ok() && menu.is_open();
-            std::unique_lock iop_lock(g_iop_mutex);
+            // (A thread of the game waiting for the disc may hold it: the window goes on without, or it couldn't ask.)
+            std::unique_lock iop_lock(g_iop_mutex, std::try_to_lock);
+            while (!iop_lock.owns_lock() && !disc_wait().trouble()) {
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+                (void)iop_lock.try_lock();
+            }
+            const bool reaches_game = iop_lock.owns_lock();
             if (menu_open) display.wait_for_gameplay_release();
             const bool block_pad = menu_open || !display.focused() || display.gameplay_input_blocked();
             // The mute key or button: at the press, whatever else is held.
@@ -1702,8 +1752,10 @@ int run(int argc, char** argv) {
             PadState pad = block_pad ? PadState{} : compose(controls, in);
             if (!block_pad && menu.ok()) pad = touched_pad(pad, menu.touch_state(), settings.wheel.pad, menu.pad_layout());
             if (!menu_open) apply_script(script, t, pad);
-            apply_pokes();
-            iop.pads().set_input(0, pad);
+            if (reaches_game) {
+                apply_pokes();
+                iop.pads().set_input(0, pad);
+            }
             // The steering wheel (docs/wheels.md): tbg2's own LGDEV, or as the pad.
             const auto now = std::chrono::steady_clock::now();
             WheelState w = wheel.poll(std::chrono::duration<float>(now - last).count());
@@ -1713,7 +1765,9 @@ int run(int argc, char** argv) {
             wheel.pause(wheel_inactive || wheel_release.steering_held());
             if (!menu_open) script.events.apply(g_clock_ticks.load(std::memory_order_relaxed), w);
             last = now;
-            if (tbg2 && settings.wheel.tbg2_mode == "lgdev") {
+            if (!reaches_game) {
+                wheel.set_force({});
+            } else if (tbg2 && settings.wheel.tbg2_mode == "lgdev") {
                 iop.lgdev().set_input(w);
                 iop.pads().set_wheel(0, lgdev_pad_share(w), settings.wheel.pad);  // (pad_wheel.hpp: the game's "Analog")
                 wheel.set_force(iop.lgdev().force());
@@ -1721,8 +1775,8 @@ int run(int argc, char** argv) {
                 iop.pads().set_wheel(0, w, settings.wheel.pad);
                 wheel.set_force({});
             }
-            const iop::Rumble r = iop.pads().take_rumble(0);
-            iop_lock.unlock();
+            const iop::Rumble r = reaches_game ? iop.pads().take_rumble(0) : iop::Rumble{};
+            if (reaches_game) iop_lock.unlock();
             float low = 0, high = 0;
             const bool trying = menu.ok() && menu.trying_rumble();  // (the menu's "Try it", both motors)
             rumble_strengths(settings, trying || r.small_motor, trying ? uint8_t{255} : r.large_motor, low, high);
@@ -1740,8 +1794,12 @@ int run(int argc, char** argv) {
             drawing([&] {
                 const std::lock_guard use(shown_use);
                 presented = show_newest(attempted_n);
-                if (attempted_n == presented_n && !presented && !menu_rests && menu.ok() && menu.is_open())
+                // (Paused without the menu: ten times a second, for the note that says why.)
+                const bool note_due = held_unfocused && SDL_GetTicks() - note_shown >= 100;
+                if (attempted_n == presented_n && !presented && menu.ok() && (menu.is_open() ? !menu_rests : note_due)) {
+                    note_shown = SDL_GetTicks();
                     display.present_again(true);  // (the last picture is GsVk's drawn image, kept as it is)
+                }
             });
             capture_shown(presented);
             // (Presenting waits for the display.) Otherwise until the GS's thread composes the next picture, presented as
@@ -1749,7 +1807,7 @@ int run(int argc, char** argv) {
             // the window and the pads are still polled while no picture comes (a pause, the menu).
             if (!presented) {
                 std::unique_lock lk(newest.m);
-                newest.composed.wait_for(lk, std::chrono::milliseconds(menu_rests ? 10 : 2), [&] { return newest.n != attempted_n && newest.pic.image; });
+                newest.composed.wait_for(lk, std::chrono::milliseconds(menu_rests || held_unfocused ? 10 : 2), [&] { return newest.n != attempted_n && newest.pic.image; });
             }
             if (settings.render_resolution == 0) {  // "the window's": GsVk picks the scale from its height
                 int ww = 0, wh = 0;
@@ -1760,6 +1818,7 @@ int run(int argc, char** argv) {
             if (seconds > 0 && wall > seconds) kernel::request_exit(0);  // (the host's seconds, whatever the clock)
             if (end_reached(wall)) kernel::request_exit(0);
         }
+        disc_wait().end();  // (nobody is left to ask)
         // The window's place, then the window away at once: what is left to write is written behind it. (Not as the system
         // signs out: it gives a program whose window shows the time to finish.)
         const Settings was = settings;
@@ -1793,7 +1852,8 @@ int run(int argc, char** argv) {
         log_sound_deadlines(*sound_out);
         // (Quit from the menu, or closed while it paused the game: the mixer held in that pause could never be joined.)
         request_pause(false);
-        sound_out.reset();
+        if (disc_wait().trouble()) (void)sound_out.release();  // (a thread that waits for the disc may hold the mixer's lock)
+        else sound_out.reset();
         request_pause(true);
         wav.close();
         close_sound_trace();

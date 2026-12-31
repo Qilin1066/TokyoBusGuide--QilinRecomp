@@ -38,4 +38,11 @@ inline bool frames_held() { return held_at(HoldPoint::vertical_blank); }
 // over. True if it waited.
 bool hold_while_paused(HoldPoint where);
 
+// [display] pause_unfocused: whether the game waits because another window has the focus. `settling`: the renderer was just
+// made again. Not before the window has shown a picture (`shown`): the pause would stand on a black screen, and the player
+// has nothing to touch or click there. `held`: it waits for that already.
+constexpr bool waits_unfocused(bool wanted, bool focused, bool settling, bool shown, bool held) {
+    return wanted && !focused && !settling && (shown || held);
+}
+
 }  // namespace tokyobus

@@ -15,16 +15,24 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Phones and tablets: with "Ease off" on the Performance page (off until you turn it on), the game keeps the console's own pace and leaves out anti-aliasing and upscaling while the device is hot or saves its battery.
 - The frame times (F3) say when the graphics card or the processor holds the picture back.
 - A guide to common problems and what to do about them: docs/troubleshooting.md.
+- Android: "GPU driver" in the app takes a Turnip driver of your choice, for Adreno devices whose own driver is older than Vulkan 1.3. It is checked before it is used, and a driver that doesn't get the game to its first picture is set aside.
 
 ### Changed
 
 - The settings menu is drawn only a few times a second while nothing in it changes.
 - Compiled shaders are written to the disk while the menu is open or as the game ends, no longer in the middle of play; those of anti-aliasing, upscaling and the menu are kept too.
 - The window closes at once when you quit; what is left to save is written behind it.
+- Android: "Save troubleshooting log" puts every log into one file: both games' with their settings, the driver check's and the build's. It saved only the newest.
+- Android: the game can be built before a Vulkan 1.3 driver is there.
 - PNG textures load faster, and the pictures of a problem report are made without stopping the game.
 
 ### Fixed
 
+- A disc image that can't be read for a moment (a USB or network drive asleep, unplugged or out of reach) no longer ends the game: it is read again, and if that doesn't help the game pauses and asks you to connect the drive, with "Try again" and "Quit". Music and voices wait with it.
+- Android: a touch or a press on the game takes it out of its pause while another window keeps the focus (a handheld's floating panel, a chat bubble, a split screen).
+- The pause for another window says why it is there, and no longer begins before the first picture.
+- Phones and tablets: textures no longer in use are given back as the app leaves the front, or when the system is short of memory.
+- Graphics commands the console ignores no longer end the game.
 - Windows: the game can save in a data folder with a very long path (some 175 characters and more). Every change to the memory card was refused there.
 - A settings file cut short by a power cut is replaced by the last good one.
 - Android: uninstalling the app offers to keep its data, the saves among it.

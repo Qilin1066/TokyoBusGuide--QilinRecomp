@@ -636,6 +636,10 @@ int main() {
     }
 
     // ---- The pause ----
+    static_assert(waits_unfocused(true, false, false, true, false) && waits_unfocused(true, false, false, false, true), "another window in front: paused");
+    static_assert(!waits_unfocused(true, false, false, false, false), "not before the first picture");
+    static_assert(!waits_unfocused(false, false, false, true, true) && !waits_unfocused(true, true, false, true, true) &&
+                  !waits_unfocused(true, false, true, true, true), "nor where it isn't wanted, the window is in front, or the renderer was just made again");
     {
         check(!pause_requested() && !hold_while_paused(HoldPoint::vertical_blank), "no pause: a hold point goes straight on");
         request_pause(true);
