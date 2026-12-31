@@ -107,6 +107,9 @@ public:
     bool quit_requested() const { return quit_; }
     // Text shown in the window's corner for a while (what the settings file had wrong, at the start).
     void notify(const std::string& text, uint64_t ms = 20000);
+    // Why the game stands still without the menu, shown until the next call; "": it goes on. Apart from the notices, so
+    // that neither takes the other away (a save that couldn't be written).
+    void pause_note(const std::string& why) { pause_note_ = why; }
     void set_restore_note(const std::string& text) { restore_note_ = text; }
     // Whether the controls changed since the last call (the main loop's table of them is rebuilt).
     bool take_controls_changed();
@@ -157,6 +160,7 @@ private:
     void render_changed();
     void draw_hint();
     void say_at_foot(const char* id, const char* words) const;
+    std::string foot_words() const;  // the notice and the pause's note, now
     void draw_banner();
     bool key_bound(const char* name) const;
     void screenshot();             // F12: screenshots/ in the data folder
@@ -209,7 +213,7 @@ private:
     std::vector<std::shared_ptr<std::vector<uint8_t>>> frames_;  // (filled on the file writer's thread)
     uint64_t capture_last_frame_ms_ = 0, capture_last_picture_ms_ = 0, frames_shown_ = 0;
     bool capture_stuck_ = false;
-    std::string banner_;
+    std::string banner_, pause_note_;
     uint64_t banner_until_ = 0;
     uint64_t opening_since_ = 0;
     // Setting a control by pressing it.

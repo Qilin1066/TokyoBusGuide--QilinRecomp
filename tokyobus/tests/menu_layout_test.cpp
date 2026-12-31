@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <utility>
 #include <memory>
 
 #include <imgui_internal.h>
@@ -150,8 +151,36 @@ struct MenuLayoutTest {
         page("a notice", {}, &Menu::draw_banner);
         menu.notify("Drag each control to where you want it. Touch between them when you are done.", 60000);
         page("the controls being moved", {}, &Menu::draw_banner);
-        menu.notify("Paused: another app is in front. Touch the picture to go on.", 60000);
-        page("the pause's note", {}, &Menu::draw_banner);
+        {   // The pause's note and a notice stand beside each other: neither takes the other away, whichever came first.
+            const bool was = std::exchange(menu.ok_, true);
+            const auto shows = [&](const std::string& want, const char* what) {
+                if (menu.foot_words() != want) std::printf("FAIL %s: %s\n", what, menu.foot_words().c_str()), ++failures;
+            };
+            const std::string notice = "The capture couldn't be written to C:/Users/Player/Saved Games/Tokyo Bus Guide/captures/1.zip";
+            menu.banner_until_ = 0;
+            for (const char* const note : {"Paused: another app is in front. Touch the picture to go on.", "Paused: another window is in front.",
+                                           "Paused: waiting for the disc image's drive."}) {
+                menu.pause_note(note);
+                shows(note, "the pause's note alone");
+                page("the pause's note", {}, &Menu::draw_banner);
+                menu.notify(notice, 60000);
+                shows(notice + "\n" + note, "a notice while the game is held");
+                page("the pause's note and a notice", {}, &Menu::draw_banner);
+                menu.pause_note("");
+                shows(notice, "a notice stays when the game goes on");
+                menu.pause_note(note);
+                menu.banner_until_ = 0;
+                shows(note, "the pause's note outlasts a notice");
+                menu.pause_note("");
+                shows("", "nothing is left of either");
+            }
+            // The picture looked at with the menu out of the way: the disc's question brings it back.
+            menu.peek_ = true;
+            menu.ask_about_disc();
+            if (menu.peek_ || !menu.asks_about_disc()) std::printf("FAIL the disc's question isn't to be seen\n"), ++failures;
+            menu.disc_question_ = false;
+            menu.ok_ = was;
+        }
         page("Picture", {});
         page("Picture, back to the defaults", [] {
             auto& bars = ::ImGui::GetCurrentContext()->TabBars;

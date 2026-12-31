@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 
 #include "qilin/host/disc_help.hpp"
 
@@ -26,8 +27,21 @@ public:
     // Whether one does; and the player's "Try again".
     bool wanted() const { return help_.wanted(); }
     void again() { help_.again(); }
-    // Whether a read is being tried again or waits: its thread may hold the IOP's lock meanwhile.
-    bool trouble() const { return trouble_ != 0; }
+    // Whether a read is being tried again or waits, or the system itself hasn't answered one for a second (a network drive
+    // out of reach can keep it for a minute): its thread may hold the IOP's lock meanwhile. The game is paused for as long
+    // (main.cpp), so that what doesn't read, its music and voices, doesn't run on without the rest.
+    bool trouble() const;
+    // Around each read of the image, for that.
+    class Reading {
+    public:
+        explicit Reading(DiscWait& wait) : wait_(wait) { wait_.moved_ = now_ms(), ++wait_.reading_; }
+        ~Reading() { wait_.moved_ = now_ms(), --wait_.reading_; }
+        Reading(const Reading&) = delete;
+        Reading& operator=(const Reading&) = delete;
+
+    private:
+        DiscWait& wait_;
+    };
 
     // The game ends (the window closed, Quit): nothing waits for the player any more. Again as often as one likes: a read
     // may have begun to wait just now.
@@ -36,14 +50,18 @@ public:
         help_.again();
     }
     bool ended() const { return ended_; }
+    // Whether a read was given up for that: what was to be made of it is not to be told to the game any more.
+    bool gave_up() const { return gave_up_; }
     // This thread has other work queued that must still be done at the end (a memory card save): its reads then fail.
     static void goes_on();
 
 private:
     const std::chrono::milliseconds patience_, every_;
     qilin::host::DiscHelp help_;
-    std::atomic<bool> asks_{false}, ended_{false};
-    std::atomic<unsigned> trouble_{0};
+    std::atomic<bool> asks_{false}, ended_{false}, gave_up_{false};
+    std::atomic<unsigned> trouble_{0}, reading_{0};
+    std::atomic<int64_t> moved_{0};  // when a read last began or ended
+    static int64_t now_ms();
 };
 
 // The program's one.

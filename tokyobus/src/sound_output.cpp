@@ -113,7 +113,7 @@ SoundOutput::SoundOutput(Source source, std::unique_ptr<AudioSink> sink, OutputS
     // good): still refused, the run stops with the reason (its saves waited for), not std::terminate from here.
     for (int attempt = 0;; ++attempt) {
         try {
-            thread_ = std::thread([this] { run(); });
+            thread_ = std::thread([this] { run(), stopped_ = true; });
             return;
         } catch (const std::system_error& e) {
             if (attempt == 4) qilin::rt::fatal("sound: the mixer's thread can't be started (%s)", e.what());
@@ -139,6 +139,12 @@ SoundOutput::Stats SoundOutput::stats() const {
 SoundOutput::~SoundOutput() {
     stop_ = true;
     thread_.join();
+}
+
+bool SoundOutput::stop_within(std::chrono::milliseconds limit) {
+    stop_ = true;
+    for (const auto until = Clock::now() + limit; !stopped_ && Clock::now() < until;) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return stopped_;
 }
 
 void SoundOutput::set_settings(const OutputSettings& s) {

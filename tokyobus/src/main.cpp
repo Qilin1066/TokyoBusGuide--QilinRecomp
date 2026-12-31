@@ -656,9 +656,10 @@ void wait_for_iop_saves(std::chrono::milliseconds limit) {
     if (!io) return;
     const auto until = std::chrono::steady_clock::now() + limit;
     bool done = false;
-    // (In steps: a disc read that began to wait for the player just as the game ended is let go again.)
-    while (!(done = io->wait_host_done(std::chrono::milliseconds(100))) && std::chrono::steady_clock::now() < until)
-        if (disc_wait().ended()) disc_wait().end();
+    // (The game ends, or stops with an error: a disc read ahead of the saves waits for nobody any more. In steps, as one may
+    // begin to wait just now.)
+    do disc_wait().end();
+    while (!(done = io->wait_host_done(std::chrono::milliseconds(100))) && std::chrono::steady_clock::now() < until);
     if (!done) qilin::rt::log("IOP: its host work (a save?) still running at the end");
 }
 
@@ -1443,7 +1444,14 @@ int run(int argc, char** argv) {
         frame_tools::StillWatch still;
         double watched = 0.0;
         unsigned pads_playing = 0;
-        bool held_unfocused = false;  // [display] pause_unfocused holds the game now
+        // Why the game is held without the menu, on the screen for as long; null: it isn't.
+#if defined(__ANDROID__)
+        static constexpr const char* kUnfocused = "Paused: another app is in front. Touch the picture to go on.";
+#else
+        static constexpr const char* kUnfocused = "Paused: another window is in front.";
+#endif
+        static constexpr const char* kDiscAway = "Paused: waiting for the disc image's drive.";
+        const char* held_for = nullptr;
         uint64_t note_shown = 0;      // the picture shown again under its note, last (SDL ticks)
         bool disc_asked = false;      // the menu asks about a disc image that can't be read
         if (menu.ok()) disc_wait().ask_player();
@@ -1521,7 +1529,7 @@ int run(int argc, char** argv) {
             set_steps();
             judged = -1.0;
             pads_playing = 0;
-            held_away = held_unfocused = false;
+            held_away = false, held_for = nullptr;
             settled_at = g_frames.load(std::memory_order_relaxed) + 4;
             settled_by = std::chrono::steady_clock::now() + std::chrono::seconds(1);
             if (!menu_again) menu.notify(kDrawsAgain);
@@ -1632,16 +1640,17 @@ int run(int argc, char** argv) {
                 if (!settling && std::exchange(menu_again, false)) menu.open_for(kDrawsAgain);
                 // (On Android the other window can keep the focus for good, a handheld's floating panel: a touch on the
                 // picture gives it back to the game, GameActivity.java.)
-                const bool away = !menu.wants_pause() && waits_unfocused(settings.pause_unfocused, display.focused(), settling, window_presents != 0, held_unfocused);
-                if (away != held_unfocused) {
-                    held_unfocused = away;
-                    if (!menu.wants_pause()) request_pause(away);
-#if defined(__ANDROID__)
-                    menu.notify(away ? "Paused: another app is in front. Touch the picture to go on." : "", away ? uint64_t{1} << 40 : 0);
-#else
-                    menu.notify(away ? "Paused: another window is in front." : "", away ? uint64_t{1} << 40 : 0);
-#endif
-                    qilin::rt::log("%s", away ? "another window has the focus: the game is paused (pause_unfocused)" : "the game goes on");
+                // A disc read that fails or hangs holds the whole game from its first moment: music read ahead played on,
+                // seconds ahead of the game that waited.
+                const char* why = nullptr;
+                if (!menu.wants_pause() && waits_unfocused(settings.pause_unfocused, display.focused(), settling, window_presents != 0, held_for == kUnfocused)) why = kUnfocused;
+                else if (!menu.wants_pause() && !settling && disc_wait().trouble()) why = kDiscAway;
+                if (why != held_for) {
+                    menu.pause_note(why ? why : "");
+                    if (!menu.wants_pause()) request_pause(why != nullptr);
+                    qilin::rt::log("%s", why == kUnfocused ? "another window has the focus: the game is paused (pause_unfocused)"
+                                         : why ? "the disc image can't be read just now: the game is paused" : "the game goes on");
+                    held_for = why;
                 }
                 // A disc read that failed for two seconds waits for the player (disc_wait.hpp).
                 if (disc_asked && !menu.asks_about_disc()) {
@@ -1795,7 +1804,7 @@ int run(int argc, char** argv) {
                 const std::lock_guard use(shown_use);
                 presented = show_newest(attempted_n);
                 // (Paused without the menu: ten times a second, for the note that says why.)
-                const bool note_due = held_unfocused && SDL_GetTicks() - note_shown >= 100;
+                const bool note_due = held_for && SDL_GetTicks() - note_shown >= 100;
                 if (attempted_n == presented_n && !presented && menu.ok() && (menu.is_open() ? !menu_rests : note_due)) {
                     note_shown = SDL_GetTicks();
                     display.present_again(true);  // (the last picture is GsVk's drawn image, kept as it is)
@@ -1807,7 +1816,7 @@ int run(int argc, char** argv) {
             // the window and the pads are still polled while no picture comes (a pause, the menu).
             if (!presented) {
                 std::unique_lock lk(newest.m);
-                newest.composed.wait_for(lk, std::chrono::milliseconds(menu_rests || held_unfocused ? 10 : 2), [&] { return newest.n != attempted_n && newest.pic.image; });
+                newest.composed.wait_for(lk, std::chrono::milliseconds(menu_rests || held_for ? 10 : 2), [&] { return newest.n != attempted_n && newest.pic.image; });
             }
             if (settings.render_resolution == 0) {  // "the window's": GsVk picks the scale from its height
                 int ww = 0, wh = 0;
@@ -1852,8 +1861,8 @@ int run(int argc, char** argv) {
         log_sound_deadlines(*sound_out);
         // (Quit from the menu, or closed while it paused the game: the mixer held in that pause could never be joined.)
         request_pause(false);
-        if (disc_wait().trouble()) (void)sound_out.release();  // (a thread that waits for the disc may hold the mixer's lock)
-        else sound_out.reset();
+        if (sound_out->stop_within(std::chrono::seconds(1))) sound_out.reset();
+        else (void)sound_out.release();  // (a thread that waits for the disc holds the mixer's lock)
         request_pause(true);
         wav.close();
         close_sound_trace();

@@ -86,6 +86,9 @@ public:
     // Starts the mixer thread.
     SoundOutput(Source source, std::unique_ptr<AudioSink> sink, OutputSettings settings);
     ~SoundOutput();  // stops it
+    // Asks the mixer to stop: false if it hasn't within `limit` (a thread of the game that waits for the disc holds the sound
+    // modules' lock), and then this must be left as it is, as its end would wait for good.
+    [[nodiscard]] bool stop_within(std::chrono::milliseconds limit);
     SoundOutput(const SoundOutput&) = delete;
     SoundOutput& operator=(const SoundOutput&) = delete;
 
@@ -112,7 +115,7 @@ private:
     Source source_;
     std::unique_ptr<AudioSink> sink_;
     std::atomic<unsigned> volume_;
-    std::atomic<bool> stereo_, mute_unfocused_, muted_, night_, focused_{true}, stop_{false};
+    std::atomic<bool> stereo_, mute_unfocused_, muted_, night_, focused_{true}, stop_{false}, stopped_{false};
     std::atomic<int> balance_;
     std::atomic<uint64_t> blocks_{0};
     std::atomic<uint64_t> card_pulls_{0}, underruns_{0}, short_frames_{0}, late_wakes_{0}, forced_{0}, resyncs_{0};

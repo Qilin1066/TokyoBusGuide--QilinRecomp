@@ -6,8 +6,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <utility>
 
 #include "iso9660.hpp"
+#include "qilin/host/disc_help.hpp"
 #include "qilin/disc_image_path.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
@@ -298,7 +300,9 @@ std::vector<uint8_t> read_disc_file(const std::string& image, const std::string&
     const auto source = qilin::disc_sectors::image_file(qilin::native_path(image));
     if (!source) qilin::rt::fatal("%s: %s", image.c_str(), source.error().c_str());
     std::ifstream file(source->path, std::ios::binary | std::ios::ate);
-    if (!file) qilin::rt::fatal("can't open the disc image %s", image.c_str());
+    if (!file)
+        qilin::rt::fatal("can't open the disc image %s. If it is on a USB, network or other outside drive, connect that and start the game again.",
+                         image.c_str());
     const std::streamoff bytes = file.tellg();
     if (bytes < 0) qilin::rt::fatal("can't determine the size of the disc image %s", image.c_str());
     const auto read = [&](uint64_t offset, std::span<uint8_t> out) {
@@ -314,9 +318,15 @@ std::vector<uint8_t> read_disc_file(const std::string& image, const std::string&
             qilin::rt::fatal("the disc image %s ends before the extent at sector %u", image.c_str(), lba);
     };
     const auto read_at = [&](uint64_t lba, std::span<uint8_t> buf) {
-        if (!qilin::disc_sectors::read_payload(*layout, lba * iso9660::sector_size, buf, read))
-            qilin::rt::fatal("the disc image %s can't be read at sector %llu", image.c_str(),
-                             static_cast<unsigned long long>(lba));
+        // (There is no window to ask in yet: tried again for two seconds, on the image opened anew.)
+        bool first = true;
+        if (!qilin::host::read_patiently([&] {
+                if (!std::exchange(first, false)) file.close(), file.clear(), file.open(source->path, std::ios::binary);
+                return qilin::disc_sectors::read_payload(*layout, lba * iso9660::sector_size, buf, read);
+            }))
+            qilin::rt::fatal("the disc image %s can't be read at sector %llu. Connect its drive again and start the game again; "
+                             "if the drive is connected, the image may be damaged.",
+                             image.c_str(), static_cast<unsigned long long>(lba));
     };
     iso9660::Sector pvd;
     if (!iso9660::read_primary(file, *layout, image_sectors, pvd) || !(pvd[181] & 2u))

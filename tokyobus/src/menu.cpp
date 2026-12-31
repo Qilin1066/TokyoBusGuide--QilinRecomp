@@ -537,6 +537,7 @@ void Menu::open_for(const std::string& why) {
 void Menu::ask_about_disc() {
     if (!ok_) return;
     disc_question_ = true;
+    peek_ = false;  // (the menu out of the way of the picture, or of the controls being moved: it comes back to ask)
     active_until_ = SDL_GetTicks() + 500;  // (drawn now, had the menu been open and at rest)
     if (!wants_pause()) toggle();
 }
@@ -951,7 +952,7 @@ void Menu::tick() {
             capture_stuck_ = false;
         }
     }
-    const bool banner = !banner_.empty() && SDL_GetTicks() < banner_until_;
+    const bool banner = !foot_words().empty();
     if (!open_ && !hint_ && !banner && !s_.performance_overlay && !touch) {
         drawn_ = false;
         touch_drawn_ = {};
@@ -996,7 +997,7 @@ void Menu::tick() {
         draw_touch(ImGui::GetBackgroundDrawList(), touch_.layout(), touch_.show() == TouchControls::Show::All);
     }
     if (open_ && !peek_) draw_menu();
-    if (!open_ && hint_) draw_hint();
+    if (!open_ && hint_ && !banner) draw_hint();  // (both have the same corner)
     if (banner) draw_banner();
     if (s_.performance_overlay) draw_frame_times();
     ImGui::Render();
@@ -1283,8 +1284,14 @@ void Menu::finish_capture(bool exiting) {
     frames_.clear();
 }
 
-// Where F9's capture went, bottom left, for a few seconds.
-void Menu::draw_banner() { say_at_foot("##banner", banner_.c_str()); }
+// What there is to know (where F9's capture went) for a few seconds, and why the game is held, bottom left.
+void Menu::draw_banner() { say_at_foot("##banner", foot_words().c_str()); }
+
+std::string Menu::foot_words() const {
+    std::string words = SDL_GetTicks() < banner_until_ ? banner_ : std::string();
+    if (!words.empty() && !pause_note_.empty()) words += '\n';
+    return words + pause_note_;
+}
 
 void Menu::draw_hint() { say_at_foot("##hint", kHint); }
 

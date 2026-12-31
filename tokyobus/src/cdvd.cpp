@@ -144,6 +144,7 @@ bool Disc::try_read(uint32_t lsn, uint32_t count, uint8_t* out) {
         const uint32_t at = lsn + done, n = std::min(count - done, kReadPiece);
         uint8_t* const to = out ? out + size_t{done} * kSectorSize : nullptr;
         {
+            const DiscWait::Reading now(disc_wait());
             const std::lock_guard lock(io_);
             if (!is_open() || uint64_t{lsn} + count > sectors_) return false;
             if (done == count) return true;

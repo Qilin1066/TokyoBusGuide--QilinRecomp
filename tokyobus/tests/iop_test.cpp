@@ -283,7 +283,38 @@ void test_disc_away(const fs::path& work) {
         CHECK(soon([&] { return wait.wanted(); }));
         while (wait.wanted()) wait.end(), std::this_thread::sleep_for(1ms);
         last.join();
-        CHECK(!got && wait.ended());
+        CHECK(!got && wait.ended() && wait.gave_up());
+        // A disc that can be read still is, as the game ends: the thread that reads may hold what the end waits for.
+        std::thread fine([&] {
+            tokyobus::DiscWait::goes_on();
+            got = wait.read([] { return true; });
+        });
+        fine.join();
+        CHECK(got && !wait.trouble());
+    }
+    {
+        // The first reading of all is no trouble by itself. One the system doesn't answer is, though nothing has failed.
+        tokyobus::DiscWait wait(20ms, 1ms);
+        bool troubled = true;
+        CHECK(wait.read([&] { return troubled = wait.trouble(), true; }) && !troubled && !wait.gave_up());
+        {
+            const tokyobus::DiscWait::Reading hangs(wait);
+            CHECK(!wait.trouble() && soon([&] { return wait.trouble(); }));
+        }
+        CHECK(!wait.trouble());
+    }
+    {
+        // Begun before there was a window to ask in, and still failing when there is one: asked, not given up.
+        tokyobus::DiscWait wait(200ms, 1ms);
+        std::atomic<bool> there{false}, got{false};
+        std::thread reader([&] { got = wait.read([&] { return there.load(); }); });
+        CHECK(soon([&] { return wait.trouble(); }));
+        wait.ask_player();
+        CHECK(soon([&] { return wait.wanted(); }));
+        there = true;
+        wait.again();
+        reader.join();
+        CHECK(got);
     }
     const fs::path drive = work / "drive";
     fs::create_directories(drive);
@@ -319,6 +350,34 @@ void test_disc_away(const fs::path& work) {
     CHECK(!d.try_read(22, 1, got.data()));
     swap.join();
     CHECK(!d.try_read(29, 2, got.data()));  // past the end: at once
+}
+
+// The game closed while the host thread's work waits for the disc: the call it was for is never answered (told of the failure, a
+// sound module stopped the closing program with an error), and work queued behind it, a save, is still done. The last test:
+// the program's own wait has ended after it.
+void test_end_without_disc() {
+    static constexpr uint32_t kRead = 0x0BAD0003, kSave = 0x0BAD0004;
+    Config cfg;
+    FakeEe ee(cfg, false);
+    std::atomic<bool> saved{false};
+    bool told = false;
+    ee.iop->add_server({kRead, 0x40, [&](RpcCall& c) {
+                            c.host_then([](HostTask&) { return tokyobus::disc_wait().read([] { return false; }); },
+                                        [&](std::span<uint8_t>, bool) { told = true; });
+                        }, "test"});
+    ee.iop->add_server({kSave, 0x40, [&](RpcCall& c) { c.host_then([&](HostTask&) { return saved = true, true; }, {}); }, "test"});
+    ee.boot();
+    const auto read = ee.bind(kRead), save = ee.bind(kSave);
+    tokyobus::disc_wait().ask_player();
+    ee.send_call(read, 0, {}, 4);
+    ee.send_call(save, 0, {}, 4);
+    ee.clock += 1'000'000;
+    CHECK(!ee.pump() && !saved);
+    for (int k = 0; k < 200 && !ee.iop->wait_host_done(std::chrono::milliseconds(50)); ++k) tokyobus::disc_wait().end();
+    CHECK(saved && ee.iop->host_tasks_pending() == 0);
+    CHECK(!ee.pump() && !ee.pump() && !told);
+    const auto due = ee.iop->next_due();
+    CHECK(due && *due > ee.clock);  // (nor does it keep the clock's thread busy)
 }
 
 void test_disc(const fs::path& iso) {
@@ -1835,6 +1894,7 @@ int main(int argc, char** argv) {
     test_sound_hooks();
     test_host_thread(iso);
     test_wheel_pad();
+    test_end_without_disc();
     if (failures) {
         std::fprintf(stderr, "iop_test: %d failure(s)\n", failures);
         return 1;

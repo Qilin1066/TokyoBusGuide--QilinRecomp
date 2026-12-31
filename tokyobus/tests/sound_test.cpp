@@ -1474,6 +1474,20 @@ static void test_output_deadlines() {
     CHECK(s.blocks >= 30 && s.blocks <= out.blocks());
 }
 
+// Stopped while the game's sound can't be made (its lock held by a thread that waits for the disc): said so, not waited for.
+static void test_output_stuck() {
+    using namespace std::chrono_literals;
+    std::atomic<bool> in{false}, go{false};
+    SoundOutput out([&](int16_t* lr, size_t n) {
+        std::fill(lr, lr + 2 * n, int16_t{0});
+        for (in = true; !go;) std::this_thread::sleep_for(1ms);
+    }, make_null_sink(std::make_shared<NullSinkState>(), 512), OutputSettings{});
+    CHECK(settles([&] { return in.load(); }));
+    CHECK(!out.stop_within(30ms));
+    go = true;
+    CHECK(out.stop_within(10s));
+}
+
 static void test_output() {
     using namespace std::chrono_literals;
     auto state = std::make_shared<NullSinkState>();
@@ -1574,6 +1588,7 @@ int main(int argc, char** argv) {
     std::printf("%s\n", "ssd host load"), std::fflush(stdout), test_ssd_host_load();
     std::printf("%s\n", "output"), std::fflush(stdout), test_output();
     std::printf("%s\n", "output deadlines"), std::fflush(stdout), test_output_deadlines();
+    std::printf("%s\n", "output stuck"), std::fflush(stdout), test_output_stuck();
     std::printf(failures ? "%d failures\n" : "sound tests passed\n", failures);
     return failures ? 1 : 0;
 }

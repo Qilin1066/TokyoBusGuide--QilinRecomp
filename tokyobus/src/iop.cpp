@@ -426,8 +426,9 @@ void Iop::poll() {
                 std::unique_lock lock(host_lock_);
                 host_idle_cv_.wait(lock, [&] { return r.task->done.load(std::memory_order_acquire); });
             }
-            // (The game was ended while the disc couldn't be read: that answer never comes.)
-            if (r.task->failed_fill != SIZE_MAX && disc_wait().ended()) return;
+            // (The game was ended while the disc couldn't be read: that answer never comes. Told of it, a sound module
+            // stopped the closing game with an error.)
+            if (disc_wait().gave_up()) return;
             land(r);
         }
         if (r.size != 0 && (!sif_.sif0_armed || sif_.ee_rx == 0)) return;
@@ -454,7 +455,7 @@ std::optional<uint64_t> Iop::next_due() const {
         due = r.due;
         // Due, its host work not done: asked again in half a millisecond (not "overdue", which would have a running
         // guest thread lend it the clock thread at once).
-        if (r.task && !config_.host_wait && (!r.task->done.load(std::memory_order_acquire) || (r.task->failed_fill != SIZE_MAX && disc_wait().ended())))
+        if (r.task && !config_.host_wait && (!r.task->done.load(std::memory_order_acquire) || disc_wait().gave_up()))
             due = std::max(r.due, now() + kEeHz / 2000);
     }
     for (const Timed& t : timed_)

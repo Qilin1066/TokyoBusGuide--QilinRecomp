@@ -241,10 +241,10 @@ void test_code(const std::filesystem::path& folder, const std::vector<std::files
         }
     }
     check(shown > 130, "the menu's texts are found");
-    // The notices the main loop says through the menu.
+    // The notices the main loop says through the menu, and why it holds the game.
     if (std::filesystem::exists(folder / "main.cpp"))
         for (const Literal& each : literals(source(folder / "main.cpp")))
-            if (each.before.ends_with("notify(") && !covered(each.text) && !in_a_phrase(with_places(each.text))) fail("no phrase for main.cpp line " + std::to_string(each.line) + ": " + each.text);
+            if ((each.before.ends_with("notify(") || each.text.starts_with("Paused: ")) && !covered(each.text) && !in_a_phrase(with_places(each.text))) fail("no phrase for main.cpp line " + std::to_string(each.line) + ": " + each.text);
     // A phrase of this project's own that the code no longer says: the longest piece between its places.
     // (A message made from pieces has them apart in the source: 14 letters in a row are enough.)
     for (const text::Phrase& phrase : kOwn) {

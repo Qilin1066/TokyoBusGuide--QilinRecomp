@@ -28,11 +28,12 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
-- A disc image that can't be read for a moment (a USB or network drive asleep, unplugged or out of reach) no longer ends the game: it is read again, and if that doesn't help the game pauses and asks you to connect the drive, with "Try again" and "Quit". Music and voices wait with it.
-- Android: a touch or a press on the game takes it out of its pause while another window keeps the focus (a handheld's floating panel, a chat bubble, a split screen).
+- A disc image that can't be read for a moment (a USB or network drive asleep, unplugged or out of reach) no longer ends the game: it is read again, and if that doesn't help the game pauses and asks you to connect the drive, with "Try again" and "Quit". Music and voices stop with the game from the first moment and go on in step with it. A network drive that doesn't answer no longer freezes the window, and the game can be closed meanwhile.
+- Android: a touch on the game takes it out of its pause while another window keeps the focus (a handheld's floating panel, a chat bubble, a split screen).
 - Android: the system's bars no longer lie over the game.
 - Android: back from another app the window's surface is made anew, where some makers' drivers refused the old one until the game ended.
-- The pause for another window says why it is there, and no longer begins before the first picture.
+- A disc image that can't be read as the game starts is tried again for two seconds, and the message says what to do.
+- The pause for another window says why it is there, and no longer begins before the first picture. It stands beside other messages (a capture that couldn't be written) and no longer takes their place.
 - Phones and tablets: textures no longer in use are given back as the app leaves the front, or when the system is short of memory.
 - Graphics commands the console ignores no longer end the game.
 - When the graphics driver stops, the log holds the driver's own reason, where it gives one.

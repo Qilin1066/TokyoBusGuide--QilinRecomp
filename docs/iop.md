@@ -106,7 +106,9 @@ The disc image is opened at the first disc access (after main.cpp has read SYSTE
 image and a read (Read, ReadChain, fileio) past the image's end are fatal: the game's own disc is always in the drive
 here, so "no disc" or "not ready" would only leave the game waiting with nothing said. An image the host can't read or
 open just now is opened anew and tried again for two seconds; then the player is asked, with the game paused, and the
-read waits for the answer (disc_wait.hpp; the sound modules' reads too). Without a window it is fatal. A seek past the
+read waits for the answer (disc_wait.hpp; the sound modules' reads too). From the first failed try, or once the
+system has left a read unanswered for a second, the main loop pauses the game (DiscWait::trouble), so that what is read
+ahead doesn't play on. Without a window it is fatal. A seek past the
 end sets error 0x20.
 
 `Disc` reads the ISO (64-bit offsets), finds paths case-insensitively with or without ";1" (a record written without
