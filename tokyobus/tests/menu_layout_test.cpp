@@ -2,6 +2,14 @@
 // phone's, a tablet's and a computer's size: no row wider than the window, no window past the screen's
 // edge or under a phone's cutout. A failure names the size, the language and the page. Built twice:
 // tokyobus_menu_layout_phone_test has QILIN_MENU_HANDHELD, a phone's or tablet's pages.
+// Steam's game mode, as the test wants it (the real one asks a Linux session's environment).
+#include "qilin/host/game_mode.hpp"
+namespace qilin::host {
+static bool g_game_mode = false;
+static int g_full_asked = 0;  // Display::set_fullscreen's calls
+inline bool test_game_mode() { return g_game_mode; }
+}  // namespace qilin::host
+#define steam_game_mode test_game_mode
 #include "../src/menu.cpp"
 #include "../src/menu_wheel.cpp"
 
@@ -43,7 +51,7 @@ double Display::refresh_rate() const { return 144.0; }
 std::vector<std::string> Display::monitors() const { return {"DELL U2723QE", "LG TV"}; }
 void Display::move_to(const std::string&) {}
 bool Display::fullscreen() const { return true; }
-void Display::set_fullscreen(bool) {}
+void Display::set_fullscreen(bool) { ++g_full_asked; }
 void Display::set_picture(const Picture&) {}
 VkPipelineCache Display::pipeline_cache() const { return VK_NULL_HANDLE; }
 std::vector<Display::Controller> Display::controllers() const {
@@ -215,6 +223,135 @@ struct MenuLayoutTest {
         menu.disc_question_ = false;
         ::ImGui::DestroyContext();
     }
+
+    // The menu, just opened, and its question answer the first press of a key or of a controller's button, the question
+    // with its first answer, whatever opened it and whatever the mouse did before; what was held as the menu came up
+    // presses nothing.
+    void first_press() {
+        Settings s = default_settings();
+        s.menu_language = 1;
+        qilin::host::Display display({});
+        std::mutex queue;
+        WheelInput wheel(s.wheel);
+        Menu::Hooks hooks;
+        hooks.wheel = &wheel, hooks.tbg2 = true, hooks.game_frame_rate_supported = true;
+        hooks.reload_texture_packs = [] {};
+        Menu menu(display, s, "C:/Users/Player/Saved Games/Tokyo Bus Guide", queue, "Tokyo Bus Guide 2", hooks);
+        qilin::text::choose_language(1);  // (without a window the menu doesn't)
+        IMGUI_CHECKVERSION();
+        ::ImGui::CreateContext();
+        ImGuiIO& io = ::ImGui::GetIO();
+        io.IniFilename = nullptr, io.LogFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_HasGamepad;
+        io.DisplaySize = ImVec2(1280, 800);
+        menu.dpi_ = 1.0f, menu.sized_ = s.menu_size;
+        scale_style(1.0f, s.menu_size);
+        menu.open_ = menu.history_loaded_ = true;
+#if defined(QILIN_MENU_HANDHELD)
+        menu.finger_menu_ = true;
+        scale_style(1.0f, s.menu_size, true);
+#endif
+        menu.save_history_ = {{{}, "Memory card / 2026-12-24 18:03:22 (1 of 2)"}, {{}, "Memory card / 2026-12-24 17:55:01 (2 of 2)"}};
+        menu.note_ = "Pad paddle P1 moved here from L3 (left stick, pressed).";
+        menu.about_note_ = "Copied: paste it into the report.";
+
+        const ImGuiContext& g = *::ImGui::GetCurrentContext();
+        const auto frames = [&](int count) {
+            for (; count; --count) {
+                io.DeltaTime = 1.0f / 60;
+                ::ImGui::NewFrame();
+                menu.draw_menu();
+                ::ImGui::Render();
+                if (auto* textures = ::ImGui::GetDrawData()->Textures)
+                    for (ImTextureData* t : *textures)
+                        if (t->Status != ImTextureStatus_OK) t->SetTexID(ImTextureID(1)), t->SetStatus(t->Status == ImTextureStatus_WantDestroy ? ImTextureStatus_Destroyed : ImTextureStatus_OK);
+            }
+        };
+        const auto tap = [&](ImGuiKey key) {
+            io.AddKeyEvent(key, true), frames(2);
+            io.AddKeyEvent(key, false), frames(2);
+        };
+        const auto click = [&](float x, float y) {
+            io.AddMousePosEvent(x, y), frames(2);
+            io.AddMouseButtonEvent(0, true), frames(2);
+            io.AddMouseButtonEvent(0, false), frames(2);
+        };
+        const auto visit = [&] {  // as tick() and close() begin and end one
+            menu.close_asked_ = menu.quit_ = false;
+            ::ImGui::SetWindowFocus(nullptr);
+            io.ClearInputKeys(), io.ClearInputMouse();
+            menu.focus_next_ = true;
+        };
+        const char* const kWays[] = {"the mouse", "the mouse, then moved", "the mouse, then clicked beside", "a key"};
+        for (const ImGuiKey press : {ImGuiKey_Enter, ImGuiKey_GamepadFaceDown}) {
+            const auto fail = [&](const char* where, const char* what) { std::printf("FAIL %s, %s: %s\n", where, ::ImGui::GetKeyName(press), what), ++failures; };
+            for (int way = 0; way < 4; ++way) {
+                visit(), frames(4);
+                const ImGuiID quit = ::ImGui::FindWindowByName("Settings")->GetID(qilin::widgets::named("Quit the game").c_str());
+                if (way == 3) {
+                    for (int k = 0; k < 6 && g.NavId != quit; ++k) tap(k % 3 == 2 ? ImGuiKey_UpArrow : ImGuiKey_RightArrow);
+                    if (g.NavId == quit) tap(ImGuiKey_Enter);
+                } else {
+                    bool found = false;  // (its place on the page's first lines, from the right)
+                    for (float y = 14; y < 120 && !found; y += 14)
+                        for (float x = 1270; x > 300 && !found; x -= 24) io.AddMousePosEvent(x, y), frames(1), found = g.HoveredId == quit;
+                    click(io.MousePos.x, io.MousePos.y);
+                }
+                frames(3);
+                if (g.OpenPopupStack.Size != 1) {
+                    fail(kWays[way], "the question isn't there");
+                    continue;
+                }
+                if (way == 1) io.AddMousePosEvent(300, 500), frames(2), io.AddMousePosEvent(320, 510), frames(2);
+                if (way == 2) {
+                    const ImGuiWindow& w = *g.OpenPopupStack[0].Window;
+                    click(w.Pos.x + w.Size.x / 2, w.Pos.y + 4), click(5, 795);
+                }
+                if (!g.NavCursorVisible) fail(kWays[way], "no answer is highlighted");
+                tap(press);
+                if (menu.quit_) fail(kWays[way], "the first press quits");
+                if (g.OpenPopupStack.Size) fail(kWays[way], "the first press does nothing"), ::ImGui::ClosePopupToLevel(0, false);
+            }
+            click(640, 790);  // (no highlight, as a mouse leaves it)
+            visit(), io.AddKeyEvent(press, true), frames(30);
+            if (menu.close_asked_ || menu.quit_ || g.OpenPopupStack.Size) fail("held as the menu opens", "it presses something");
+            io.AddKeyEvent(press, false), frames(2);
+            if (!g.NavCursorVisible || !g.NavId) fail("the menu opened", "nothing is highlighted");
+        }
+        ++drawn;
+#if !defined(QILIN_MENU_HANDHELD)
+        // Steam's game mode: the window is over the whole screen, and the player's own setting is shown, changed and saved.
+        const auto wrong = [&](const char* what) { std::printf("FAIL Steam's game mode: %s\n", what), ++failures; };
+        const auto box = [&](bool press) {
+            for (int k = 0; k < 3; ++k) {
+                ::ImGui::NewFrame();
+                ::ImGui::Begin("One page", nullptr, ImGuiWindowFlags_NoSavedSettings);
+                if (press && !k) ::ImGui::ActivateItemByID(::ImGui::GetID(qilin::widgets::named("Full screen (F11 or Alt+Enter)", qilin::widgets::tick_room()).c_str()));
+                menu.picture_page();
+                ::ImGui::End();
+                ::ImGui::Render();
+            }
+        };
+        menu.folder_ = std::filesystem::temp_directory_path() / "tokyobus_menu_layout_test";
+        std::filesystem::create_directories(menu.folder_);
+        qilin::host::g_game_mode = true, qilin::host::g_full_asked = 0;
+        s.fullscreen = false;
+        menu.save();
+        if (s.fullscreen) wrong("saving puts the window's full screen in the setting");
+        box(true);
+        if (!s.fullscreen) wrong("the box doesn't change the setting");
+        box(true);
+        if (s.fullscreen) wrong("the box doesn't take it back");
+        if (qilin::host::g_full_asked) wrong("the box changes the window");
+        qilin::host::g_game_mode = false;
+        menu.save();
+        if (!s.fullscreen) wrong("on the desktop the window's isn't saved");
+        qilin::host::file_writer().wait();
+        std::error_code gone;
+        std::filesystem::remove_all(menu.folder_, gone);
+#endif
+    }
 };
 
 }  // namespace tokyobus
@@ -232,6 +369,7 @@ int main() {
     tokyobus::MenuLayoutTest test;
     for (const Screen& screen : kScreens)
         for (unsigned language = 1; language <= qilin::text::kLanguages.size(); ++language) test.run(screen, language);
+    test.first_press();
     std::printf("%s: %d pages drawn\n", test.failures ? "FAILED" : "ok", test.drawn);
     return test.failures ? 1 : 0;
 }

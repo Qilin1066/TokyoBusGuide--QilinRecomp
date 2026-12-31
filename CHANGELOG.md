@@ -11,7 +11,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - A mute switch in the settings menu, and a key or button of your choice for it. The volume stays as it was.
 - Sound: a left and right balance, and a night mode that raises quiet sounds and holds loud ones down.
 - Sound: when the system changes to another playback device (a Bluetooth headset connecting), the game no longer stands still until that one is open.
-- Steam Deck: in game mode F11 leaves the game over the whole screen, and the screen's refresh rate is left to game mode.
+- Steam Deck: in game mode the full screen box in the menu shows and keeps your setting for the desktop, which game mode no longer overwrites, F11 leaves the game over the whole screen, and the screen's refresh rate is left to game mode.
 - Picture: brightness, contrast, gamma and saturation, and an aid for eyes that see red, green or blue weakly. Until you change them the picture is as it was.
 - "Light", "Balanced" and "Best" set the picture's quality in one press, and "Least delay" the shortest way from a press to the screen.
 - "Test the controllers" on the Play page shows what each controller sends, and its battery. Every button can be tried: the controllers leave the menu alone meanwhile, and B held for a second ends the test.
@@ -61,6 +61,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - A disc's `.cue` on a USB drive that got another letter, or on a card that is found in another place, no longer has the game built again.
 - Files that Finder or Explorer leave in the download's folder no longer have the game built again.
 - Linux: the game is compiled for one C library version (2.35) instead of your system's own. It keeps starting after Bazzite, Silverblue or SteamOS go back to an earlier image, and inside a Flatpak's or Steam's container.
+- The first press of Enter, or of a controller's A, does what the menu's highlighted button says, in its questions too, and a key held since the game answers nothing. It did nothing where a mouse or the program itself had opened the question.
 
 ## [0.4.0] - 2026-12-27
 

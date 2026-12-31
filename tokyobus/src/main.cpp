@@ -64,6 +64,7 @@
 #include "qilin/disc_image_path.hpp"
 #include "qilin/host/file_store.hpp"
 #include "qilin/host/file_writer.hpp"
+#include "qilin/host/game_mode.hpp"
 #include "qilin/host/short_memory.hpp"
 #include "qilin/host/thread_priority.hpp"
 #include "qilin/path.hpp"
@@ -1486,7 +1487,8 @@ int run(int argc, char** argv) {
             request_pause(true);
             for (int k = 0; k < 2000 && !frames_held() && !stop.load(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             if (!qilin::host::settle_writes(std::chrono::seconds(2))) qilin::rt::log("saves: not all are written yet");
-            opt.fullscreen = settings.fullscreen = display.fullscreen();
+            if (!qilin::host::steam_game_mode()) settings.fullscreen = display.fullscreen();  // (there the setting is the desktop's)
+            opt.fullscreen = settings.fullscreen;
 #if !defined(QILIN_IOS) && !defined(__ANDROID__)
             if (display.window_geometry(settings.window_x, settings.window_y, settings.window_width, settings.window_height, settings.window_maximized)) {
                 if (settings.window_width && settings.window_height) opt.width = settings.window_width, opt.height = settings.window_height;
@@ -1831,7 +1833,7 @@ int run(int argc, char** argv) {
         // The window's place, then the window away at once: what is left to write is written behind it. (Not as the system
         // signs out: it gives a program whose window shows the time to finish.)
         const Settings was = settings;
-        settings.fullscreen = display.fullscreen();
+        if (!qilin::host::steam_game_mode()) settings.fullscreen = display.fullscreen();
 #if !defined(QILIN_IOS) && !defined(__ANDROID__)
         (void)display.window_geometry(settings.window_x, settings.window_y, settings.window_width, settings.window_height, settings.window_maximized);
         if (!qilin::host::quit_requested()) SDL_HideWindow(static_cast<SDL_Window*>(display.sdl_window()));
