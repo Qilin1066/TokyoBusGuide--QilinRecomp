@@ -103,9 +103,11 @@ IOP memory; answered after the chain's read time. Stream reads (N-command 9, `sc
 unreachable from its code, tbg2 uses only N-commands 1 and 0xE: still fatal if used.
 
 The disc image is opened at the first disc access (after main.cpp has read SYSTEM.CNF and the boot ELF from it). No
-image, one that can't be opened as ISO 9660, a read (Read, ReadChain, fileio) past the image's end and an image the
-host can't read are fatal: the game's own disc is always in the drive here, so "no disc" or "not ready" would only
-leave the game waiting with nothing said. A seek past the end sets error 0x20.
+image and a read (Read, ReadChain, fileio) past the image's end are fatal: the game's own disc is always in the drive
+here, so "no disc" or "not ready" would only leave the game waiting with nothing said. An image the host can't read or
+open just now is opened anew and tried again for two seconds; then the player is asked, with the game paused, and the
+read waits for the answer (disc_wait.hpp; the sound modules' reads too). Without a window it is fatal. A seek past the
+end sets error 0x20.
 
 `Disc` reads the ISO (64-bit offsets), finds paths case-insensitively with or without ";1" (a record written without
 a version is version 1), caches directories; the

@@ -14,6 +14,7 @@ add_library(tokyobus_iop STATIC
     ${CMAKE_SOURCE_DIR}/tokyobus/src/iop.cpp
     ${CMAKE_SOURCE_DIR}/tokyobus/src/iop_lgdev.cpp
     ${CMAKE_SOURCE_DIR}/tokyobus/src/cdvd.cpp
+    ${CMAKE_SOURCE_DIR}/tokyobus/src/disc_wait.cpp
     ${CMAKE_SOURCE_DIR}/tokyobus/src/fileio.cpp
     ${CMAKE_SOURCE_DIR}/tokyobus/src/pad.cpp
     ${CMAKE_SOURCE_DIR}/tokyobus/src/memcard.cpp)

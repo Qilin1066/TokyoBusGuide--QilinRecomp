@@ -8,8 +8,8 @@
 #include <cstring>
 #include <limits>
 
+#include "disc_wait.hpp"
 #include "iop.hpp"
-#include "iso9660.hpp"
 #include "qilin/disc_image_path.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
@@ -69,6 +69,34 @@ static DiscFile record_of(const uint8_t* r, iso9660::Extent extent) {
     return f;
 }
 
+std::optional<Disc::Image> Disc::load(const std::filesystem::path& path) {
+    const auto source = qilin::disc_sectors::image_file(path);
+    if (!source) return std::nullopt;
+    Image image;
+    image.file.open(source->path, std::ios::binary);
+    if (!image.file) return std::nullopt;
+    image.file.seekg(0, std::ios::end);
+    const std::streamoff bytes = image.file.tellg();
+    const auto read = [&](uint64_t offset, std::span<uint8_t> out) {
+        return qilin::disc_sectors::read_stream(image.file, offset, out);
+    };
+    const auto layout = bytes < 0 ? std::nullopt : qilin::disc_sectors::detect(static_cast<uint64_t>(bytes), read, source->track_offset);
+    const uint64_t sectors = layout ? layout->logical_size(static_cast<uint64_t>(bytes)) / kSectorSize : 0;
+    if (!layout || sectors > std::numeric_limits<uint32_t>::max() ||
+        (source->declared_layout && !qilin::disc_sectors::same_layout(*source->declared_layout, *layout)))
+        return std::nullopt;
+    if (!iso9660::read_primary(image.file, *layout, sectors, image.volume)) return std::nullopt;
+    const auto root = iso9660::record_extent(image.volume, 156);
+    if (!root) return std::nullopt;
+    image.root = record_of(image.volume.data() + 156, *root);
+    if (!image.root.directory || image.root.size == 0 || uint64_t(image.root.lsn) + iso9660::sector_count(image.root.size) > sectors)
+        return std::nullopt;
+    image.root.name.clear();
+    image.layout = *layout;
+    image.sectors = static_cast<uint32_t>(sectors);
+    return image;
+}
+
 bool Disc::open(const std::filesystem::path& path) {
     const std::lock_guard lock(io_);
     open_.store(false, std::memory_order_release);
@@ -76,42 +104,22 @@ bool Disc::open(const std::filesystem::path& path) {
     sectors_ = 0;
     root_ = {};
     dirs_.clear();
-    const auto image = qilin::disc_sectors::image_file(path);
+    auto image = load(path);
     if (!image) return false;
-    file_.open(image->path, std::ios::binary);
-    if (!file_) return false;
-    file_.seekg(0, std::ios::end);
-    const std::streamoff bytes = file_.tellg();
-    const auto read = [&](uint64_t offset, std::span<uint8_t> out) {
-        return qilin::disc_sectors::read_stream(file_, offset, out);
-    };
-    const auto layout = bytes < 0 ? std::nullopt : qilin::disc_sectors::detect(static_cast<uint64_t>(bytes), read, image->track_offset);
-    const uint64_t sectors = layout ? layout->logical_size(static_cast<uint64_t>(bytes)) / kSectorSize : 0;
-    if (!layout || sectors > std::numeric_limits<uint32_t>::max() ||
-        (image->declared_layout && !qilin::disc_sectors::same_layout(*image->declared_layout, *layout))) {
-        file_.close();
-        return false;
-    }
-    iso9660::Sector pvd;
-    if (!iso9660::read_primary(file_, *layout, sectors, pvd)) {
-        file_.close();
-        return false;
-    }
-    const auto root_extent = iso9660::record_extent(pvd, 156);
-    if (!root_extent) {
-        file_.close();
-        return false;
-    }
-    DiscFile root = record_of(pvd.data() + 156, *root_extent);
-    if (!root.directory || root.size == 0 || uint64_t(root.lsn) + iso9660::sector_count(root.size) > uint64_t(sectors)) {
-        file_.close();
-        return false;
-    }
-    root.name.clear();
-    root_ = std::move(root);
-    layout_ = *layout;
-    sectors_ = static_cast<uint32_t>(sectors);
+    path_ = path;
+    file_ = std::move(image->file);
+    volume_ = image->volume;
+    root_ = std::move(image->root);
+    layout_ = image->layout;
+    sectors_ = image->sectors;
     open_.store(true, std::memory_order_release);
+    return true;
+}
+
+bool Disc::reopen() {
+    auto image = load(path_);
+    if (!image || image->sectors != sectors_ || image->volume != volume_ || !qilin::disc_sectors::same_layout(image->layout, layout_)) return false;
+    file_ = std::move(image->file);
     return true;
 }
 
@@ -120,23 +128,38 @@ void Disc::read(uint32_t lsn, uint32_t count, uint8_t* out) {
         rt::fatal("IOP: cannot read %u disc sectors at %u", count, lsn);
 }
 
+bool Disc::read_piece(uint32_t lsn, uint32_t count, uint8_t* out) {
+    return qilin::disc_sectors::read_payload(layout_, uint64_t{lsn} * kSectorSize, {out, size_t{count} * kSectorSize},
+                                             [&](uint64_t offset, std::span<uint8_t> bytes) {
+                                                 return qilin::disc_sectors::read_stream(file_, offset, bytes);
+                                             });
+}
+
 bool Disc::try_read(uint32_t lsn, uint32_t count, uint8_t* out) {
     // In pieces of kReadPiece sectors, the lock let go between them: a long read on one thread (the IOP's host thread's
     // LIBSTM scatter reads and sceCdRead took up to 610 ms on a cold image) held it whole, and the guest's thread looking
     // a file up meanwhile (a directory not read yet) waited for all of it. Now it waits for one piece at most.
     constexpr uint32_t kReadPiece = 64;  // (128 KiB)
     for (uint32_t done = 0;;) {
-        const std::lock_guard lock(io_);
-        if (!file_.is_open() || uint64_t{lsn} + count > sectors_) return false;
-        if (done == count) return true;
-        if (!out) return false;
-        const uint32_t n = std::min(count - done, kReadPiece);
-        if (!qilin::disc_sectors::read_payload(layout_, (uint64_t{lsn} + done) * kSectorSize,
-                                               {out + size_t{done} * kSectorSize, size_t{n} * kSectorSize},
-                                               [&](uint64_t offset, std::span<uint8_t> bytes) {
-                                                   return qilin::disc_sectors::read_stream(file_, offset, bytes);
-                                               }))
+        const uint32_t at = lsn + done, n = std::min(count - done, kReadPiece);
+        uint8_t* const to = out ? out + size_t{done} * kSectorSize : nullptr;
+        {
+            const std::lock_guard lock(io_);
+            if (!is_open() || uint64_t{lsn} + count > sectors_) return false;
+            if (done == count) return true;
+            if (!out) return false;
+            if (read_piece(at, n, to)) {
+                done += n;
+                continue;
+            }
+        }
+        rt::log("the disc image can't be read at sector %u: tried again", at);
+        if (!disc_wait().read([&] {
+                const std::lock_guard lock(io_);
+                return reopen() && read_piece(at, n, to);
+            }))
             return false;
+        rt::log("the disc image can be read again");
         done += n;
     }
 }
@@ -210,9 +233,9 @@ Cdvd::Cdvd(Iop& iop) : iop_(iop) {}
 Disc& Cdvd::disc() {
     if (disc_.is_open()) return disc_;
     // The game's disc was checked at start (main.cpp reads its SYSTEM.CNF and boot ELF): one that isn't there now is
-    // not a drive state the game should wait on, it's an image gone or broken under a running game.
+    // not a drive state the game should see, it's an image gone or broken under a running game (disc_wait.hpp).
     if (iop_.config().disc.empty()) rt::fatal("IOP: the game reads the disc, and no disc image was given");
-    if (!disc_.open(iop_.config().disc))
+    if (!disc_wait().read([&] { return disc_.open(iop_.config().disc); }))
         rt::fatal("IOP: %s can't be opened as an ISO 9660 disc image", qilin::utf8_path(iop_.config().disc).c_str());
     drive_status_ = kPaused;
     return disc_;

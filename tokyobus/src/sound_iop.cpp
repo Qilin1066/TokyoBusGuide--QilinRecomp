@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "cdvd.hpp"
+#include "disc_wait.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 #include "sound_pcm.hpp"
@@ -69,7 +70,7 @@ public:
 
 private:
     void open() {
-        if (!disc_.is_open() && !disc_.open(image_))
+        if (!disc_.is_open() && !disc_wait().read([&] { return disc_.open(image_); }))
             qilin::rt::fatal("sound: cannot open the disc image %s", qilin::utf8_path(image_).c_str());
     }
     std::filesystem::path image_;

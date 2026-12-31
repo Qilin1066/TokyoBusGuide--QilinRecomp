@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "iso9660.hpp"
 #include "qilin/disc_sectors.hpp"
 
 namespace tokyobus::iop {
@@ -45,7 +46,9 @@ public:
     bool is_open() const { return open_.load(std::memory_order_acquire); }
     uint32_t sectors() const { return sectors_; }
     // `count` sectors from `lsn` into `out` (count * 2048 bytes); fatal past the end of the image. try_read may be
-    // called from the IOP's host thread while the guest's thread looks files up (the image's reads are locked).
+    // called from the IOP's host thread while the guest's thread looks files up (the image's reads are locked). One that
+    // fails is tried again on the image opened anew, and waits for the player (disc_wait.hpp): false past the end at once,
+    // else only where nobody can be asked.
     void read(uint32_t lsn, uint32_t count, uint8_t* out);
     bool try_read(uint32_t lsn, uint32_t count, uint8_t* out);
     // "\SOUND\BGM\A.INF;1", "cdrom0:\MODULES\X.IRX", "/a/b": case-insensitive, ";1" optional.
@@ -55,8 +58,21 @@ public:
     const std::vector<DiscFile>& list(const DiscFile& directory);
 
 private:
+    struct Image {
+        std::ifstream file;
+        qilin::disc_sectors::Layout layout;
+        uint32_t sectors = 0;
+        iso9660::Sector volume{};  // the primary volume descriptor: the disc's name and dates
+        DiscFile root;
+    };
+    static std::optional<Image> load(const std::filesystem::path& path);
+    bool read_piece(uint32_t lsn, uint32_t count, uint8_t* out);  // (under io_)
+    bool reopen();  // the same disc's image opened anew, under io_; false: not there, or another disc
+
     std::mutex io_;  // file_'s reads
     std::ifstream file_;
+    std::filesystem::path path_;
+    iso9660::Sector volume_{};
     std::atomic<bool> open_{false};  // file_ open and the image read (set last by open())
     qilin::disc_sectors::Layout layout_;
     uint32_t sectors_ = 0;
@@ -75,7 +91,7 @@ public:
     uint64_t read_cycles(uint64_t bytes);
     // `n` bytes from byte `skip` of `count` sectors at `lsn`, read on the IOP's host thread into the answer's EE
     // memory at `address` (IOP memory with `to_iop`): fatal at once past the image's end, at delivery if the image
-    // can't be read (RpcCall::ee_write_host).
+    // can't be read and nobody can be asked (RpcCall::ee_write_host).
     void read_for(RpcCall& c, bool to_iop, uint32_t address, uint32_t lsn, uint32_t count, uint32_t skip, uint32_t n);
 
 private:

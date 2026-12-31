@@ -12,6 +12,7 @@
 #include <tuple>
 
 #include "cdvd.hpp"
+#include "disc_wait.hpp"
 #include "fileio.hpp"
 #include "iop_lgdev.hpp"
 #include "memcard.hpp"
@@ -425,6 +426,8 @@ void Iop::poll() {
                 std::unique_lock lock(host_lock_);
                 host_idle_cv_.wait(lock, [&] { return r.task->done.load(std::memory_order_acquire); });
             }
+            // (The game was ended while the disc couldn't be read: that answer never comes.)
+            if (r.task->failed_fill != SIZE_MAX && disc_wait().ended()) return;
             land(r);
         }
         if (r.size != 0 && (!sif_.sif0_armed || sif_.ee_rx == 0)) return;
@@ -451,7 +454,7 @@ std::optional<uint64_t> Iop::next_due() const {
         due = r.due;
         // Due, its host work not done: asked again in half a millisecond (not "overdue", which would have a running
         // guest thread lend it the clock thread at once).
-        if (r.task && !config_.host_wait && !r.task->done.load(std::memory_order_acquire))
+        if (r.task && !config_.host_wait && (!r.task->done.load(std::memory_order_acquire) || (r.task->failed_fill != SIZE_MAX && disc_wait().ended())))
             due = std::max(r.due, now() + kEeHz / 2000);
     }
     for (const Timed& t : timed_)
@@ -582,6 +585,7 @@ void Iop::submit(const std::shared_ptr<HostTask>& task) {
 }
 
 void Iop::host_main() {
+    DiscWait::goes_on();  // (the saves queued behind a disc read are still written as the game ends)
     std::unique_lock lock(host_lock_);
     for (;;) {
         host_cv_.wait(lock, [this] { return host_stop_ || !host_queue_.empty(); });

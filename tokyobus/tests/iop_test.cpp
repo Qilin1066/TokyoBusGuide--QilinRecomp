@@ -2,6 +2,7 @@
 // (packets through sceSifSetDma to the IOP's command buffer, answers into its receive buffer one per channel 5
 // interrupt), a synthetic ISO 9660 image for cdvd and fileio, and a memory card folder.
 // Usage: iop_test <work folder> (made and emptied by the test).
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include "cdvd.hpp"
+#include "disc_wait.hpp"
 #include "iop.hpp"
 #include "iop_lgdev.hpp"
 #include "memcard.hpp"
@@ -246,6 +248,77 @@ fs::path make_iso(const fs::path& dir, bool raw_mode2 = false) {
         file.write(reinterpret_cast<const char*>(img.data()), static_cast<std::streamsize>(img.size()));
     }
     return p;
+}
+
+// The disc image away for a while (its drive asleep, unplugged): the read waits, is asked about, and gets its bytes from the
+// same disc when it is back; another disc in its place doesn't count. (disc_wait.hpp; the folder stands in for the drive.)
+void test_disc_away(const fs::path& work) {
+    using namespace std::chrono_literals;
+    const auto soon = [](const auto& f) {
+        for (const auto until = std::chrono::steady_clock::now() + 20s; std::chrono::steady_clock::now() < until; std::this_thread::sleep_for(1ms))
+            if (f()) return true;
+        return false;
+    };
+    {
+        tokyobus::DiscWait wait(5ms, 1ms);
+        CHECK(!wait.read([] { return false; }) && !wait.trouble());  // nobody to ask: given up
+        int tries = 0;
+        CHECK(wait.read([&] { return ++tries == 2; }) && tries == 2);
+        wait.ask_player();
+        std::atomic<bool> there{false}, got{false}, done{false};
+        std::thread reader([&] { got = wait.read([&] { return there.load(); }), done = true; });
+        CHECK(soon([&] { return wait.wanted(); }) && wait.trouble());
+        wait.again();
+        std::this_thread::sleep_for(20ms);
+        CHECK(!done && soon([&] { return wait.wanted(); }));  // too early: asked again
+        there = true;
+        wait.again();
+        reader.join();
+        CHECK(got && !wait.wanted() && !wait.trouble());
+        // The game ended while a thread waits that has saves to write yet: let go, without its bytes.
+        std::thread last([&] {
+            tokyobus::DiscWait::goes_on();
+            got = wait.read([] { return false; });
+        });
+        CHECK(soon([&] { return wait.wanted(); }));
+        while (wait.wanted()) wait.end(), std::this_thread::sleep_for(1ms);
+        last.join();
+        CHECK(!got && wait.ended());
+    }
+    const fs::path drive = work / "drive";
+    fs::create_directories(drive);
+    const fs::path iso = make_iso(drive), aside = drive / "aside.iso";
+    Disc d;
+    CHECK(d.open(iso));
+    std::vector<uint8_t> want(kSectorSize), got(kSectorSize);
+    CHECK(d.try_read(22, 1, want.data()));
+    // Cut short under the open file: the read fails, and works once the whole image is back.
+    fs::copy_file(iso, aside);
+    fs::resize_file(iso, 20 * kSectorSize);
+    std::thread back([&] {
+        std::this_thread::sleep_for(300ms);
+        const auto whole = fs::file_size(aside);
+        std::ifstream from(aside, std::ios::binary);
+        std::vector<char> bytes(whole);
+        from.read(bytes.data(), static_cast<std::streamsize>(whole));
+        std::fstream(iso, std::ios::in | std::ios::out | std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(whole));
+    });
+    CHECK(d.try_read(22, 1, got.data()) && got == want);
+    back.join();
+    // Another disc of the same size in its place: not read from.
+    fs::resize_file(iso, 20 * kSectorSize);
+    std::thread swap([&] {
+        std::this_thread::sleep_for(300ms);
+        {
+            std::fstream other(iso, std::ios::in | std::ios::out | std::ios::binary);
+            other.seekp(17 * kSectorSize + 40);
+            other.write("ANOTHER", 7);
+        }
+        fs::resize_file(iso, 30 * kSectorSize);
+    });
+    CHECK(!d.try_read(22, 1, got.data()));
+    swap.join();
+    CHECK(!d.try_read(29, 2, got.data()));  // past the end: at once
 }
 
 void test_disc(const fs::path& iso) {
@@ -1723,6 +1796,7 @@ int main(int argc, char** argv) {
     CHECK(Iop::ee_range(0x30100000, 16) && Iop::ee_range(0x21FFFFF0, 16) && !Iop::ee_range(0x31FFFFF8, 16));
     CHECK(Iop::ee_overlap(0x30100000, 16, 0x00100008, 4) && !Iop::ee_overlap(0x30100000, 16, 0x10100000, 16));
     test_disc(iso);
+    test_disc_away(work);
     const fs::path raw_mode2 = make_iso(work, true);
     Disc cooked, raw;
     CHECK(cooked.open(iso) && raw.open(raw_mode2));
