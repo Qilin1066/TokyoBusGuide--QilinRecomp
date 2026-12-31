@@ -108,6 +108,41 @@ public final class TurnipArchiveTest {
             checkPack(parent, zip("android/", "../" + LIBRARY, 183, 2, "manifest.json"), false);
             checkPack(parent, zip("android/", LIBRARY, 183, 2, "manifest.json", "meta.json"), false);
             checkPack(parent, zip("android/", LIBRARY, 62, 2, "manifest.json", "linux/" + LIBRARY), false);
+            // A name that is no text in the encoding the entry says it has.
+            byte[] broken = zip("", LIBRARY, 183, 2, "n\u00e9.txt");
+            int broke = 0;
+            for (int i = 0; i + 1 < broken.length; ++i)
+                if (broken[i] == (byte) 0xc3 && broken[i + 1] == (byte) 0xa9) {
+                    broken[i] = broken[i + 1] = (byte) 0xff;
+                    ++broke;
+                }
+            if (broke != 2) throw new AssertionError("The entry's name wasn't found twice");
+            checkPack(parent, broken, false);
+            // Java says so with a ZipException, Android with an IllegalArgumentException, opening the pack or listing it.
+            for (boolean opening : new boolean[] {true, false}) {
+                Path target = Files.createTempDirectory(parent, "pack-");
+                try {
+                    TurnipArchive.unpack(new ByteArrayInputStream(valid), target, file -> {
+                        if (opening) throw new IllegalArgumentException("MALFORMED");
+                        return new java.util.zip.ZipFile(file) {
+                            @Override public java.util.Enumeration<? extends ZipEntry> entries() {
+                                throw new IllegalArgumentException("MALFORMED");
+                            }
+                        };
+                    });
+                    throw new AssertionError("A pack that can't be listed was taken");
+                } catch (IOException expected) {
+                    // refused as a damaged one
+                }
+                Files.delete(target);
+            }
+            // The metadata's depth: a real pack's, brackets in its words, and what only wants to use up the stack.
+            if (TurnipArchive.nested("{\"libraryName\": \"" + LIBRARY + "\", \"abis\": [\"arm64\"], \"x\": {}}")
+                || TurnipArchive.nested("{\"description\": \"" + "[".repeat(5000) + "\\\"" + "{".repeat(5000) + "\"}")
+                || TurnipArchive.nested("[]".repeat(5000)))
+                throw new AssertionError("Ordinary metadata taken for nested");
+            if (!TurnipArchive.nested("[".repeat(16000)) || !TurnipArchive.nested("{\"a\":".repeat(2500)))
+                throw new AssertionError("Deeply nested metadata not told");
             if (Files.exists(parent.resolve(LIBRARY))) throw new AssertionError("Archive escaped its import directory");
             System.out.println("TurnipArchiveTest: all passed");
         } finally {

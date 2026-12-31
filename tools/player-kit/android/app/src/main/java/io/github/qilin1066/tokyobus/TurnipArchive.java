@@ -31,7 +31,33 @@ final class TurnipArchive {
         return name != null && name.matches("[A-Za-z0-9_][A-Za-z0-9_.+-]{0,119}\\.so");
     }
 
+    // A pack's meta.json is a flat list of words. Thousands of brackets, one in another, use up the stack of
+    // Android's reader and closed the app.
+    static boolean nested(String json) {
+        int depth = 0;
+        boolean quoted = false;
+        for (int i = 0; i < json.length(); ++i) {
+            char c = json.charAt(i);
+            if (quoted) {
+                if (c == '\\') ++i;
+                else if (c == '"') quoted = false;
+            } else if (c == '"') quoted = true;
+            else if ((c == '{' || c == '[') && ++depth > 32) return true;
+            else if (c == '}' || c == ']') --depth;
+        }
+        return false;
+    }
+
+    // What opens the pack (the test's stands for Android's).
+    interface Open {
+        ZipFile zip(java.io.File pack) throws IOException;
+    }
+
     static void unpack(InputStream source, Path directory) throws IOException {
+        unpack(source, directory, ZipFile::new);
+    }
+
+    static void unpack(InputStream source, Path directory, Open open) throws IOException {
         // ZipFile requires a central directory. Streaming just the local entries can mistake
         // a partial download for a complete archive.
         Path pack = Files.createTempFile(directory, "archive-", ".zip");
@@ -40,7 +66,7 @@ final class TurnipArchive {
             try (OutputStream copy = Files.newOutputStream(pack)) {
                 copy(source, copy, buffer, MAX_BYTES);
             }
-            try (ZipFile zip = new ZipFile(pack.toFile())) {
+            try (ZipFile zip = open.zip(pack.toFile())) {
                 unpack(zip, directory, buffer);
             } catch (ZipException | IllegalArgumentException e) {  // (a name in no encoding: Android's own word for it)
                 throw new IOException(DAMAGED, e);

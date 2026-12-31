@@ -92,8 +92,10 @@ final class TurnipDriver {
             String library;
             Path metadata = staged.resolve("meta.json");
             try {
-                library = new JSONObject(new String(Files.readAllBytes(metadata), StandardCharsets.UTF_8)).getString("libraryName");
-            } catch (JSONException | StackOverflowError e) {  // (thousands of brackets, one in another: the app closed)
+                String json = new String(Files.readAllBytes(metadata), StandardCharsets.UTF_8);
+                if (TurnipArchive.nested(json)) throw new JSONException("");
+                library = new JSONObject(json).getString("libraryName");
+            } catch (JSONException | StackOverflowError e) {  // (its reader also takes words in ' for text: the net under it)
                 throw new IOException("The Turnip ZIP has invalid driver metadata.", e);
             }
             if (!TurnipArchive.libraryName(library) || !Files.isRegularFile(staged.resolve(library)))
