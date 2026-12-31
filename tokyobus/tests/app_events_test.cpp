@@ -3,6 +3,7 @@
 // Android and iOS code sends it, and followed through the display to the same calls the game uses.
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -42,11 +43,23 @@ bool vulkan_13_device() {
     vkDestroyInstance(inst, nullptr);
     return ok;
 }
+bool headless_surface() {
+    uint32_t n = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+    std::vector<VkExtensionProperties> all(n);
+    vkEnumerateInstanceExtensionProperties(nullptr, &n, all.data());
+    for (const VkExtensionProperties& e : all)
+        if (std::strcmp(e.extensionName, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME) == 0) return true;
+    return false;
+}
 }  // namespace
 
 int main() {
-    if (!vulkan_13_device() || !SDL_Init(SDL_INIT_VIDEO)) {
-        std::puts("app_events_test: no Vulkan 1.3 device or no window here: skipped");
+    // Nothing on somebody's desktop unless asked (padtest.cpp's rule): the offscreen driver, which needs a headless surface.
+    const bool offscreen = !std::getenv("QILIN_WINDOW_TESTS") && !std::getenv("QILIN_REQUIRE_GRAPHICS");
+    if (offscreen) SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "offscreen", SDL_HINT_OVERRIDE);
+    if (!vulkan_13_device() || (offscreen && !headless_surface()) || !SDL_Init(SDL_INIT_VIDEO)) {
+        std::puts("app_events_test: no Vulkan 1.3 device or no window here (QILIN_WINDOW_TESTS=1 uses a real one): skipped");
         return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77;
     }
     // (On a computer in use: the window takes nobody's keyboard.)
