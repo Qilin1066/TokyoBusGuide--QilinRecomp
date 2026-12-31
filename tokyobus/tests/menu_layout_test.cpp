@@ -284,7 +284,7 @@ struct MenuLayoutTest {
             menu.focus_next_ = true;
         };
         const char* const kWays[] = {"the mouse", "the mouse, then moved", "the mouse, then clicked beside", "a key"};
-        for (const ImGuiKey press : {ImGuiKey_Enter, ImGuiKey_GamepadFaceDown}) {
+        for (const ImGuiKey press : {ImGuiKey_Enter, ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceRight}) {  // (B: everything stays)
             const auto fail = [&](const char* where, const char* what) { std::printf("FAIL %s, %s: %s\n", where, ::ImGui::GetKeyName(press), what), ++failures; };
             for (int way = 0; way < 4; ++way) {
                 visit(), frames(4);
@@ -313,6 +313,7 @@ struct MenuLayoutTest {
                 if (menu.quit_) fail(kWays[way], "the first press quits");
                 if (g.OpenPopupStack.Size) fail(kWays[way], "the first press does nothing"), ::ImGui::ClosePopupToLevel(0, false);
             }
+            if (press == ImGuiKey_GamepadFaceRight) continue;  // (in the menu itself B takes the highlight away)
             click(640, 790);  // (no highlight, as a mouse leaves it)
             visit(), io.AddKeyEvent(press, true), frames(30);
             if (menu.close_asked_ || menu.quit_ || g.OpenPopupStack.Size) fail("held as the menu opens", "it presses something");

@@ -61,7 +61,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - A disc's `.cue` on a USB drive that got another letter, or on a card that is found in another place, no longer has the game built again.
 - Files that Finder or Explorer leave in the download's folder no longer have the game built again.
 - Linux: the game is compiled for one C library version (2.35) instead of your system's own. It keeps starting after Bazzite, Silverblue or SteamOS go back to an earlier image, and inside a Flatpak's or Steam's container.
-- The first press of Enter, or of a controller's A, does what the menu's highlighted button says, in its questions too, and a key held since the game answers nothing. It did nothing where a mouse or the program itself had opened the question.
+- The first press of Enter, or of a controller's A, does what the menu's highlighted button says, in its questions too, and a key held since the game answers nothing. It did nothing where a mouse or the program itself had opened the question. The same goes for the launcher. A controller's B now answers "Quit?" and "Sure?" with no, as Esc does.
 
 ## [0.4.0] - 2026-12-27
 

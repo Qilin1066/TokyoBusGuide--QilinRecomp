@@ -151,6 +151,11 @@ bool begin_question(SDL_Window* window, const char* name) {
     return ImGui::begin_question(name, at, size);
 }
 
+// Esc, or a controller's B: everything stays as it is.
+bool question_left() {
+    return ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
+}
+
 // A button that asks first: true once "do it" is chosen. `question`: what would be lost.
 bool asked(SDL_Window* window, const char* button, const char* question, const char* keep, const char* go) {
     bool yes = false;
@@ -159,7 +164,7 @@ bool asked(SDL_Window* window, const char* button, const char* question, const c
     if (begin_question(window, "Sure?")) {
         ImGui::TextUnformatted(question);
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        if (ImGui::Button(keep) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+        if (ImGui::Button(keep) || question_left()) ImGui::CloseCurrentPopup();
         ImGui::SameLine();
         if (ImGui::Button(go)) {
             yes = true;
@@ -1345,7 +1350,7 @@ void Menu::draw_menu() {
     if (begin_question(static_cast<SDL_Window*>(display_.sdl_window()), "Quit?")) {
         ImGui::Text("Quit %s? Progress since the game last saved is lost.", title_.c_str());
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        if (ImGui::Button("Keep playing") || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("Keep playing") || question_left()) ImGui::CloseCurrentPopup();
         ImGui::SameLine();
         if (ImGui::Button("Quit")) {
             quit_ = true;
