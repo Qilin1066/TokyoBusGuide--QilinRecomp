@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- This update builds the whole game once more, as at the first start; your saves and settings stay as they are.
+
 ### Added
 
 - A mute switch in the settings menu, and a key or button of your choice for it. The volume stays as it was.
@@ -16,6 +18,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The frame times (F3) say when the graphics card or the processor holds the picture back.
 - A guide to common problems and what to do about them: docs/troubleshooting.md.
 - Android: "GPU driver" in the app takes a Turnip driver of your choice, for Adreno devices whose own driver is older than Vulkan 1.3. It is checked before it is used, and a driver that doesn't get the game to its first picture is set aside.
+- Linux and Steam Deck: the downloads read Nintendo's Switch 2 controllers by USB cable (they need the system's libusb).
 
 ### Changed
 
@@ -25,6 +28,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Android: "Save troubleshooting log" puts every log into one file: both games' with their settings, the driver check's and the build's. It saved only the newest.
 - Android: the game can be built before a Vulkan 1.3 driver is there.
 - PNG textures load faster, and the pictures of a problem report are made without stopping the game.
+- The launcher says where the compiled files go as you choose your disc, and lets you pick another folder there.
 
 ### Fixed
 
@@ -46,6 +50,15 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - A screenshot the graphics card has no memory for is left out; it ended the game.
 - The list of previous saves no longer holds up the menu on a slow drive.
 - Windows: PNG textures and captures work in folders with very long paths.
+- Setting the game up with `--setup` says at once that Vulkan 1.3 or room on the drive is missing. It built the game all the same. A folder with too long a path is named as the reason when a build fails.
+- Linux: started by a program that is an AppImage, the launcher no longer takes that program's libraries for a missing graphics driver.
+- Reports leave out your account name in Windows' short form (`ALICES~1`), where the home folder is reached by a link, and where the name has accents, too.
+- When the game froze and Windows closed it, the launcher says so.
+- "This download is incomplete" is said only when a file is gone. A file that an antivirus holds for a moment is waited for.
+- The launcher starts faster from FAT and exFAT drives (many USB sticks and cards): the game's files are no longer read whole each time.
+- A disc's `.cue` on a USB drive that got another letter, or on a card that is found in another place, no longer has the game built again.
+- Files that Finder or Explorer leave in the download's folder no longer have the game built again.
+- Linux: the game is compiled for one C library version (2.35) instead of your system's own. It keeps starting after Bazzite, Silverblue or SteamOS go back to an earlier image, and inside a Flatpak's or Steam's container.
 
 ## [0.4.0] - 2026-12-27
 
