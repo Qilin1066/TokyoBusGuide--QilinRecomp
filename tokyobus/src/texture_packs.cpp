@@ -243,6 +243,12 @@ bool TexturePacks::update() {
     return false;
 }
 
+void TexturePacks::let_go() {
+    for (const auto& [name, kept] : ready_) requested_.erase(name);
+    ready_.clear(), use_order_.clear();
+    cached_bytes_ = 0;
+}
+
 const PackImage* TexturePacks::replacement(const std::string& name, bool mipmapped) {
     if (const auto it = ready_.find(name); it != ready_.end()) {
         use_order_.splice(use_order_.begin(), use_order_, it->second.use);

@@ -91,6 +91,8 @@ public:
         const std::lock_guard lock(m_);
         return loads_;
     }
+    // Every replacement read is let go (the system is short of memory): read again when next drawn.
+    void let_go();
     // A texture as decoded (RGBA8 rows), saved to the dump folder under `name`, once a run.
     bool want_dump(const std::string& name) const { return !dump_.empty() && !dumped_.contains(name); }
     void dump(const std::string& name, uint32_t width, uint32_t height, std::vector<uint32_t> rgba);

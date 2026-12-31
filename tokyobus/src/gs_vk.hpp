@@ -79,6 +79,10 @@ public:
     // each vsync, on the thread that draws (theirs: "the renderer's thread"); configure()/reload() from any thread.
     void set_texture_packs(TexturePacks* packs);
 
+    // What can be made again given back to the system: the textures, the texture packs' replacements, the targets' upload
+    // stages. The next draws make them again. On the thread that draws, or under its lock.
+    void release_unused();
+
     // Submit everything and wait for it (tests, shutdown).
     void finish();
     // Every page the GPU holds newer than local memory, written back (tests compare local memory).

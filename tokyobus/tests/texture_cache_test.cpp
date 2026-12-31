@@ -183,6 +183,12 @@ int main(int argc, char** argv) {
         check(read_names.size() == reads_before + 1 && read_names.back() == names[0], "read again from its file");
     }
 
+    // All let go at once (the system short of memory), and read again when drawn again.
+    packs.let_go();
+    check(packs.cached_bytes() == 0 && !packs.ready(names[0]) && !packs.ready(names[4]), "every replacement let go");
+    (void)packs.replacement(names[0], false);
+    check(wait_ready(names[0]) && packs.cached_bytes() == kImage, "read again after that");
+
     // A reload drops the cache.
     packs.reload();
     (void)packs.update();

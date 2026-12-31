@@ -2136,6 +2136,14 @@ bool GsVk::vsync(const Gs::DisplayRegs& regs, const RendererOptions& options) {
 }
 unsigned GsVk::scale() const { return d_->scale; }
 void GsVk::set_texture_packs(TexturePacks* packs) { d_->packs = packs; }
+void GsVk::release_unused() {
+    work([&] {
+        d_->flush();  // (what is queued draws with them)
+        d_->tex_kept = nullptr;
+        d_->free_spares();
+        if (d_->packs) d_->packs->let_go();
+    });
+}
 void GsVk::finish() {
     work([&] {
         d_->flush();

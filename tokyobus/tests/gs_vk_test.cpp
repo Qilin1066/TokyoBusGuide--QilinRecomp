@@ -481,6 +481,22 @@ void packs(qilin::host::Gpu& gpu) {
         CHECK(tp.replaced() > 0 && pic.size() > at + 3 && pic[at] < 8 && pic[at + 1] > 247 && pic[at + 2] < 8,
               "texture packs: the replacement drawn (%u, pixel %d %d %d)", tp.replaced(),
               pic.size() > at + 3 ? pic[at] : -1, pic.size() > at + 3 ? pic[at + 1] : -1, pic.size() > at + 3 ? pic[at + 2] : -1);
+        // The system short of memory: everything that can be made again given back, in the middle of a picture too, and the
+        // same picture comes of it once the replacement has been read again.
+        draw(*g);
+        vk.release_unused();
+        CHECK(tp.cached_bytes() == 0, "memory given back: %zu bytes of replacements kept", tp.cached_bytes());
+        const uint64_t uploads = vk.stats.tex_uploads;
+        const uint32_t before = tp.replaced();
+        for (int i = 0; i < 6000 && tp.replaced() == before; ++i) {
+            draw(*g);
+            g->vsync();
+            if (tp.replaced() == before) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        draw(*g);
+        g->vsync();
+        CHECK(vk.stats.tex_uploads > uploads, "memory given back: the texture made again");
+        CHECK(vk.read_picture(w, h) == pic, "memory given back: the same picture");
         g->renderer = nullptr;
     }
     fs::remove_all(dir, ec);
