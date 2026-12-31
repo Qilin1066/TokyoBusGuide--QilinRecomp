@@ -47,6 +47,7 @@
 #include <vector>
 
 #include "qilin/host/audio_cushion.hpp"
+#include "qilin/host/playing_device.hpp"
 
 struct SDL_AudioStream;
 
@@ -458,6 +459,7 @@ private:
     // sound and throwing it away, so its callback alone never shows the loss.
     std::atomic<uint32_t> stream_device_{0};
     std::atomic<bool> removed_{false};
+    PlayingDevice card_;  // its format, as its callbacks last had it (feed)
     uint64_t feeds_seen_ = 0, checked_ns_ = 0;  // check_alive's own
     unsigned silent_ = 0;
     const unsigned paced_rate_;          // the producer-paced format requested at construction

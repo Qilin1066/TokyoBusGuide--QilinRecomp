@@ -40,6 +40,14 @@ struct StreamLock {
     ~StreamLock() { if (stream) SDL_UnlockAudioStream(stream); }
     explicit operator bool() const { return stream != nullptr; }
 };
+// The device `stream` plays on, as it is now. While playing only from its own callback, which has the device
+// (playing_device.hpp).
+PlayingDevice::Format device_of(SDL_AudioStream* stream) {
+    SDL_AudioSpec spec{};
+    int frames = 0;
+    if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream), &spec, &frames)) return {};
+    return {spec.freq, frames, spec.channels};
+}
 size_t frames_of(double ms, unsigned rate) { return static_cast<size_t>(ms * double(rate) / 1000.0); }
 constexpr size_t kMaxNotes = 64;  // kept for take_notes: the oldest go past this
 // SDL's subsystems are counted, not guarded: the menu listing the devices on one thread while the
@@ -201,16 +209,16 @@ void AudioOut::adopt_stream(SDL_AudioStream* replacement) {
     fresh_ = true;
     expecting_.store(false, std::memory_order_relaxed);
     queue_.clear();
-    SDL_AudioSpec card{};
-    int piece = 0;
     device_period_ms_ = 0;
     device_frames_ = 0;
     device_rate_ = 0;
-    if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream_), &card, &piece) && card.freq > 0 && piece > 0) {
-        device_period_ms_ = double(piece) * 1000.0 / double(card.freq);
-        device_rate_ = test_device_rate_ ? test_device_rate_ : static_cast<unsigned>(card.freq);
+    const PlayingDevice::Format card = device_of(stream_);  // (just opened)
+    card_.set(card);
+    if (card.known()) {
+        device_period_ms_ = double(card.frames) * 1000.0 / double(card.rate);
+        device_rate_ = test_device_rate_ ? test_device_rate_ : static_cast<unsigned>(card.rate);
         // The card's buffer, in this stream's frames: what it takes at a time until it has said (pull_frames).
-        device_frames_ = static_cast<size_t>(std::llround(double(piece) * double(rate_) / double(card.freq)));
+        device_frames_ = static_cast<size_t>(std::llround(double(card.frames) * double(rate_) / double(card.rate)));
     }
     band_limit_.set(rate_, device_rate_);
     shaper_.set_rate(rate_);
@@ -337,7 +345,7 @@ void AudioOut::check_alive() {
         if (moved && stream_ && !paused_) follow_device_period();
         return;
     }
-    if (++silent_ < 2) return;
+    if (++silent_ < (using_.empty() ? kSilentLooksOnDefault : kSilentLooks)) return;
     lost("stopped taking sound (unplugged?)", false);
     if (!try_open()) note("sound: no replacement could be opened; silent until one can be");
 }
@@ -345,14 +353,12 @@ void AudioOut::check_alive() {
 // SDL can migrate the default stream without an outage. The new device
 // may take bigger pieces of sound, so update its queue limits in place.
 void AudioOut::follow_device_period() {
-    SDL_AudioSpec card{};
-    int piece = 0;
-    if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream_), &card, &piece) || card.freq <= 0 || piece <= 0)
-        return;
-    const double period = double(piece) * 1000.0 / double(card.freq);
-    const size_t frames = static_cast<size_t>(std::llround(double(piece) * double(rate_) / double(card.freq)));
+    const PlayingDevice::Format card = card_.get();
+    if (!card.known()) return;
+    const double period = double(card.frames) * 1000.0 / double(card.rate);
+    const size_t frames = static_cast<size_t>(std::llround(double(card.frames) * double(rate_) / double(card.rate)));
     // (The rate too: a Bluetooth headset whose microphone comes into use changes it, its pieces as long as before.)
-    const unsigned device_rate = test_device_rate_ ? test_device_rate_ : static_cast<unsigned>(card.freq);
+    const unsigned device_rate = test_device_rate_ ? test_device_rate_ : static_cast<unsigned>(card.rate);
     if (frames == device_frames_ && period == device_period_ms_ && device_rate == device_rate_) return;
     const StreamLock lock(stream_);
     if (!lock) {
@@ -465,6 +471,7 @@ bool AudioOut::give(SDL_AudioStream* stream, const int16_t* lr, size_t frames) {
 void AudioOut::feed(SDL_AudioStream* stream, int additional, int total) {
     if (callback_stream_.load(std::memory_order_acquire) != stream) return;
     feeds_.fetch_add(1, std::memory_order_relaxed);  // (alive: check_alive)
+    card_.set(device_of(stream));
     // put()'s side: the card's request, and whether the queue was short of it by more than the resampler's
     // margin (a few frames, when the card's rate differs) while sound was being put.
     constexpr int kFrameBytes = 4, kMarginFrames = 32;

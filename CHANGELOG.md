@@ -10,6 +10,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - A mute switch in the settings menu, and a key or button of your choice for it. The volume stays as it was.
 - Sound: a left and right balance, and a night mode that raises quiet sounds and holds loud ones down.
+- Sound: when the system changes to another playback device (a Bluetooth headset connecting), the game no longer stands still until that one is open.
+- Steam Deck: in game mode F11 leaves the game over the whole screen, and the screen's refresh rate is left to game mode.
 - Picture: brightness, contrast, gamma and saturation, and an aid for eyes that see red, green or blue weakly. Until you change them the picture is as it was.
 - "Light", "Balanced" and "Best" set the picture's quality in one press, and "Least delay" the shortest way from a press to the screen.
 - "Test the controllers" on the Play page shows what each controller sends, and its battery. Every button can be tried: the controllers leave the menu alone meanwhile, and B held for a second ends the test.
