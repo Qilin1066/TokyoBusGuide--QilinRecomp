@@ -18,7 +18,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The frame times (F3) say when the graphics card or the processor holds the picture back.
 - A guide to common problems and what to do about them: docs/troubleshooting.md.
 - Android: "GPU driver" in the app takes a Turnip driver of your choice, for Adreno devices whose own driver is older than Vulkan 1.3. It is checked before it is used, and a driver that doesn't get the game to its first picture is set aside.
-- Linux and Steam Deck: the downloads read Nintendo's Switch 2 controllers by USB cable (they need the system's libusb).
+- Linux and Steam Deck: the downloads read Nintendo's Switch 2 controllers by USB cable (they need the system's libusb, and leave to open the controller, which the `steam-devices` rules give).
 
 ### Changed
 
