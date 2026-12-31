@@ -276,11 +276,11 @@ function(qilin_host_tests game)
     add_test(NAME qilin_image_test COMMAND qilin_image_test)
 
     # No window, no GPU: the frame times, the picture's layout, the sticks' dead zone, the rumble's retries, the menu's Back+Start shortcut.
-    # The sound's mono, balance and night mode. The layout made for a wheel; where the window goes, devices' names, pictures that don't arrive, the sound's cushion, Linux's input devices, the app leaving the front.
-    foreach(name audio_shape frame_times layout analog rumble menu_shortcut wheel window_place window_watch app_front)
+    # The sound's mono, balance and night mode. The layout made for a wheel; a disc read that fails; where the window goes, devices' names, pictures that don't arrive, the sound's cushion, Linux's input devices, the app leaving the front.
+    foreach(name audio_shape frame_times layout analog rumble menu_shortcut wheel window_place window_watch app_front disc_help)
         add_executable(qilin_${name}_test ${dir}/tests/${name}_test.cpp)
         target_include_directories(qilin_${name}_test PRIVATE ${dir}/include)
-        target_link_libraries(qilin_${name}_test PRIVATE qilin_warnings)
+        target_link_libraries(qilin_${name}_test PRIVATE qilin_warnings Threads::Threads)
         add_test(NAME qilin_${name}_test COMMAND qilin_${name}_test)
     endforeach()
 

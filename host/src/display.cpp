@@ -399,6 +399,7 @@ struct Display::Impl {
     std::function<void()> on_background;  // (set_background_step)
     std::thread::id loop_thread;
     bool app_watched = false;
+    std::atomic<bool> low_memory{false};  // take_low_memory
     VkFence leaving_fence = VK_NULL_HANDLE;  // (finish_gpu_work)
     bool leaving_pending = false;            // submitted, and not seen finished
     static bool SDLCALL app_watch(void* user, SDL_Event* event);
@@ -849,13 +850,14 @@ struct Display::Impl {
     // moved to a display another adapter drives): a new one, and a swapchain
     // on it at the next present. (From Mario Kart: Double Dash!!'s host.)
     // Not with the queue's lock held: it takes it itself.
-    void recreate_surface() {
+    // `left`: the app is back in front (Android), and the surface may belong to a window that is gone: no fault.
+    void recreate_surface(bool left = false) {
         // Given up on only after some seconds of it: a display that is plugged in or changes mode
         // can take a second or two, and the retries came a frame apart (five in 80 ms ended the
         // game). Each retry after the first waits a little, so they don't spin. Some seconds since
         // the last: the window was minimised or the computer asleep, which isn't time of trying.
         const auto now = std::chrono::steady_clock::now();
-        if (now - last_surface_loss > std::chrono::seconds(5)) surfaces_lost = 0;
+        if (left || now - last_surface_loss > std::chrono::seconds(5)) surfaces_lost = 0;
         if (++surfaces_lost == 1) first_surface_loss = now;
         else if (surfaces_lost > 5 && now - first_surface_loss > std::chrono::seconds(30))
             die("the window's Vulkan surface is lost again and again: the display driver may have stopped");
@@ -884,6 +886,7 @@ struct Display::Impl {
         check(asked, "vkGetPhysicalDeviceSurfaceSupportKHR");
         if (!can) die("%s can't show the window any more (it is on a display another graphics adapter drives?)", gpu.name.c_str());
         suboptimal_rebuilds = 0;
+        if (left) return;
         if (surfaces_lost <= 5) say("the window's surface was lost: made again");
         else if (surfaces_lost == 6) say("the window's surface keeps being lost: trying for half a minute");
     }
@@ -1044,6 +1047,16 @@ struct Display::Impl {
         const VkResult created = vkCreateSwapchainKHR(gpu.device, &sci, nullptr, &next);
         // Supplying oldSwapchain retires it even if creation fails.
         destroy_swapchain();
+#if defined(__ANDROID__)
+        // Some makers' drivers say it this way, for as long as they are asked, when the surface is a window's that is
+        // gone: another surface is what helps.
+        if (created == VK_ERROR_INITIALIZATION_FAILED || created == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
+            why_not = "the graphics driver refuses the window's images";
+            say("the graphics driver has no images for the window (%s)", result_name(created));
+            recreate_surface();
+            return false;
+        }
+#endif
         // Some drivers refuse one while the screen changes mode, another program holds it full screen or
         // the graphics memory is full: this picture isn't shown, and the next asks again. For ten seconds
         // of asking: it ended the game at the first. (From Road Rage's.)
@@ -1188,7 +1201,7 @@ struct Display::Impl {
 
 // Steam's game mode (gamescope) shows every window over the whole screen: a smaller one was drawn
 // small and enlarged, blurred. The game starts full screen there.
-static bool steam_game_mode() {
+[[maybe_unused]] static bool steam_game_mode() {
 #if defined(__linux__) && !defined(__ANDROID__)
     const char* const desktop = SDL_getenv("XDG_CURRENT_DESKTOP");
     const char* const gamescope = SDL_getenv("GAMESCOPE_WAYLAND_DISPLAY");
@@ -1199,7 +1212,12 @@ static bool steam_game_mode() {
 }
 
 Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
+#if defined(__ANDROID__)
+    // The whole screen, always, whatever the settings file says: SDL shows the system's bars over any other window.
+    constexpr bool full_screen = true;
+#else
     [[maybe_unused]] const bool full_screen = options.fullscreen || steam_game_mode();
+#endif
     Impl& d = *impl_;
     d.options = options;
     set_picture(options.picture);
@@ -1385,6 +1403,7 @@ bool Display::Impl::app_watch(void* user, SDL_Event* event) {
     case SDL_EVENT_WILL_ENTER_FOREGROUND: word = AppFront::Word::will_come_back; break;
     case SDL_EVENT_DID_ENTER_FOREGROUND: word = AppFront::Word::in_front; break;
     case SDL_EVENT_TERMINATING: word = AppFront::Word::ending; break;
+    case SDL_EVENT_LOW_MEMORY: d.low_memory.store(true, std::memory_order_relaxed); return true;  // (taken by take_low_memory: poll never sees it)
     default: return true;
     }
     switch (d.front.said(word)) {
@@ -1821,6 +1840,7 @@ void Display::wait_for_gameplay_release() {
 }
 bool Display::gameplay_input_blocked() const { return impl_->gameplay_release_pending; }
 bool Display::in_background() const { return impl_->front.away(); }
+bool Display::take_low_memory() { return impl_->low_memory.exchange(false, std::memory_order_relaxed); }
 void Display::set_background_step(std::function<void()> step) { impl_->on_background = std::move(step); }
 Display::PadState Display::pad_state() const { return pad_state(0); }
 Display::PadState Display::pad_state(unsigned player) const {
@@ -1984,7 +2004,14 @@ bool Display::Impl::show(Src main, const Src* second, const uint8_t* rgba, const
             return false;
         }
         // Back in front: the window's images may have changed size, or be out of date.
-        if (d.front.take_return()) d.need_rebuild = true, d.suboptimal_rebuilds = 0;
+        if (d.front.take_return()) {
+            d.need_rebuild = true, d.suboptimal_rebuilds = 0;
+#if defined(__ANDROID__)
+            // Its window is another one now, and not every driver says that the old one's surface is lost: some refuse
+            // new images for it again and again, and after ten seconds of that the game ended. (From Captain Toad's.)
+            d.recreate_surface(true);
+#endif
+        }
         if (d.need_rebuild || d.vsync_built != d.picture.vsync ||
             (!d.picture.vsync && d.vrr_built != d.picture.variable_refresh) || d.low_latency_built != d.picture.low_latency || !d.swapchain ||
             (d.want_copyable && !d.built_for_copy)) {
@@ -2454,7 +2481,7 @@ VkPipelineCache Display::pipeline_cache() const { return impl_->pipeline_cache; 
 const Picture& Display::picture() const { return impl_->picture; }
 bool Display::fsr_available() const { return impl_->post.fsr_available(); }
 
-#if defined(QILIN_IOS)
+#if defined(QILIN_IOS) || defined(__ANDROID__)
 bool Display::fullscreen() const { return impl_->window != nullptr; }  // the whole screen, always
 #else
 bool Display::fullscreen() const { return impl_->window && (SDL_GetWindowFlags(impl_->window) & SDL_WINDOW_FULLSCREEN) != 0; }
@@ -2505,7 +2532,7 @@ void Display::set_fullscreen(bool on) {
 // A mode is its display's: SDL takes the window to the display of the mode it's given.
 // (From Billy Hatcher's host.)
 void Display::Impl::fullscreen_on(bool on, SDL_DisplayID display) {
-#if defined(QILIN_IOS)
+#if defined(QILIN_IOS) || defined(__ANDROID__)
     return;  // the whole screen, always: no modes to choose
 #endif
     std::string why;

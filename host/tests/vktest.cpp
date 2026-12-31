@@ -68,6 +68,21 @@ bool png_file() {
     return passed;
 }
 
+bool fault_words() {
+    VkDeviceFaultInfoEXT info{VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT};
+    using qilin::host::detail::fault_text;
+    if (fault_text(info, {}, {}) != "(no words)") return false;
+    std::fill(std::begin(info.description), std::end(info.description), 'x');  // (a driver that ends it nowhere)
+    if (fault_text(info, {}, {}).size() != sizeof info.description) return false;
+    info.description[4] = '\0';
+    VkDeviceFaultAddressInfoEXT address{};
+    address.addressType = VK_DEVICE_FAULT_ADDRESS_TYPE_READ_INVALID_EXT, address.reportedAddress = 0x1000, address.addressPrecision = 0x10;
+    VkDeviceFaultVendorInfoEXT vendor{};
+    vendor.description[0] = 'h', vendor.vendorFaultCode = 7, vendor.vendorFaultData = 9;
+    return fault_text(info, std::span(&address, 1), std::span(&vendor, 1)) ==
+           "xxxx; read of 0x1000 (give or take 0x10); h (code 0x7, data 0x9)";
+}
+
 bool vulkan_enumeration() {
     using qilin::host::detail::enumerate;
     std::vector<uint32_t> entries{99};
@@ -183,6 +198,10 @@ bool fatal_message_names_the_result() {
 }  // namespace
 
 int main() {
+    if (!fault_words()) {
+        std::fputs("vktest: FAILED: a lost device's reason in words\n", stderr);
+        return 1;
+    }
     if (!vulkan_enumeration()) {
         std::fputs("Vulkan enumeration fixture failed\n", stderr);
         return 1;

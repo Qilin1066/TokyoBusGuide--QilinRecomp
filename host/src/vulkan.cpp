@@ -40,10 +40,41 @@ struct Probe {
     std::mutex lock;
     VkDevice device = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
+    bool faults = false;  // (Gpu::device_fault)
 } g_probe;
 bool gone() {
     const std::lock_guard hold(g_probe.lock);
     return g_probe.fence && vkGetFenceStatus(g_probe.device, g_probe.fence) == VK_ERROR_DEVICE_LOST;
+}
+
+// What the driver knows of a device just lost, for the log: without it a report ends at the call that met it.
+// (From Grabbed by the Ghoulies'.)
+void say_fault() {
+    const std::lock_guard hold(g_probe.lock);
+    if (!g_probe.device) return;
+    if (!g_probe.faults) {
+        std::fputs(QILIN_APP ": the graphics device is lost; this driver gives no reason (no VK_EXT_device_fault)\n", stderr);
+        return;
+    }
+    VkDeviceFaultCountsEXT counts{VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
+    VkResult got = vkGetDeviceFaultInfoEXT(g_probe.device, &counts, nullptr);
+    std::vector<VkDeviceFaultAddressInfoEXT> addresses(std::min(counts.addressInfoCount, 4u));
+    std::vector<VkDeviceFaultVendorInfoEXT> vendor(std::min(counts.vendorInfoCount, 4u));
+    VkDeviceFaultInfoEXT info{VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT};
+    if (got == VK_SUCCESS) {
+        counts.addressInfoCount = static_cast<uint32_t>(addresses.size()), counts.vendorInfoCount = static_cast<uint32_t>(vendor.size());
+        counts.vendorBinarySize = 0;
+        info.pAddressInfos = addresses.empty() ? nullptr : addresses.data();
+        info.pVendorInfos = vendor.empty() ? nullptr : vendor.data();
+        got = vkGetDeviceFaultInfoEXT(g_probe.device, &counts, &info);
+    }
+    if (got != VK_SUCCESS && got != VK_INCOMPLETE) {
+        std::fprintf(stderr, QILIN_APP ": the graphics device is lost; the driver's reason can't be read (%s)\n", result_name(got));
+        return;
+    }
+    addresses.resize(std::min<size_t>(addresses.size(), counts.addressInfoCount));
+    vendor.resize(std::min<size_t>(vendor.size(), counts.vendorInfoCount));
+    std::fprintf(stderr, QILIN_APP ": the graphics device is lost; the driver's reason: %s\n", detail::fault_text(info, addresses, vendor).c_str());
 }
 
 VkResult submit_once(const Gpu& gpu, const VkSubmitInfo2& info, VkFence fence) {
@@ -104,16 +135,48 @@ const char* result_name(VkResult r) {
     }
 }
 
+std::string detail::fault_text(const VkDeviceFaultInfoEXT& info, std::span<const VkDeviceFaultAddressInfoEXT> addresses,
+                               std::span<const VkDeviceFaultVendorInfoEXT> vendor) {
+    const auto text = [](const char (&t)[VK_MAX_DESCRIPTION_SIZE]) { return std::string(t, std::find(t, t + sizeof t, '\0')); };
+    const auto kind = [](VkDeviceFaultAddressTypeEXT type) {
+        switch (type) {
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_READ_INVALID_EXT: return "read of";
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_WRITE_INVALID_EXT: return "write to";
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_EXECUTE_INVALID_EXT: return "execution of";
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_UNKNOWN_EXT:
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_INVALID_EXT:
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_FAULT_EXT: return "instruction at";
+        default: return "address";
+        }
+    };
+    std::string out = text(info.description);
+    if (out.empty()) out = "(no words)";
+    char line[96];
+    for (const auto& a : addresses) {
+        std::snprintf(line, sizeof line, "; %s 0x%llx (give or take 0x%llx)", kind(a.addressType),
+                      static_cast<unsigned long long>(a.reportedAddress), static_cast<unsigned long long>(a.addressPrecision));
+        out += line;
+    }
+    for (const auto& v : vendor) {
+        std::snprintf(line, sizeof line, " (code 0x%llx, data 0x%llx)", static_cast<unsigned long long>(v.vendorFaultCode),
+                      static_cast<unsigned long long>(v.vendorFaultData));
+        out += "; " + text(v.description) + line;
+    }
+    return out;
+}
+
 bool throw_lost(bool on) { return std::exchange(tl_throw_lost, on); }
 bool device_lost() { return g_device_lost.load(std::memory_order_relaxed); }
 void lose_device_for_test(int after) { tl_lose_after = after; }
 
 void check(VkResult r, const char* what) {
-    if (tl_lose_after >= 0 && tl_lose_after-- == 0) r = VK_ERROR_DEVICE_LOST;
+    const bool pretended = tl_lose_after >= 0 && tl_lose_after-- == 0;
+    if (pretended) r = VK_ERROR_DEVICE_LOST;
     if (r == VK_SUCCESS) return;
     if (r != VK_ERROR_DEVICE_LOST && gone()) r = VK_ERROR_DEVICE_LOST;
     if (r == VK_ERROR_DEVICE_LOST) {
-        g_device_lost = true;
+        // (Once a device. One that only a test calls lost may not be asked.)
+        if (!g_device_lost.exchange(true) && !pretended) say_fault();
         if (tl_throw_lost) throw DeviceLost{what};
     }
     // What a player can do about the commonest: a driver that stopped is the driver's (or the
@@ -481,7 +544,7 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     {
         const std::lock_guard hold(g_probe.lock);
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        g_probe.device = g.device;
+        g_probe.device = g.device, g_probe.faults = g.device_fault;
         if (vkCreateFence(g.device, &fi, nullptr, &g_probe.fence) != VK_SUCCESS) g_probe.fence = VK_NULL_HANDLE;
     }
     g_software = g.software();
@@ -596,6 +659,19 @@ VkResult Gpu::open(const std::vector<VkExtensionProperties>& selected_extensions
                 }
                 f13.pNext = &feds3;
             }
+        }
+    }
+    // Optional: why a device was lost, for the log (say_fault).
+    VkPhysicalDeviceFaultFeaturesEXT ffault{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    if (has_extension(selected_extensions, VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) {
+        VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &ffault};
+        vkGetPhysicalDeviceFeatures2(g.physical, &q);
+        if (ffault.deviceFault) {
+            g.device_fault = true;
+            ffault.deviceFaultVendorBinary = VK_FALSE;  // (not read)
+            dext.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+            ffault.pNext = f13.pNext;
+            f13.pNext = &ffault;
         }
     }
     VkPhysicalDevicePresentIdFeaturesKHR fid{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
@@ -807,7 +883,7 @@ void Gpu::destroy() {
         const std::lock_guard hold(g_probe.lock);
         if (g_probe.device == device) {
             if (g_probe.fence) vkDestroyFence(device, g_probe.fence, nullptr);
-            g_probe.device = VK_NULL_HANDLE, g_probe.fence = VK_NULL_HANDLE;
+            g_probe.device = VK_NULL_HANDLE, g_probe.fence = VK_NULL_HANDLE, g_probe.faults = false;
         }
     }
     if (device) {

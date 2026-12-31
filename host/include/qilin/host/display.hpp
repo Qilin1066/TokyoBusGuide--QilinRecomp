@@ -158,6 +158,9 @@ public:
     // the caller should stop its own drawing too, its clock and its sound, and
     // keep polling. Always false elsewhere.
     bool in_background() const;
+    // Whether a phone's or tablet's system has asked for memory back since the last call: what isn't needed now
+    // should be let go, or the system may end the app.
+    bool take_low_memory();
     // Run as the app leaves the front, or the system ends it, from inside poll():
     // what is only in memory is written there, and other threads' GPU work is
     // stopped, as the system may stop the app right after without another word.

@@ -38,6 +38,7 @@ extern "C" void SDL_OnApplicationWillEnterBackground(void);
 extern "C" void SDL_OnApplicationDidEnterBackground(void);
 extern "C" void SDL_OnApplicationWillEnterForeground(void);
 extern "C" void SDL_OnApplicationDidEnterForeground(void);
+extern "C" void SDL_OnApplicationDidReceiveMemoryWarning(void);
 
 namespace {
 // Whether the Vulkan loader SDL loaded offers an instance extension.
@@ -559,6 +560,10 @@ int main() {
             SDL_OnApplicationDidEnterForeground();
             check(!d.in_background() && kept == 2 && show_pixel(), "a call over the game, and back before the next poll: the pictures go on");
             d.set_background_step({});
+            check(!d.take_low_memory(), "memory is asked for back: not yet");
+            SDL_OnApplicationDidReceiveMemoryWarning();
+            d.poll();
+            check(d.take_low_memory() && !d.take_low_memory(), "memory is asked for back: known after a poll, and told once");
         }
         // A present that is dropped (its wait for the GPU, the previous
         // present or a swapchain image timed out, or the surface went out of

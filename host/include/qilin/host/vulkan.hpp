@@ -75,6 +75,9 @@ VkResult enumerate(std::vector<T>& entries, Query query) {
     }
     return VK_INCOMPLETE;
 }
+// VK_EXT_device_fault's answer in words, for the log.
+std::string fault_text(const VkDeviceFaultInfoEXT& info, std::span<const VkDeviceFaultAddressInfoEXT> addresses,
+                       std::span<const VkDeviceFaultVendorInfoEXT> vendor);
 }  // namespace detail
 
 struct Gpu {
@@ -106,6 +109,8 @@ struct Gpu {
     // VK_KHR_present_id + VK_KHR_present_wait: the display can wait until a
     // frame is on screen, to keep at most one queued behind it (latency).
     bool present_wait = false;
+    // VK_EXT_device_fault: the driver can say why the device was lost (the log's).
+    bool device_fault = false;
     // VK_EXT_extended_dynamic_state3's blend enable, equation and write mask:
     // one pipeline serves every blend state, set per draw instead of compiled
     // in (no pipeline to build when the game uses a new one). dynamic_logic:
