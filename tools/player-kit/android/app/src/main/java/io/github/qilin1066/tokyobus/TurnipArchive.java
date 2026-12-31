@@ -42,7 +42,7 @@ final class TurnipArchive {
             }
             try (ZipFile zip = new ZipFile(pack.toFile())) {
                 unpack(zip, directory, buffer);
-            } catch (ZipException e) {
+            } catch (ZipException | IllegalArgumentException e) {  // (a name in no encoding: Android's own word for it)
                 throw new IOException(DAMAGED, e);
             }
         } finally {
