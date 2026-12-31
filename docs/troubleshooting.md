@@ -2,7 +2,7 @@
 
 What to do when Tokyo Bus Guide or Tokyo Bus Guide 2 doesn't start, build or play as it should. The words in quotes are the messages' own, in English; the launcher and the settings menu show them in your language.
 
-**Where things are.** The settings (`tokyobus.ini`), the memory card and the game's log (`tokyobus.log`) are in the data folder. **Open the data folder** at the foot of the settings menu's Play page (F1 or Esc) opens it, and so does **Open the saves folder** in the launcher. The build's messages are in `build.log`, which **Show build.log** in the launcher opens. On Android, **Save troubleshooting log** in the app saves the newest of them.
+**Where things are.** The settings (`tokyobus.ini`), the memory card and the game's log (`tokyobus.log`) are in the data folder. **Open the data folder** at the foot of the settings menu's Play page (F1 or Esc) opens it, and so does **Open the saves folder** in the launcher. The build's messages are in `build.log`, which **Show build.log** in the launcher opens. On Android, **Save troubleshooting log** in the app saves them all in one file.
 
 ## The disc isn't accepted
 
@@ -29,6 +29,8 @@ If it fails again, **Build again from scratch** compiles everything anew.
 | "no Vulkan loader was found", "the Vulkan loader is older than 1.3", "no GPU here has what the renderer needs" | The game needs Vulkan 1.3. Install the newest driver for the graphics card from its maker (on Linux, Mesa's Vulkan drivers or NVIDIA's own). |
 | "already running with this data folder" | The game is still open, or still saving. Close it, wait a few seconds and start it again. |
 | Windows or macOS stops the program the first time | Windows: **More info**, then **Run anyway**. macOS: **System Settings**, **Privacy & Security**, **Open Anyway**. |
+
+On Android, the game can be built before Vulkan 1.3 is there. On an Adreno device whose own driver is older, open **GPU driver** in the app and choose a Turnip ZIP for your device from a source you trust. If the driver check fails, **Save troubleshooting log** says why (its `turnip-probe.log` part). Name the exact device, the Android version and the Turnip version when you report it.
 
 If a setting keeps the game from starting, close it and rename `tokyobus.ini` in the data folder: it starts with the default settings.
 

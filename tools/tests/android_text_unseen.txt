@@ -31,3 +31,8 @@ ENODEV (
 ENXIO (
 ENOTCONN (
 Cannot start the foreground service
+Could not remove an old Turnip driver.
+Exit status %d
+Timed out after 20 seconds
+Turnip probe could not start.
+ Android reported 

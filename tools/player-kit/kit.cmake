@@ -55,6 +55,12 @@ if(QILIN_IOS)
 elseif(APPLE)
     include(${CMAKE_SOURCE_DIR}/tools/player-kit/macos.cmake)
 endif()
+# The Turnip driver check's list of Vulkan devices (android/turnip.cpp), which can change between its two calls: tested on a computer.
+if(TARGET Vulkan::Headers AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(qilin_turnip_enumeration_test ${CMAKE_SOURCE_DIR}/tools/player-kit/android/test/vulkan_enumeration_test.cpp)
+    target_link_libraries(qilin_turnip_enumeration_test PRIVATE Vulkan::Headers qilin_warnings)
+    add_test(NAME qilin_turnip_enumeration_test COMMAND qilin_turnip_enumeration_test)
+endif()
 if(NOT QILIN_PLAYER_KIT)
     return()
 endif()
@@ -179,3 +185,9 @@ else()
 endif()
 include(${CMAKE_SOURCE_DIR}/tools/player-kit/kit-headers.cmake)
 qilin_install_kit_headers(tokyobus)
+
+# Android: the loader of an optional Turnip driver and the program that checks one, both in the app beside the
+# compiler (package-android.py), never in the library a phone links.
+if(QILIN_PLAYER_KIT AND ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+    include(${CMAKE_SOURCE_DIR}/tools/player-kit/android/turnip.cmake)
+endif()

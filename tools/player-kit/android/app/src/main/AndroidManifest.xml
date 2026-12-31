@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00403000" android:required="true" />
+    <!-- The launcher accepts either the system's Vulkan 1.3 driver or a validated Turnip driver. -->
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00403000" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <!-- WorkService: a copy or build goes on in the background (a foreground service, its notification) -->

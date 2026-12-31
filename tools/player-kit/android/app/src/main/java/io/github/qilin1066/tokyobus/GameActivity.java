@@ -5,8 +5,15 @@ import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.PowerManager;
 import android.view.Display;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import org.libsdl.app.SDLActivity;
 
@@ -15,6 +22,7 @@ public final class GameActivity extends SDLActivity {
     static final String GAME = "io.github.qilin1066.tokyobus.game";
     // The game library this process has loaded: one only, never a second game's beside it.
     private static String loaded;
+    private static Path turnipStartup;
 
     private String game() {
         String game = getIntent().getStringExtra(GAME);
@@ -34,9 +42,28 @@ public final class GameActivity extends SDLActivity {
         if (loaded == null && !DeviceBuild.ready(this, game()))
             throw new UnsatisfiedLinkError(DeviceRecipe.title(game()) + " needs to be built again: open "
                 + getString(R.string.app_name) + " and tap Build " + DeviceRecipe.title(game()) + ".");
+        // A mark that the game renames at its first picture: one that stays says the chosen driver didn't get there.
+        File driver = TurnipDriver.selected(this);
+        boolean newTurnipStartup = driver != null && turnipStartup == null;
+        if (newTurnipStartup) {
+            try {
+                turnipStartup = Files.createFile(TurnipDriver.startupMark(driver));
+            } catch (IOException e) {
+                throw new UnsatisfiedLinkError(Say.it(this, "Turnip could not start. Return to the launcher to choose a GPU driver."));
+            }
+        }
         System.load(library);
         loaded = library;
         nativeSetenv("XDG_DATA_HOME", getFilesDir().getAbsolutePath());
+        if (newTurnipStartup) {
+            File loader = TurnipDriver.loader(this);
+            nativeSetenv("QILIN_TURNIP_STARTUP", turnipStartup.toString());
+            nativeSetenv("QILIN_TURNIP_READY", TurnipDriver.readyMark(driver).toString());
+            nativeSetenv("QILIN_TURNIP_HOOKS", loader.getParent());
+            nativeSetenv("QILIN_TURNIP_DIRECTORY", driver.getParent() + "/");
+            nativeSetenv("QILIN_TURNIP_LIBRARY", driver.getName());
+            nativeSetenv("QILIN_TURNIP_LOADER", loader.getAbsolutePath());
+        }
     }
 
     @Override protected void onCreate(android.os.Bundle state) {
@@ -107,6 +134,32 @@ public final class GameActivity extends SDLActivity {
             @Override public void surfaceDestroyed(SurfaceHolder holder) {}
         });
         getSystemService(DisplayManager.class).registerDisplayListener(screens, null);
+    }
+
+    // Another window's focus doesn't keep the player from the game (GameFocus).
+    private final GameFocus focus = new GameFocus();
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        focus.system(hasFocus);
+    }
+    private void playedHere() {
+        if (!mBrokenLibraries && mIsResumedCalled && focus.input()) nativeFocusChanged(true);
+    }
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) playedHere();
+        return super.dispatchTouchEvent(event);
+    }
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN) playedHere();
+        return super.dispatchKeyEvent(event);
+    }
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        // (A stick pushed, not one that trembles about its middle.)
+        if (event.isFromSource(InputDevice.SOURCE_JOYSTICK) && event.getActionMasked() == MotionEvent.ACTION_MOVE)
+            for (int axis : new int[] {MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y})
+                if (Math.abs(event.getAxisValue(axis)) > 0.5f) { playedHere(); break; }
+        return super.dispatchGenericMotionEvent(event);
     }
 
     @Override protected void onDestroy() {

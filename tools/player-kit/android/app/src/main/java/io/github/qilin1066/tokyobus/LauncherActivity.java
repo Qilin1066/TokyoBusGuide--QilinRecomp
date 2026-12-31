@@ -18,7 +18,6 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -26,7 +25,8 @@ import java.io.OutputStream;
 import java.util.function.Consumer;
 
 public final class LauncherActivity extends Activity {
-    private static final int IMPORT = 1, EXPORT_LOG = 2, NOTIFICATIONS = 3, BACK_UP = 4, RESTORE = 5;
+    private static final int IMPORT = 1, EXPORT_LOG = 2, NOTIFICATIONS = 3, BACK_UP = 4, RESTORE = 5,
+        IMPORT_TURNIP = 6;
     private static final long MB = 1024 * 1024;
     // A copy, build or game start runs on a thread of its own and can outlive the screen that started
     // it (Back, or the screen recreated): what it is doing and how it ended is the process's, not one
@@ -45,7 +45,7 @@ public final class LauncherActivity extends Activity {
     // There while a copy or a build is under way (Durable): one the app was ended in is told at the next start.
     private static File underway(Context c) { return new File(c.getFilesDir(), "work-underway"); }
 
-    private Button choose, log, stop, remove, backUp, restore;
+    private Button choose, log, stop, remove, backUp, restore, gpuDriver;
     // Each game's Build or Play button (DeviceRecipe.GAMES), shown once its disc is imported.
     private final java.util.List<Button> games = new java.util.ArrayList<>();
     private TextView status;
@@ -60,12 +60,18 @@ public final class LauncherActivity extends Activity {
     private static File importDestination(Context c, String game) { return new File(discs(c), game + "/disc.iso"); }
     // A chosen disc's copy, until it is told which game it is (DeviceBuild.importDisc).
     private static File incoming(Context c) { return new File(discs(c), "disc.incoming.iso"); }
-    // The game's own log (main.cpp: tokyobus.log in the game's data folder, files/qilin/<game>).
-    private static File gameLog(Context c, String game) { return new File(c.getFilesDir(), "qilin/" + game + "/tokyobus.log"); }
-    private boolean hasVulkan13() {
+    // The game's data folder (main.cpp), its log and settings in it.
+    private static File gameFolder(Context c, String game) { return new File(c.getFilesDir(), "qilin/" + game); }
+    // The Vulkan version the device declares, 0 for none (VulkanSupport).
+    private int vulkanVersion() {
+        int version = 0;
         for (FeatureInfo f : getPackageManager().getSystemAvailableFeatures())
-            if (PackageManager.FEATURE_VULKAN_HARDWARE_VERSION.equals(f.name) && f.version >= 0x00403000) return true;
-        return false;
+            if (PackageManager.FEATURE_VULKAN_HARDWARE_VERSION.equals(f.name)) version = Math.max(version, f.version);
+        return version;
+    }
+    // The device's own driver, or a Turnip driver the player chose that has passed the same check.
+    private boolean canUseVulkan() {
+        return TurnipDriver.selected(this) != null || VulkanSupport.enough(vulkanVersion());
     }
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -110,10 +116,9 @@ public final class LauncherActivity extends Activity {
         }
         log = new Button(this); log.setText(Say.it(this, "Save troubleshooting log")); log.setAllCaps(false); view.addView(log);
         log.setOnClickListener(v -> {
-            File file = logFile();
-            if (!file.isFile()) { message("No log yet", "Build or start the game first."); return; }
+            if (logFiles().isEmpty()) { message("No log yet", "Build or start the game first."); return; }
             pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain")
-                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, logTitle(file)), EXPORT_LOG);
+                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "tokyo-bus-guide-log.txt"), EXPORT_LOG);
         });
         backUp = new Button(this); backUp.setText(Say.it(this, "Back up saves")); backUp.setAllCaps(false); view.addView(backUp);
         backUp.setOnClickListener(v -> {
@@ -128,6 +133,9 @@ public final class LauncherActivity extends Activity {
         restore = new Button(this); restore.setText(Say.it(this, "Restore saves")); restore.setAllCaps(false); view.addView(restore);
         restore.setOnClickListener(v -> pick(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
             .addCategory(Intent.CATEGORY_OPENABLE), RESTORE));
+        gpuDriver = new Button(this); gpuDriver.setAllCaps(false); view.addView(gpuDriver);
+        gpuDriver.setVisibility(TurnipDriver.available(this) ? android.view.View.VISIBLE : android.view.View.GONE);
+        gpuDriver.setOnClickListener(v -> chooseGpuDriver());
         // A copy or build under way can be stopped: its compilers are ended and what it made so far removed.
         stop = new Button(this); stop.setText(Say.it(this, "Stop")); stop.setAllCaps(false); view.addView(stop);
         stop.setOnClickListener(v -> {
@@ -199,7 +207,7 @@ public final class LauncherActivity extends Activity {
             android.util.Log.w("QilinRestart", "Cannot read which game to open again", e);
         }
         if (!marker.delete() || age < 0 || age > 60000) return;
-        if (DeviceRecipe.GAMES.contains(game) && DeviceBuild.ready(this, game)) startGame(game);
+        if (DeviceRecipe.GAMES.contains(game) && DeviceBuild.ready(this, game) && canUseVulkan()) startGame(game);
     }
     @Override protected void onDestroy() {
         if (shown == this) shown = null;
@@ -309,21 +317,23 @@ public final class LauncherActivity extends Activity {
             onScreen(screen -> screen.status.setText(Say.it(screen, outcome)));
         }, "self-test").start();
     }
-    // The newest of the build log and the games' own logs: the one the last "See the build log", or
-    // the game last played, meant.
-    private File logFile() {
-        File newest = DeviceBuild.log(this);
-        for (String game : DeviceRecipe.GAMES) {
-            File log = gameLog(this, game);
-            if (log.isFile() && (!newest.isFile() || log.lastModified() > newest.lastModified())) newest = log;
+    // Every log there is, the game last played first: each game's with its settings, the driver check's and the build's.
+    // Only the newest was saved before, and the cause was often in another.
+    private java.util.List<File> logFiles() {
+        java.util.List<String> played = new java.util.ArrayList<>(DeviceRecipe.GAMES);
+        java.util.Map<String, Long> when = new java.util.HashMap<>();  // (read once: a game still ending writes to its log)
+        for (String game : played) when.put(game, new File(gameFolder(this, game), "tokyobus.log").lastModified());
+        played.sort((a, b) -> Long.compare(when.get(b), when.get(a)));
+        java.util.List<File> found = new java.util.ArrayList<>();
+        for (String game : played) {
+            File log = new File(gameFolder(this, game), "tokyobus.log"), settings = new File(gameFolder(this, game), "tokyobus.ini");
+            if (!log.isFile()) continue;
+            found.add(log);
+            if (settings.isFile()) found.add(settings);
         }
-        return newest;
-    }
-    // The saved log's suggested name: a game's log says which game (both are tokyobus.log).
-    private String logTitle(File file) {
-        for (String game : DeviceRecipe.GAMES)
-            if (file.equals(gameLog(this, game))) return game + ".log";
-        return file.getName();
+        for (File f : new File[] {TurnipDriver.probeLog(this), DeviceBuild.log(this)})
+            if (f.isFile()) found.add(f);
+        return found;
     }
     // The game was built here and its disc's copy is on the shared storage, which Android doesn't give now. The app
     // asked for the disc again, as if it had never been there.
@@ -333,12 +343,16 @@ public final class LauncherActivity extends Activity {
     static final String STORAGE_AWAY = "The device's storage isn't available right now, and the game is on it. If this stays so, restart the device.";
     private void update() {
         choose.setEnabled(!busy); log.setEnabled(!busy); backUp.setEnabled(!busy); restore.setEnabled(!busy);
+        gpuDriver.setEnabled(!busy);
         stop.setVisibility(busy && worker != null ? android.view.View.VISIBLE : android.view.View.GONE);
         // A build or a copy takes minutes: the screen stays on meanwhile, so that the device doesn't
         // lock and leave the app in the background, where Android may end it and the work with it.
         if (busy) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        boolean supported = hasVulkan13();
+        int vulkan = vulkanVersion();
+        boolean turnip = TurnipDriver.selected(this) != null;
+        boolean supported = turnip || VulkanSupport.enough(vulkan);
+        gpuDriver.setText(Say.it(this, turnip ? "GPU driver: Turnip" : "GPU driver: system"));
         int imported = 0, ready = 0;
         for (int i = 0; i < games.size(); ++i) {
             String game = DeviceRecipe.GAMES.get(i);
@@ -349,7 +363,8 @@ public final class LauncherActivity extends Activity {
             Button play = games.get(i);
             play.setVisibility(has ? android.view.View.VISIBLE : android.view.View.GONE);
             play.setText(Say.it(this, (DeviceBuild.installed(this) && !built ? "Build " : "Play ") + DeviceRecipe.title(game)));
-            play.setEnabled(supported && has && !busy);
+            // (A build needs no Vulkan: it can be made before a driver is chosen.)
+            play.setEnabled(has && !busy && (supported || DeviceBuild.installed(this) && !built));
         }
         choose.setText(Say.it(this, imported > 0 ? "Add or change a game image" : "Choose game image"));
         remove.setVisibility(imported > 0 ? android.view.View.VISIBLE : android.view.View.GONE);
@@ -357,7 +372,7 @@ public final class LauncherActivity extends Activity {
         if (busy) { status.setText(Say.it(this, progress)); return; }
         boolean away = imported == 0 && storageAway();
         if (away) choose.setEnabled(false);
-        status.setText(Say.it(this, !supported ? "This device needs a Vulkan 1.3 driver to play."
+        status.setText(Say.it(this, !supported ? VulkanSupport.status(vulkan, TurnipDriver.available(this))
             : away ? STORAGE_AWAY : imported == 0 ? "Choose your game to get started" : ready == imported ? "Ready to play" : "Ready to build your game"));
     }
     private void buildGame(String game) {
@@ -387,6 +402,7 @@ public final class LauncherActivity extends Activity {
     // The game in a new :game process: the last game's, should it still be ending, ends first
     // (DeviceBuild.endGameProcess), so that no process ever holds two games' libraries.
     private void startGame(String game) {
+        if (!canUseVulkan()) return;
         Context app = getApplicationContext();
         begin("Starting " + DeviceRecipe.title(game) + "…");
         new Thread(() -> {
@@ -394,6 +410,7 @@ public final class LauncherActivity extends Activity {
             try {
                 ended = DeviceBuild.endGameProcess(app);
                 // (A restore of saves the app was ended in: the card is put back before the game would make a new one.)
+                if (ended && !driverStarts(app)) return;
                 if (ended) SaveBackup.recover(SaveBackup.data(app.getFilesDir(), game));
             } catch (InterruptedException e) {
                 ended = false;
@@ -411,6 +428,58 @@ public final class LauncherActivity extends Activity {
                 screen.startActivity(new Intent(screen, GameActivity.class).putExtra(GameActivity.GAME, game));
             });
         }, "game-start").start();
+    }
+    // Whether the chosen Turnip driver may start a game. One whose last starts never came to a picture is left for the
+    // last driver that did, or for the player to choose, and that is said instead of the game started.
+    private static boolean driverStarts(Context app) {
+        if (!TurnipDriver.available(app)) return true;
+        String text;
+        try {
+            text = TurnipDriver.recoverStartup(app);
+        } catch (IOException e) {
+            text = describe(e);
+        }
+        if (text != null) endTask("Could not start the game", text);
+        else TurnipDriver.clearUnused(app);
+        return text == null;
+    }
+    private void chooseGpuDriver() {
+        if (busy) return;
+        Context app = getApplicationContext();
+        new AlertDialog.Builder(this).setTitle(Say.it(this, "GPU driver"))
+            .setMessage(Say.it(this, "Turnip is optional for supported Adreno GPUs. A driver ZIP contains native code. Choose one from a source you trust."))
+            .setNegativeButton(Say.it(this, "Cancel"), null)
+            .setNeutralButton(Say.it(this, "Use system driver"), (d, which) -> {
+                if (busy) return;
+                begin("GPU driver: system");
+                new Thread(() -> {
+                    try {
+                        TurnipDriver.useSystem(app);
+                        endTask(null, null);
+                    } catch (Exception e) {
+                        endTask("Could not change the GPU driver", describe(e));
+                    }
+                }, "system-driver").start();
+            })
+            .setPositiveButton(Say.it(this, "Choose Turnip ZIP"), (d, which) ->
+                // (Some file providers call a downloaded ZIP a generic binary. TurnipArchive checks what is in it.)
+                pick(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                    .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {
+                        "application/zip", "application/x-zip-compressed", "application/octet-stream" })
+                    .addCategory(Intent.CATEGORY_OPENABLE), IMPORT_TURNIP))
+            .show();
+    }
+    // A driver ZIP the player chose: unpacked, tried in a process of its own, and used only if it starts Vulkan 1.3.
+    private void installTurnip(Context app, Uri uri) {
+        begin("Checking the Turnip driver…");
+        startWorker(() -> {
+            try {
+                TurnipDriver.install(app, uri);
+                endTask(null, null);
+            } catch (Exception e) {
+                endFailed("Could not install Turnip", e);
+            }
+        }, "turnip-install");
     }
     private void message(String title, String text) {
         if (isFinishing() || isDestroyed()) return;
@@ -464,7 +533,11 @@ public final class LauncherActivity extends Activity {
         Context app = getApplicationContext();
         if (request == BACK_UP) { backUpSaves(app, uri); return; }
         if (request == RESTORE) { lookAtBackup(app, uri); return; }
-        File logToSave = logFile();
+        if (request == IMPORT_TURNIP) {
+            if (TurnipDriver.available(app)) installTurnip(app, uri);
+            return;
+        }
+        java.util.List<File> logs = logFiles();
         begin(request == IMPORT ? "Copying disc image…" : "Exporting log…");
         startWorker(() -> {
             if (request == IMPORT) Durable.begin(underway(app), "disc-copy");
@@ -479,11 +552,14 @@ public final class LauncherActivity extends Activity {
                     onScreen(screen -> screen.status.setText(Say.it(screen, "Added " + DeviceRecipe.title(game)
                         + (DeviceBuild.ready(screen, game) ? "" : ": tap Build " + DeviceRecipe.title(game)))));
                 } else {
-                    try (InputStream in = new FileInputStream(logToSave);
-                         OutputStream out = openTruncated(app, uri)) {
+                    try (OutputStream out = openTruncated(app, uri)) {
                         if (out == null) throw new IOException("Cannot write the log.");
-                        byte[] buffer = new byte[65536]; int n;
-                        while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+                        for (File f : logs) {
+                            out.write(("==== " + f.getParentFile().getName() + "/" + f.getName() + " ====\n")
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            java.nio.file.Files.copy(f.toPath(), out);
+                            out.write('\n');
+                        }
                     }
                     endTask(null, null);
                 }

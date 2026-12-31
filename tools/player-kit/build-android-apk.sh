@@ -58,6 +58,10 @@ build_kit() {
         -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON
     # shellcheck disable=SC2086
     cmake --build "$build" --target $kit_targets --parallel "$(nproc)"
+    # The optional Turnip driver's loader and its check (android/turnip.cmake).
+    if [ "$abi" = arm64-v8a ]; then
+        cmake --build "$build" --target qilin_turnip qilin_turnip_probe --parallel "$(nproc)"
+    fi
     # The game's library as a phone links it (tools/player-kit/link_check.cpp for the lifted code): one Android can load.
     python3 "$here/check-android-libs.py" --ndk "$ANDROID_NDK" --abi "$abi" "$build/libtokyobus_kit_link_check.so"
     rm -rf "$stage/licences-$abi"

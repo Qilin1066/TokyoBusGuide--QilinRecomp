@@ -73,7 +73,8 @@ In F1, tick **Original** in Picture to preview the console's picture. Untick it 
 
 Each release also has `TokyoBusGuide--QilinRecomp-X.Y.Z-android.apk`, one app for both games, as the desktop download
 is, for a 64-bit ARM phone or tablet with Android 13 or later and a Vulkan 1.3 driver. The app builds the game on the
-device itself from your disc's `.iso`; no PC is needed.
+device itself from your disc's `.iso`; no PC is needed. You can build the game before you choose a GPU driver; Vulkan
+1.3 is checked when you start it.
 
 1. Download the APK on the device and open it (allow your browser or file manager to install apps when Android asks).
    If you installed an earlier preview APK, uninstall it first: the release APKs are signed with the project's own key,
@@ -87,13 +88,19 @@ device itself from your disc's `.iso`; no PC is needed.
    device's cores and free memory allow. **Stop** ends a copy or a build under way and removes what it made so far.
    Allow the app's notifications when Android asks, to see the work's progress while you use another app; the device
    stays awake for it with the screen off.
-3. If something goes wrong, **Save troubleshooting log** saves the last build's log or the last game's
-   `tokyobus.log`, whichever is newer, for a problem report.
+3. If something goes wrong, **Save troubleshooting log** saves the games' logs and settings, the last build's log and
+   the driver check's in one file, for a problem report.
 4. **Remove a game from this device** takes a game's disc copy and build off the device to free its storage (several
    gigabytes); its saves are kept, and adding the disc again plays on from them.
 4. **Back up saves** writes both games' memory cards to a zip file you keep, and **Restore saves** puts one back (from a
    backup, or a zip of a PC's `memcards/card0`); the card that was there is kept until the next restore. The phone's Back
    button opens and closes the settings menu in a game.
+
+**Optional Turnip driver for Adreno:** open **GPU driver** in the app and choose **Choose Turnip ZIP**. Bring an ARM64
+Turnip pack for your device from a source you trust, with its `meta.json` and libraries together at the ZIP's root or in
+one folder. The app checks the archive, makes a Vulkan 1.3 device with the driver and gives it a small piece of work
+before it is chosen. If a start ends before its first picture, a later start goes back to the last driver that worked, or
+to the system's. The choice is for both games; **Use system driver** undoes it from the next start.
 
 **If you had the earlier per-game apps** (releases up to 0.2.1 had a Tokyo Bus Guide app and a Tokyo Bus Guide 2 app):
 the new app installs over the Tokyo Bus Guide app and keeps its saves and its disc (tap **Build Tokyo Bus Guide** once,

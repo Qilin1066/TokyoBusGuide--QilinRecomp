@@ -48,6 +48,12 @@ def package_device_builder(kit, build, compiler, ndk, abi="arm64-v8a"):
     shutil.copy2(kit / "LICENSE.txt", assets / "licenses/Project.txt")
     shutil.copy2(compiler.with_name("LICENSE"), assets / "licenses/Zig.txt")
     shutil.copy2(ndk / "NOTICE.toolchain", assets / "licenses/NDK.txt")
+    if abi == "arm64-v8a":
+        turnip = build / "turnip"
+        for name in ("libqilin_turnip.so", "libqilin_turnip_probe.so", "libmain_hook.so", "libhook_impl.so"):
+            shutil.copy2(turnip / name, native / name)
+        for name in ("AdrenoTools.txt", "LinkerNamespaceBypass.txt"):
+            shutil.copy2(turnip / name, assets / "licenses" / name)
     with zipfile.ZipFile(assets / "device-kit.zip", "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for source, prefix in ((kit / "include", "include"),
                                (headers, "clang/include"),

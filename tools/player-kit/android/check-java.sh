@@ -20,6 +20,8 @@ public class SDLActivity extends android.app.Activity {
     public void loadLibraries() {}
     protected String getMainSharedObject() { return ""; }
     protected String[] getArguments() { return new String[0]; }
+    public static boolean mBrokenLibraries, mIsResumedCalled;
+    public static native void nativeFocusChanged(boolean hasFocus);
     protected static Thread mSDLThread;
     protected static android.view.SurfaceView mSurface;
     protected boolean onUnhandledMessage(int command, Object value) { return false; }
@@ -47,6 +49,10 @@ classes="$scratch/out:$jar"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) classes="$(cygpath -m "$scratch/out");$(cygpath -m "$jar")" ;; esac  # Git Bash: a Windows java
 "${bin}java" -cp "$classes" io.github.qilin1066.tokyobus.WorkTest
 "${bin}java" -cp "$classes" io.github.qilin1066.tokyobus.LostSourceTest
+"${bin}java" -cp "$classes" io.github.qilin1066.tokyobus.TurnipArchiveTest
+"${bin}java" -cp "$classes" io.github.qilin1066.tokyobus.TurnipStartupTest
+"${bin}java" -cp "$classes" io.github.qilin1066.tokyobus.GameFocusTest
+"${bin}java" -cp "$classes" io.github.qilin1066.tokyobus.VulkanSupportTest
 "${bin}java" -cp "$classes" io.github.qilin1066.tokyobus.SaveBackupTest "$(cd "$scratch" && { pwd -W 2>/dev/null || pwd; })/saves"
 mkdir -p "$scratch/objects"
 "${bin}java" -cp "$classes" io.github.qilin1066.tokyobus.ObjectCacheTest "$(cd "$scratch/objects" && { pwd -W 2>/dev/null || pwd; })"
