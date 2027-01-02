@@ -287,12 +287,68 @@ SDL_JoystickID attach(const char* name, SDL_JoystickType type, Uint16 product, i
     return SDL_AttachVirtualJoystick(&d);
 }
 
+// A wheel whose first report comes late, its pedals resting at the bottom of their axes (-1): SDL says 0 until then. Taken
+// for their rest, that made a pedal let go count as floored.
+void test_late_report() {
+    const SDL_JoystickID id = attach("Late Wheel", SDL_JOYSTICK_TYPE_WHEEL, 7, 3, 4, 0, nullptr);
+    SDL_Joystick* const wheel = SDL_OpenJoystick(id);
+    CHECK(wheel);
+    if (!wheel) return;
+    {
+        WheelInput input(WheelSettings{});
+        WheelState w = input.poll();
+        CHECK(w.connected && w.accelerator == 0.0f && w.brake == 0.0f);
+        input.listen(WheelInput::Listen::pedal);
+        for (int a : {1, 2}) SDL_SetJoystickVirtualAxis(wheel, a, -32768);
+        SDL_UpdateJoysticks();
+        w = input.poll();
+        CHECK(w.accelerator == 0.0f && w.brake == 0.0f);       // (both were 1)
+        CHECK(input.pedal_candidate().empty());                // the report isn't a pedal pressed
+        input.stop_listening();
+        SDL_SetJoystickVirtualAxis(wheel, 2, 0);
+        SDL_UpdateJoysticks();
+        CHECK(near(input.poll().brake, 0.5f, 0.02f));
+        SDL_SetJoystickVirtualAxis(wheel, 2, 32767);
+        SDL_UpdateJoysticks();
+        w = input.poll();
+        CHECK(w.brake == 1.0f && w.accelerator == 0.0f);
+        WheelSettings gentle;
+        gentle.brake.gentle = 100;
+        gentle.brake.deadzone_low = gentle.brake.deadzone_high = 0;
+        SDL_SetJoystickVirtualAxis(wheel, 2, -32768);  // (let go: the settings' change takes the rest again)
+        SDL_UpdateJoysticks();
+        input.configure(gentle);
+        CHECK(input.poll().brake == 0.0f);
+        SDL_SetJoystickVirtualAxis(wheel, 2, 32767);
+        SDL_UpdateJoysticks();
+        CHECK(input.poll().brake == 1.0f);
+        SDL_SetJoystickVirtualAxis(wheel, 2, 0);
+        SDL_UpdateJoysticks();
+        CHECK(near(input.poll().brake, 0.125f, 0.01f));
+    }
+    // Calibrated before (let go at -1, floored at 1): half pressed until the first report, with nobody's foot on it.
+    SDL_CloseJoystick(wheel);
+    SDL_DetachVirtualJoystick(id);
+    const SDL_JoystickID again = attach("Late Wheel", SDL_JOYSTICK_TYPE_WHEEL, 7, 3, 4, 0, nullptr);
+    {
+        WheelInput first(WheelSettings{});
+        WheelSettings s;
+        const WheelBinding steer = first.steering_binding();
+        s.accelerator.axis = {WheelBinding::Kind::axis, steer.device, "", 1, 0};
+        s.accelerator.rest = -1.0f, s.accelerator.full = 1.0f;
+        WheelInput input(s);
+        CHECK(input.poll().accelerator == 0.0f);
+    }
+    SDL_DetachVirtualJoystick(again);
+}
+
 void test_sdl(const char* moza_dll) {
     if (!SDL_InitSubSystem(SDL_INIT_JOYSTICK)) {
         std::fprintf(stderr, "wheel_test: SDL joystick: %s\n", SDL_GetError());
         CHECK(false);
         return;
     }
+    test_late_report();
     Rumble rumble;
     const SDL_JoystickID wheel_id = attach("Test Wheel", SDL_JOYSTICK_TYPE_WHEEL, 1, 3, 14, 1, &rumble);
     const SDL_JoystickID shifter_id = attach("Test Shifter", SDL_JOYSTICK_TYPE_UNKNOWN, 2, 1, 8, 0, nullptr);

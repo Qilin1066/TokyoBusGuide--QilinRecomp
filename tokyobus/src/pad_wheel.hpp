@@ -83,7 +83,7 @@ struct WheelForce {
 
 // How a wheel stands in for the DualShock 2 (tbg1; tbg2 with lgdev off).
 struct WheelPadMapping {
-    // The pedals press these controls with their travel as the pressure (held from a sixteenth of the travel). The
+    // The pedals press these controls with their travel as the pressure, past the pedal's own dead zone. The
     // defaults are tbg1's own pedals in its default controller layout: it reads the larger of R1's and R2's pressures
     // as the accelerator and of L1's and L2's as the brake (0x1323d0, layout 0; layout 1 has them on cross and square,
     // layout 2 on the right stick). Circle and cross are never its pedals. tbg2's are default_pad_mapping(true)'s.
@@ -105,9 +105,24 @@ WheelPadMapping default_pad_mapping(bool tbg2);
 inline constexpr uint32_t kTbg1PadLayoutAddress = 0x2580bc;
 constexpr unsigned tbg1_pad_layout(uint8_t byte) { return byte < 0x80 ? byte % 3u : 0; }
 
+// The controls the game reads its pedals from now: `mapping`'s, or in tbg1's other two layouts that layout's (`layout` 0
+// for tbg2): a wheel's pedals, left on R2 and L2 there, did triangle's job and worked the doors, and drove nothing.
+constexpr WheelPadMapping pedal_controls(const WheelPadMapping& mapping, unsigned layout) {
+    if (layout == 1) return {kCtlCross, kCtlSquare, mapping.steering_gain};
+    if (layout == 2) return {kCtlRightDown, kCtlRightUp, mapping.steering_gain};
+    return mapping;
+}
+
 // The DualShock 2 the wheel makes: `pad` (the keyboard's and the controller's) with the wheel's steering on the left
-// stick, its pedals on the mapping's controls and its buttons added.
+// stick, its pedals on the mapping's controls (the right stick's up and down too; the brake goes first there) and its
+// buttons added.
 PadState apply_wheel_to_pad(const PadState& pad, const WheelState& wheel, const WheelPadMapping& mapping);
+
+// Whether the accelerator or the brake, on `pedals`, is pressed enough to drive by.
+bool pedals_pressed(const PadState& pad, const WheelPadMapping& pedals);
+// The left stick turned by a tilt of so many radians, `full` degrees the whole way, where the bus is `driving`: in the
+// games' menus it would move the choice. A stick pushed further goes first.
+void steer_by_tilt(PadState& pad, float radians, unsigned full, bool driving);
 
 // tbg2 with the wheel as its Driving Force (LGDEV): what the DualShock in port 1 is given as well. tbg2 reads its
 // controls through the key configuration chosen in its options ("Analog", "GT Force" or "GT Force Pro", the table at

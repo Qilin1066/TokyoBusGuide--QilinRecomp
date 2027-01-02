@@ -349,13 +349,13 @@ private:
         return TouchKey::Count;
     }
     // A finger on a trigger, or slid off the one it holds: pressed as far as
-    // it is up the bar, a quarter at its foot, all the way from two thirds up.
+    // it is up the bar, a light touch at its foot (a quarter was no gentle stop), all the way from three quarters up.
     void pull(Finger& f) const {
         if (const TouchKey on = trigger_under(f.x, f.y); on != TouchKey::Count) f.trigger = on;
         if (f.trigger == TouchKey::Count) return;
         const TouchSpot& s = layout_.at(f.trigger);
         const float up = (s.y + s.h - f.y) / (2 * s.h);
-        f.pressure = std::clamp(0.25f + up * 1.125f, 0.25f, 1.0f);
+        f.pressure = std::clamp(0.08f + up * 1.25f, 0.08f, 1.0f);
     }
     // The buttons a finger that slides over them presses there. Each reaches
     // a little past its edge, so a thumb between two presses both.

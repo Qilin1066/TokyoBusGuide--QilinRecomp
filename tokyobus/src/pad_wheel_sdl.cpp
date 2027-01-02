@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "qilin/rt/report.hpp"
+#include "steering.hpp"
 
 namespace tokyobus {
 
@@ -16,6 +17,11 @@ float axis_of(SDL_Joystick* j, int axis) {
     const Sint16 v = SDL_GetJoystickAxis(j, axis);
     return v < 0 ? static_cast<float>(v) / 32768.0f : static_cast<float>(v) / 32767.0f;
 }
+
+// Whether the device has said where this axis is: SDL gives 0 until its first report, and some bases send that only once
+// something is moved. A pedal read at 0 then stood half way down, and one without calibration took the middle for its
+// rest: let go, it counted as floored.
+bool reported(SDL_Joystick* j, int axis) { return SDL_GetJoystickAxisInitialState(j, axis, nullptr); }
 
 std::optional<float> read_axis(const WheelInput::Device* device, const WheelBinding& binding) {
     if (!device || binding.kind != WheelBinding::Kind::axis || binding.value != 0 ||
@@ -160,7 +166,7 @@ float WheelInput::pedal(const PedalSettings& p, size_t which) {
     }
     const auto* device = find(axis.device);
     const auto travel = read_axis(device, axis);
-    if (!travel) return 0.0f;
+    if (!travel || !reported(device->joystick, axis.index)) return 0.0f;
     float rest = p.rest, full = p.full;
     if (!p.calibrated()) {
         auto& saved = auto_rest_[which];
@@ -187,6 +193,11 @@ WheelState WheelInput::poll(float seconds) {
         for (const auto& d : devices_) {
             for (size_t a = 0; a < d->rest.size(); ++a) {
                 const float now = axis_of(d->joystick, static_cast<int>(a));
+                // (First heard of now: this is its rest, not a move from 0.)
+                if (!d->rest_known[a]) {
+                    if (reported(d->joystick, static_cast<int>(a))) d->rest_known[a] = true, d->rest[a] = now;
+                    continue;
+                }
                 const float moved = std::fabs(now - d->rest[a]);
                 if (moved > best) {
                     best = moved;
@@ -270,7 +281,8 @@ WheelState WheelInput::poll(float seconds) {
     // Pedals.
     if (settings_.combined_pedals) {
         const PedalSettings& p = settings_.accelerator;
-        if (const auto sample = read_axis(find(p.axis.device), p.axis))
+        const Device* const pedals = find(p.axis.device);
+        if (const auto sample = read_axis(pedals, p.axis); sample && reported(pedals->joystick, p.axis.index))
             split_combined_pedals(*sample, p.calibrated() ? p.rest : 0.0f, p.calibrated() ? p.full : -1.0f,
                                   w.accelerator, w.brake,
                                   static_cast<float>(p.deadzone_low) / 100.0f, static_cast<float>(p.deadzone_high) / 100.0f,
@@ -280,6 +292,8 @@ WheelState WheelInput::poll(float seconds) {
         w.accelerator = pedal(settings_.accelerator, 0);
         w.brake = pedal(settings_.brake, 1);
     }
+    w.accelerator = steered(w.accelerator, 100, settings_.accelerator.gentle);
+    w.brake = steered(w.brake, 100, settings_.brake.gentle);
 
     // Buttons: the bound ones from any device, and the steering device's own by default.
     for (unsigned i = 0; i < kWheelButtonCount; ++i) {
@@ -315,9 +329,10 @@ void WheelInput::listen(Listen what) {
     pedal_rest_ = pedal_far_ = 0.0f;
     for (auto& d : devices_) {
         d->rest.clear();
+        d->rest_known.clear();
         d->rest_buttons.clear();
         d->rest_hats.clear();
-        for (int a = 0; a < SDL_GetNumJoystickAxes(d->joystick); ++a) d->rest.push_back(axis_of(d->joystick, a));
+        for (int a = 0; a < SDL_GetNumJoystickAxes(d->joystick); ++a) d->rest.push_back(axis_of(d->joystick, a)), d->rest_known.push_back(reported(d->joystick, a));
         for (int b = 0; b < SDL_GetNumJoystickButtons(d->joystick); ++b) d->rest_buttons.push_back(SDL_GetJoystickButton(d->joystick, b));
         for (int h = 0; h < SDL_GetNumJoystickHats(d->joystick); ++h) d->rest_hats.push_back(SDL_GetJoystickHat(d->joystick, h));
     }

@@ -162,9 +162,9 @@ void fingers() {
         ready(t);
         const TouchSpot &r = l.at(TouchKey::Gas), &brake = l.at(TouchKey::Brake), &a = l.at(TouchKey::Cross);
         t.down(1, r.x, foot(TouchKey::Gas), 0);
-        CHECK(close_to(t.state().gas, 0.25) && t.state().brake == 0);
+        CHECK(close_to(t.state().gas, 0.08) && t.state().brake == 0);
         t.move(1, r.x, r.y);
-        CHECK(t.state().gas > 0.7f && t.state().gas < 0.9f);
+        CHECK(t.state().gas > 0.65f && t.state().gas < 0.75f);
         t.move(1, r.x, top(TouchKey::Gas));
         CHECK(t.state().gas == 1 && t.state().buttons == 0);
         t.move(1, a.x, a.y);
@@ -172,7 +172,7 @@ void fingers() {
         t.move(1, r.x, top(TouchKey::Gas));
         CHECK(t.state().gas == 1 && t.state().buttons == 0);
         t.move(1, r.x + 2 * r.w, r.y);
-        CHECK(t.state().gas > 0.7f);
+        CHECK(t.state().gas > 0.65f);
         t.move(1, brake.x, top(TouchKey::Brake));
         CHECK(t.state().gas == 0 && t.state().brake == 1);
         t.down(2, r.x, top(TouchKey::Gas), 0);
@@ -184,7 +184,7 @@ void fingers() {
         on(t, 3, TouchKey::Cross);
         CHECK(t.state().gas == 0 && t.state().brake == 0);
         t.move(3, r.x, r.y);
-        CHECK(t.state().gas > 0.7f && t.state().buttons == 0);
+        CHECK(t.state().gas > 0.65f && t.state().buttons == 0);
     }
     {  // Several at once: steering, the gas and a button; a thumb between two buttons presses both.
         TouchControls t;
@@ -193,7 +193,7 @@ void fingers() {
         on(t, 2, TouchKey::Gas);
         on(t, 3, TouchKey::Cross);
         t.move(1, 160 + l.stick.w, 300);
-        CHECK(t.state().x == 1 && t.state().y == 0 && t.state().gas > 0.7f && t.state().buttons == kPs2Cross);
+        CHECK(t.state().x == 1 && t.state().y == 0 && t.state().gas > 0.65f && t.state().buttons == kPs2Cross);
         const auto &a = l.at(TouchKey::Cross), &b = l.at(TouchKey::Circle);
         t.move(3, (a.x + b.x) / 2, (a.y + b.y) / 2);
         CHECK(t.state().buttons == (kPs2Cross | kPs2Circle));

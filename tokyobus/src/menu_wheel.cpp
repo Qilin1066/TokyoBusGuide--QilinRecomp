@@ -181,11 +181,13 @@ bool wheel_page(WheelSettings& s, WheelInput& input, bool tbg2) {
         // (At most 45% each: the travel is never cut by more, so a higher setting did nothing more.)
         changed |= percent("Dead zone, released", p.deadzone_low, 45);
         changed |= percent("Dead zone, floored", p.deadzone_high, 45);
+        changed |= percent("Gentler at the start", p.gentle, 100);
         if (s.combined_pedals) {
             // One axis for both: the brake's side has dead zones of its own (the file's brake_deadzone_*), which the page
             // didn't show.
             changed |= percent("Brake's side: dead zone, released", s.brake.deadzone_low, 45);
             changed |= percent("Brake's side: dead zone, floored", s.brake.deadzone_high, 45);
+            changed |= percent("Brake's side: gentler at the start", s.brake.gentle, 100);
         }
         meter(name, value, false);
         ImGui::PopID();

@@ -53,7 +53,8 @@ public:
         std::string guid, name;
         bool wheel = false;  // SDL calls it a wheel
         SDL_Haptic* haptic = nullptr;
-        std::vector<float> rest;        // its axes when listening began
+        std::vector<float> rest;        // its axes when listening began (or first heard of since)
+        std::vector<bool> rest_known;
         std::vector<bool> rest_buttons;  // its buttons then (held ones are not what the player pressed)
         std::vector<Uint8> rest_hats;
     };

@@ -192,6 +192,7 @@ bool set_wheel_setting(WheelSettings& s, std::string_view key, std::string_view 
         if (rest == "_full") return real(p->full, -1, 1, "-1 to 1 (axis reading)");
         if (rest == "_deadzone_low") return percent(p->deadzone_low);
         if (rest == "_deadzone_high") return percent(p->deadzone_high);
+        if (rest == "_gentle") return percent(p->gentle);
     }
     if (key.starts_with("button_")) {
         const int i = button_index(key.substr(7));
@@ -237,7 +238,7 @@ std::string wheel_settings_text(const WheelSettings& s) {
     line("steering_deadzone", num(s.steering_deadzone));
     line("steering_centre", num(s.steering_centre));
     line("steering_invert", onoff(s.steering_invert));
-    t += "# The pedals: an axis each (or one for both: combined_pedals), released and floored readings, dead zones.\n";
+    t += "# The pedals: an axis each (or one for both: combined_pedals), released and floored readings, dead zones, gentler at the start.\n";
     line("combined_pedals", onoff(s.combined_pedals));
     for (const PedalSettings* p : {&s.accelerator, &s.brake}) {
         const std::string base = p == &s.accelerator ? "accelerator" : "brake";
@@ -246,6 +247,7 @@ std::string wheel_settings_text(const WheelSettings& s) {
         line(base + "_full", num(p->full));
         line(base + "_deadzone_low", std::to_string(p->deadzone_low));
         line(base + "_deadzone_high", std::to_string(p->deadzone_high));
+        line(base + "_gentle", std::to_string(p->gentle));
     }
     t += "# The controller's buttons from any device (a shifter's gates, a handbrake, a button box).\n";
     for (unsigned i = 0; i < kWheelButtonCount; ++i) line(std::string("button_") + kNames[i], s.buttons[i].text());

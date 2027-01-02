@@ -42,6 +42,7 @@ struct PedalSettings {
     WheelBinding axis;
     float rest = 0.0f, full = 0.0f;
     unsigned deadzone_low = 3, deadzone_high = 3;  // percent of the travel
+    unsigned gentle = 0;  // 0 as the pedal has it, to 100: light presses much lighter, the floor where it was (steering.hpp)
     bool calibrated() const { return rest != full; }
     bool operator==(const PedalSettings&) const = default;
 };

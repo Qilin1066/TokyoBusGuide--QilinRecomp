@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "steering.hpp"
+
 namespace tokyobus {
 
 namespace {
@@ -46,7 +48,12 @@ PadState apply_wheel_to_pad(const PadState& pad, const WheelState& wheel, const 
     if (x != 0.0f)
         out.left_x = static_cast<uint8_t>(std::clamp<long>(128 + std::lround(x * (x > 0 ? 127.0f : 128.0f)), 0, 255));
     auto pedal = [&](Control c, float travel) {
-        if (c >= 16 || !std::isfinite(travel) || travel < 1.0f / 16.0f) return;
+        if (!std::isfinite(travel) || to_byte(travel) == 0) return;
+        if (c == kCtlRightDown || c == kCtlRightUp) {
+            out.right_y = static_cast<uint8_t>(std::clamp<long>(128 + std::lround(std::min(travel, 1.0f) * (c == kCtlRightDown ? 127.0f : -128.0f)), 0, 255));
+            return;
+        }
+        if (c >= 16) return;
         out.buttons |= kButtons[c].bit;
         if (kButtons[c].pressure >= 0) {
             uint8_t& p = out.pressure[static_cast<size_t>(kButtons[c].pressure)];
@@ -59,6 +66,21 @@ PadState apply_wheel_to_pad(const PadState& pad, const WheelState& wheel, const 
     for (const ButtonBit& b : kButtons)  // the wheel's buttons are digital: pressed all the way
         if ((wheel.buttons & b.bit) && b.pressure >= 0) out.pressure[static_cast<size_t>(b.pressure)] = 255;
     return out;
+}
+
+bool pedals_pressed(const PadState& pad, const WheelPadMapping& pedals) {
+    const auto pressed = [&pad](Control c) {
+        if (c == kCtlRightDown) return pad.right_y > 148;
+        if (c == kCtlRightUp) return pad.right_y < 108;
+        return c < 16 && kButtons[c].pressure >= 0 && pad.pressure[static_cast<size_t>(kButtons[c].pressure)] > 20;
+    };
+    return pressed(pedals.accelerator) || pressed(pedals.brake);
+}
+
+void steer_by_tilt(PadState& pad, float radians, unsigned full, bool driving) {
+    if (!driving) return;
+    const float by = tilted(radians, full) * 127.5f;
+    if (std::abs(by) > std::abs(static_cast<float>(pad.left_x) - 128.0f)) pad.left_x = static_cast<uint8_t>(std::clamp(128.0f + by, 0.0f, 255.0f));
 }
 
 WheelState lgdev_pad_share(const WheelState& wheel) {
