@@ -337,4 +337,36 @@ std::optional<std::array<uint8_t, 44>> wav_header(uint64_t frames) {
     return header;
 }
 
+std::string Hitches::look(double now, uint64_t drawn, bool paused, const Spent& spent) {
+    // (Paused, or this loop itself was away for long, the window dragged: begun again.)
+    if (paused || now - last_ > 0.5) steady_from_ = since_ = now, drawn_ = drawn, then_ = spent;
+    last_ = now;
+    if (drawn == drawn_) return {};
+    const double stood = now - since_, steady = since_ - steady_from_;
+    const Spent before = then_;
+    drawn_ = drawn, since_ = now, then_ = spent;
+    if (stood < kLeast) return {};
+    steady_from_ = now;
+    // Only after a second without one: a film's or a menu's few pictures a second aren't stops.
+    if (stood > kMost || steady < 1.0) return {};
+    ++count_, longest_ = std::max(longest_, stood);
+    const double ms = stood * 1000.0, shaders = spent.shaders_ms - before.shaders_ms, disc = spent.disc_ms - before.disc_ms, card = spent.card_ms - before.card_ms;
+    const char* why = "nothing of the program's own explains it: the game itself, or the system was busy";
+    if (shaders >= ms / 3) why = "shaders being made", ++shaders_;
+    else if (disc >= ms / 3) why = "the disc image", ++disc_;
+    else if (card >= ms / 3) why = "the graphics card", ++card_;
+    if (count_ > kTold) return {};
+    char text[240];
+    std::snprintf(text, sizeof text, "the picture stood still for %.0f ms in play (shaders %.0f ms, disc image %.0f ms, graphics card %.0f ms): %s", ms, shaders, disc, card, why);
+    return text;
+}
+
+std::string Hitches::summary() const {
+    if (count_ == 0) return {};
+    char text[240];
+    std::snprintf(text, sizeof text, "the picture stood still for 0.1 to 2 seconds in play %u times, %.0f ms at most: %u by shaders, %u by the disc image, %u by the graphics card",
+                  count_, longest_ * 1000.0, shaders_, disc_, card_);
+    return text;
+}
+
 }  // namespace tokyobus::frame_tools

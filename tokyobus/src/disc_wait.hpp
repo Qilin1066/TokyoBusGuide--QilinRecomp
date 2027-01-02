@@ -34,14 +34,21 @@ public:
     // Around each read of the image, for that.
     class Reading {
     public:
-        explicit Reading(DiscWait& wait) : wait_(wait) { wait_.moved_ = now_ms(), ++wait_.reading_; }
-        ~Reading() { wait_.moved_ = now_ms(), --wait_.reading_; }
+        explicit Reading(DiscWait& wait) : wait_(wait), from_(std::chrono::steady_clock::now()) { wait_.moved_ = now_ms(), ++wait_.reading_; }
+        ~Reading() {
+            wait_.read_us_ += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - from_).count();
+            wait_.moved_ = now_ms(), --wait_.reading_;
+        }
         Reading(const Reading&) = delete;
         Reading& operator=(const Reading&) = delete;
 
     private:
         DiscWait& wait_;
+        const std::chrono::steady_clock::time_point from_;
     };
+
+    // How long the image has been read, in microseconds since the start (two readers at once count twice).
+    int64_t read_us() const { return read_us_; }
 
     // The game ends (the window closed, Quit): nothing waits for the player any more. Again as often as one likes: a read
     // may have begun to wait just now.
@@ -61,6 +68,7 @@ private:
     std::atomic<bool> asks_{false}, ended_{false}, gave_up_{false};
     std::atomic<unsigned> trouble_{0}, reading_{0};
     std::atomic<int64_t> moved_{0};  // when a read last began or ended
+    std::atomic<int64_t> read_us_{0};
     static int64_t now_ms();
 };
 

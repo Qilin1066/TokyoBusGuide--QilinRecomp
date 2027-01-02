@@ -182,6 +182,33 @@ int main() {
         run(5000, 5010, 2, false);
         check(still == 1, "nor is a computer's sleep one");
     }
+    {
+        Hitches h;
+        uint64_t drawn = 1;
+        double t = 0;
+        const auto play = [&](double seconds) {
+            std::string said;
+            for (const double end = t + seconds; t < end; t += 1.0 / 60) said += h.look(t, ++drawn, false, {});
+            return said;
+        };
+        const auto stop = [&](double seconds, bool paused, Hitches::Spent spent) {
+            for (const double end = t + seconds; t < end; t += 1.0 / 60) h.look(t, drawn, paused, {});
+            return h.look(t, ++drawn, false, spent);
+        };
+        check(play(3).empty() && h.summary().empty(), "steady play has no stops");
+        const std::string shaders = stop(0.3, false, {200, 5, 0});
+        check(shaders.find("still for 3") != shaders.npos && shaders.ends_with("shaders being made"), shaders.c_str());
+        check(play(0.5).empty() && stop(0.2, false, {}).empty(), "a second stop right after is a slow screen's");
+        play(3);
+        check(stop(5, false, {}).empty(), "a load isn't a stop");
+        play(3);
+        check(stop(0.4, true, {}).empty(), "nor is a pause");
+        play(3);
+        check(stop(0.2, false, {0, 150, 0}).ends_with("the disc image"), "the disc image's");
+        play(3);
+        check(stop(0.2, false, {}).find("the game itself") != std::string::npos, "nobody's");
+        check(h.summary().find("play 3 times") != std::string::npos && h.summary().find("1 by shaders, 1 by the disc image, 0 by") != std::string::npos, h.summary().c_str());
+    }
     check(frame_limit(0, 0, 60, 0, 0, 0) == FrameLimit::none &&
           frame_limit(58, 1, 60, .9, 0, 4) == FrameLimit::none, "invalid samples and an on-time display have no diagnosis");
     check(frame_limit(40, 1, 60, .3, .02, 4) == FrameLimit::graphics, "the GPU wait explains a missed target");

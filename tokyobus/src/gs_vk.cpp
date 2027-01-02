@@ -780,6 +780,7 @@ struct GsVk::Impl {
         pipeline_cache->created();
         ++self.stats.pipelines;
         self.stats.pipeline_us += us;
+        self.pipelines_us_.fetch_add(us, std::memory_order_relaxed);
         self.stats.pipeline_worst_us = std::max(self.stats.pipeline_worst_us, us);
         ++pipelines_made;
         pipeline_us += us;

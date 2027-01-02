@@ -120,6 +120,8 @@ public:
     void save_pipelines_soon();
     // How long the GS's thread has waited for the graphics card, in microseconds, since the renderer was made. Any thread.
     uint64_t card_wait_us() const { return card_wait_us_.load(std::memory_order_relaxed); }
+    // And how long it made shader pipelines.
+    uint64_t pipelines_us() const { return pipelines_us_.load(std::memory_order_relaxed); }
 
     struct Impl;
 
@@ -130,7 +132,7 @@ private:
     template <class Work>
     void work(const Work& w);  // `w`, unless the device is lost, which it may find
     std::atomic<const char*> lost_{nullptr};
-    std::atomic<uint64_t> card_wait_us_{0};
+    std::atomic<uint64_t> card_wait_us_{0}, pipelines_us_{0};
 };
 
 }  // namespace tokyobus

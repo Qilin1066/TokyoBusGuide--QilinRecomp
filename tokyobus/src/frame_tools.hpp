@@ -140,4 +140,26 @@ private:
     bool said_ = false;
 };
 
+// "It stutters here and there": a stop of 0.1 to 2 seconds in the middle of play, with what took time meanwhile, for the
+// log. (A longer one is a load of the game's.) Milliseconds since the start: `shaders_ms` making shader pipelines, `disc_ms`
+// waiting for the disc image, `card_ms` for the graphics card; `loop_ms`: this loop's own longest pass is told by `now`.
+class Hitches {
+public:
+    struct Spent {
+        double shaders_ms = 0, disc_ms = 0, card_ms = 0;
+    };
+    static constexpr double kLeast = 0.1, kMost = 2.0;
+    static constexpr unsigned kTold = 40;  // the log's lines at most; the rest are counted
+    // The line for the log, or nothing. Every pass of the window's loop.
+    std::string look(double now, uint64_t drawn, bool paused, const Spent& spent);
+    // The count at the end: nothing when there was none.
+    std::string summary() const;
+
+private:
+    uint64_t drawn_ = 0;
+    double since_ = 0, steady_from_ = 0, last_ = 0, longest_ = 0;
+    Spent then_;
+    unsigned count_ = 0, shaders_ = 0, disc_ = 0, card_ = 0;
+};
+
 }  // namespace tokyobus::frame_tools
