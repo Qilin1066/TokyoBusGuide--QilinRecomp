@@ -1,6 +1,7 @@
 // The saves' history and the restart (save_history.hpp).
 #include "save_history.hpp"
 #include "file_time.hpp"
+#include "run_end.hpp"
 
 #include <stdexcept>
 #include <utility>
@@ -467,7 +468,19 @@ bool retain_backups(const fs::path& data, const fs::path& dir, std::string& erro
     const CardStage retired{reserve_card_stage(dir, error)};
     if (retired.root.empty()) return false;
     std::error_code first_error;
+    // (Five copies alone can be one evening: a card gone wrong the day before was past getting back.)
+    const auto day_of = [](const fs::path& copy) {
+        int64_t at = 0;
+        const std::string stamp = qilin::utf8_path(copy.filename());
+        std::from_chars(stamp.data(), stamp.data() + std::min<size_t>(stamp.size(), 20), at);
+        return at / 86'400'000'000;
+    };
+    std::vector<bool> last_of_day(copies.size());
+    size_t days = 0;
+    for (size_t i = copies.size() - kSaveBackupsKept; i > 0 && days < kSaveBackupDays; --i)
+        if (day_of(copies[i - 1]) != day_of(copies[i])) last_of_day[i - 1] = true, ++days;
     for (size_t i = 0; i + kSaveBackupsKept < copies.size(); ++i) {
+        if (last_of_day[i]) continue;
         const auto copy = copies[i].lexically_normal();
         if (copy == selected.lexically_normal() || copy == applying.lexically_normal()) continue;
         fs::rename(copies[i], retired.root / copies[i].filename(), ec);
@@ -755,6 +768,7 @@ void restart_program([[maybe_unused]] const std::filesystem::path& data, std::st
     // opens it again (the request is written already).
     qilin::host::ios::tell("Tokyo Bus Guide", "The save is restored when the game starts again. It closes now: open it again from the Home Screen.");
     std::fflush(nullptr);
+    log_program_end();
     std::_Exit(0);  // guest threads are parked on host threads: no static destructors
 #elif defined(__ANDROID__)
     // Nor can an Android app start its process again: the program execvp found was the system's, the game vanished, and
@@ -765,6 +779,7 @@ void restart_program([[maybe_unused]] const std::filesystem::path& data, std::st
         std::fclose(f);
     }
     std::fflush(nullptr);
+    log_program_end();
     std::_Exit(0);  // guest threads are parked on host threads: no static destructors
 #elif defined(_WIN32)
     // The command line exactly as this process got it: arguments with spaces
@@ -801,6 +816,7 @@ void restart_program([[maybe_unused]] const std::filesystem::path& data, std::st
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    log_program_end();
     std::_Exit(0);  // guest threads are parked on host threads: no static destructors
 #else
     if (g_args.empty()) {

@@ -147,6 +147,25 @@ int main(int argc, char** argv) {
               choices[1].dir == older && choices[1].label.ends_with(" (2 of 2)"),
               "same-second card backups have distinct labels ordered newest first");
     }
+    {
+        // Ten days with two copies each, then five of one day more: the five latest stay, and the last of each of the
+        // seven days before.
+        const auto folder = root / "days";
+        const auto history = folder / "save-backups" / "card0";
+        const auto at = [&](int64_t day, int64_t hour) {
+            char name[40];
+            std::snprintf(name, sizeof name, "%020lld-000000", static_cast<long long>((day * 24 + hour) * 3'600'000'000));
+            return history / name;
+        };
+        save(tokyobus::card_folder_of(folder), "today");
+        for (int day = 100; day < 110; ++day) save(at(day, 3), "morning"), save(at(day, 20), "evening");
+        for (int hour = 1; hour <= 5; ++hour) save(at(110, hour), "last day");
+        check(tokyobus::backup_card(folder, error), "a copy made beside older days' copies");
+        bool evenings = true;
+        for (int day = 103; day < 110; ++day) evenings = evenings && fs::exists(at(day, 20)) && !fs::exists(at(day, 3));
+        check(evenings && !fs::exists(at(102, 20)) && fs::exists(at(110, 5)) && tokyobus::save_backups(folder).size() == 5 + 7 + 0,
+              "the five latest stay, and the last copy of each of the seven days before");
+    }
 #ifdef _WIN32
     {
         // A save another program holds for a moment (a virus scanner): the card's copy waits for it.
