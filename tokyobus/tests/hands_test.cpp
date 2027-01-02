@@ -186,8 +186,11 @@ void test_tilt() {
 
 void test_jobs() {
     check(tbg1_control_jobs(0)[kCtlCross].drive == std::string("Doors") && tbg1_control_jobs(1)[kCtlCross].drive == std::string("Accelerator") &&
-              tbg1_control_jobs(1)[kCtlL2].drive == std::string("Doors") && tbg1_control_jobs(2)[kCtlRightUp].drive == std::string("Brake"),
+              tbg1_control_jobs(1)[kCtlL2].drive == std::string("Doors") && tbg1_control_jobs(2)[kCtlRightUp].drive == std::string("Brake") &&
+              tbg1_control_jobs(0)[kCtlSquare].drive == std::string("Left indicator") && tbg1_control_jobs(1)[kCtlR1].drive == std::string("Right indicator"),
           "tbg1's controls in its three layouts");
+    check(touch_caption("Right indicator") == std::string("Indicator") && touch_caption("Doors") == std::string("Doors") && !touch_caption("Another view") && !touch_caption(nullptr),
+          "the words on the buttons drawn on a phone's screen");
     std::vector<uint8_t> ram(32u << 20);
     const auto put = [&ram](uint32_t at, uint32_t v) { std::memcpy(ram.data() + at, &v, 4); };
     check(tbg2_control_jobs(ram.data())[kCtlR1].drive == nullptr, "before the game has made its table: nothing is said of R1");

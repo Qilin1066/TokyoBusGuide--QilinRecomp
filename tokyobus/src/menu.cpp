@@ -734,11 +734,11 @@ void Menu::draw_touch(ImDrawList* to, const TouchLayout& l, bool whole) const {
         label(ImVec2(s.x, s.y), word.c_str(), (word.size() > 5 ? 18.0f : 22.0f) * u, ImVec4(1, 1, 1, 1));
     }
     // The four faces, by the shapes and colours on the pad, and what each does in the bus where that is known
-    // (docs/wheels.md, docs/machine.md: tbg2's standard controls, tbg1's layout in use).
-    const TouchKey doors = l.at(TouchKey::L1).w > 0 ? TouchKey::L2 : TouchKey::Cross;
+    // (control_jobs.hpp: each game's controls as they are chosen in it now). Short words, where there are any.
+    const ControlJobs jobs = hooks_.control_jobs ? hooks_.control_jobs() : ControlJobs{};
     const auto caption = [&](TouchKey k) -> const char* {
-        if (hooks_.tbg2) return k == TouchKey::Square || k == TouchKey::Circle ? "Indicator" : nullptr;
-        return k == doors ? "Doors" : nullptr;
+        const Control c = k == TouchKey::Cross ? kCtlCross : k == TouchKey::Circle ? kCtlCircle : k == TouchKey::Square ? kCtlSquare : kCtlTriangle;
+        return touch_caption(jobs[c].drive);
     };
     for (const TouchKey k : {TouchKey::Cross, TouchKey::Circle, TouchKey::Square, TouchKey::Triangle}) {
         static const ImVec4 kColours[] = {ImVec4(0.55f, 0.7f, 1.0f, 1), ImVec4(1.0f, 0.42f, 0.4f, 1), ImVec4(1.0f, 0.6f, 0.85f, 1), ImVec4(0.35f, 0.9f, 0.7f, 1)};
@@ -811,8 +811,8 @@ void Menu::touch_settings() {
     ImGui::TextWrapped("The higher your thumb is on Gas or Brake, the further it is pressed. Slide from one onto a button to hold both. "
                        "Steer by dragging your other thumb to the side, from wherever it lands.");
     ImGui::TextWrapped("%s", hooks_.tbg2 ? "With the game's standard controls, square and circle are the indicators. Up is the forward gear and Down the reverse gear, at a standstill."
-                         : pad_layout() ? "With the controls chosen in the game, L2 shuts the doors."
-                                        : "With the game's standard controls, cross shuts the doors.");
+                         : pad_layout() ? "With the controls chosen in the game, L2 shuts the doors, L1 and R1 are the indicators."
+                                        : "With the game's standard controls, cross shuts the doors, square and circle are the indicators.");
     bool trying = false;
     const auto slider = [&](const char* label, unsigned* value, unsigned least, unsigned most) {
         int v = int(*value);

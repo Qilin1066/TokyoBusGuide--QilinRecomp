@@ -86,7 +86,9 @@ void main() {
         if (HW != 0) {
             t = ivec4(texture(u_hw, uv / vec2(pc.tex.xy)) * 255.0 + 0.5);
         } else if (!linear) {
-            t = texel(int(floor(uv.x)), int(floor(uv.y)));
+            // (Interpolated, a texel's first pixel can come out a hair before it, and another picture of the same texture
+            // showed: the lines at the top and the left of tbg1's title. gs_draw.cpp has the same.)
+            t = texel(int(floor(uv.x + 1.0 / 512.0)), int(floor(uv.y + 1.0 / 512.0)));
         } else {
             vec2 f = uv - 0.5;
             ivec2 i = ivec2(floor(f));

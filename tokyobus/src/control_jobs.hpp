@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 
 #include "pad_state.hpp"
 
@@ -54,6 +55,15 @@ inline ControlJobs tbg2_control_jobs(const uint8_t* ram) {
     return jobs;
 }
 
+// The word on a button drawn on the screen for that work, or none where there is no room for what it does.
+inline const char* touch_caption(const char* drive) {
+    const std::string_view work = drive ? drive : "";
+    for (const char* same : {"Doors", "Horn"})
+        if (work == same) return same;
+    if (work == "Left indicator" || work == "Right indicator") return "Indicator";
+    return nullptr;
+}
+
 // tbg1's, in the controller layout chosen in its options (tbg1_pad_layout): its standard one, and the two with the pedals
 // on cross and square, or on the right stick, and the face buttons' work on the shoulders (docs/wheels.md).
 inline ControlJobs tbg1_control_jobs(unsigned layout) {
@@ -63,6 +73,10 @@ inline ControlJobs tbg1_control_jobs(unsigned layout) {
     jobs[gas].drive = "Accelerator", jobs[brake].drive = "Brake";
     if (layout == 0) jobs[kCtlR1].drive = "Accelerator", jobs[kCtlL1].drive = "Brake";
     jobs[layout == 0 ? kCtlCross : kCtlL2].drive = "Doors";
+    // (Seen in the bus, each pressed by itself. Up's work couldn't be seen: nothing is said of it.)
+    jobs[layout == 0 ? kCtlSquare : kCtlL1].drive = "Left indicator", jobs[layout == 0 ? kCtlCircle : kCtlR1].drive = "Right indicator";
+    jobs[layout == 0 ? kCtlTriangle : kCtlR2].drive = "Another view";
+    jobs[kCtlDown].drive = "Hazard lights", jobs[kCtlStart].drive = "The game's menu";
     return jobs;
 }
 

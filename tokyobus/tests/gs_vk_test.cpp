@@ -317,6 +317,61 @@ int differing(const LocalMemory& a, const LocalMemory& b, uint32_t psm, uint32_t
     return bad;
 }
 
+// A picture of a texture that holds several (tbg1's menus are made of such tiles, triangle strips a little wider than
+// their 32 texels): every pixel is that picture's, its first column and row too. A hair of the interpolation put the
+// neighbour's there, a black and a blue line over the title.
+void tiles(qilin::host::Gpu& gpu) {
+    for (const unsigned resolution : {0u, 1u, 2u}) {  // (0: the software renderer)
+        auto gs = std::make_unique<Gs>();
+        std::unique_ptr<GsVk> vk;
+        if (resolution) {
+            gs->options.resolution = resolution;
+            vk = std::make_unique<GsVk>(gpu, gs->local_memory(), std::filesystem::path{});
+            gs->renderer = vk.get();
+        } else {
+            gs->options.backend = RendererBackend::software;
+        }
+        setup(*gs);
+        // 512 x 512 texels, 16 x 16 pictures of 32: each of one colour, 0x40 + its number.
+        // (Past the depth, which ends at page 228.)
+        gs->write_register(0x4C, uint64_t(0x100) | uint64_t(8) << 16 | uint64_t(PSMCT32) << 24);
+        gs->write_register(0x40, uint64_t(511) << 16 | uint64_t(511) << 48);
+        for (int i = 0; i < 256; ++i)
+            sprite(*gs, i % 16 * 32, i / 16 * 32, i % 16 * 32 + 32, i / 16 * 32 + 32, 0, rgbaq(uint32_t(i), uint32_t(255 - i), i & 1 ? 255 : 0, 0x80));
+        setup(*gs);
+        gs->write_register(0x06, uint64_t(0x100 * 32) | uint64_t(8) << 14 | uint64_t(PSMCT32) << 20 | uint64_t(9) << 26 | uint64_t(9) << 30 |
+                                     uint64_t(1) << 34 | uint64_t(1) << 35);
+        gs->write_register(0x14, 0);
+        struct Tile {
+            int x, y, w, h, picture;
+        };
+        std::vector<Tile> drawn;
+        for (int y = 0, n = 0; y < 220; y += 36)
+            for (int x = 0; x < 220; x += 36, ++n) {
+                const Tile t{x, y, 20 + n % 13, 20 + n % 11, 17 + n * 37 % 222};
+                const float s0 = float(t.picture % 16) / 16.0f, t0 = float(t.picture / 16) / 16.0f;
+                gs->write_register(0x00, 4 | 1 << 4);
+                for (int c = 0; c < 4; ++c) {
+                    const int vx = t.x * 16 + (c & 1 ? t.w * 16 + 1 : 0), vy = t.y * 16 + (c & 2 ? t.h * 16 + 1 : 0);
+                    gs->write_register(0x01, rgbaq(128, 128, 128, 0x80));
+                    gs->write_register(0x02, st(s0 + (c & 1 ? 1.0f / 16 : 0.0f), t0 + (c & 2 ? 1.0f / 16 : 0.0f)));
+                    gs->write_register(0x05, uint64_t(vx) | uint64_t(vy) << 16);
+                }
+                drawn.push_back(t);
+            }
+        if (vk) vk->write_back_all();
+        int wrong = 0;
+        for (const Tile& t : drawn)
+            for (int y = t.y; y < t.y + t.h; ++y)
+                for (int x = t.x; x < t.x + t.w; ++x) {
+                    const uint32_t p = gs->local_memory().read(PSMCT32, 0, 4, uint32_t(x), uint32_t(y));
+                    wrong += (p & 0xFF) != uint32_t(t.picture);
+                }
+        CHECK(wrong == 0, "tiles at %ux: %d pixels show a neighbour's picture", resolution, wrong);
+        gs->renderer = nullptr;
+    }
+}
+
 // `pipelines`: the pipeline cache's file (empty: none); `loaded`: the bytes it gave back.
 // `refuse_after`: that many images made, then the next two asked for refused (one again after the spares went), as a card
 // without memory for them does: a target's makes the renderer go down to `left` times the resolution.
@@ -580,6 +635,7 @@ int main() {
     CHECK(second > 0, "pipelines: nothing given back from the file on the second run");
     std::printf("gs_vk_test: pipeline cache: %zu bytes given back\n", second);
     fs::remove_all(dir, ec);
+    tiles(gpu);
     packs(gpu);
     lost_device(gpu);
     gpu.destroy();

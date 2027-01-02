@@ -49,7 +49,8 @@ In tbg1 the pedals and the buttons follow the controller layout chosen in the ga
 memory): in its second and third, L1, R1, L2 and R2 are drawn too. On the buttons stands what they do in the bus, where
 the notes know it (`docs/wheels.md`, `docs/machine.md`): the doors in tbg1 (cross, or L2), the indicators in tbg2
 (square and circle). `control_jobs.hpp` says what each control does in the settings menu too; tbg2's by the game's own key
-configuration, from its memory. tbg1's horn's and the announcements' buttons aren't known yet.
+configuration, from its memory. In tbg1 square and circle are the left and right indicator, triangle another view, Down the
+hazard lights (seen in a run, each pressed by itself). tbg1's horn's and the announcements' buttons aren't known yet.
 
 ## iPad (and iPhone)
 

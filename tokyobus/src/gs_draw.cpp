@@ -398,7 +398,8 @@ void Gs::fragment(const DrawState& d, int x, int y, uint32_t z, int r, int g, in
             return t.texels[size_t(wrap(iy, d.wmt, t.h, d.minv, d.maxv)) * t.w + wrap(ix, d.wms, t.w, d.minu, d.maxu)];
         };
         if (!linear) {
-            c = at(texel_floor(u), texel_floor(v));
+            // (A hair on: interpolated, a texel's first pixel can come out just before it, prim.frag.)
+            c = at(texel_floor(u + 1.0f / 512), texel_floor(v + 1.0f / 512));
         } else {
             float fu = u - 0.5f, fv = v - 0.5f;
             int iu = texel_floor(fu), iv = texel_floor(fv);

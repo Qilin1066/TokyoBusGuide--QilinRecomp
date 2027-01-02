@@ -295,6 +295,8 @@ gs.renderer = &vk;
   hardware sampler (linear, its levels, REPEAT/CLAMP; its alpha halved back). Region-clamped or -repeated textures and
   render targets keep the game's own. The packs are updated at each vsync on the GS's thread; changing the folders or
   Reload looks every replacement up again.
+- A texel is taken 1/512 of a texel further on (`prim.frag`, `gs_draw.cpp`): interpolated, a tile's first pixel can come
+  out a hair before its texel and show the next picture of an atlas (tbg1's title; `gs_vk_test` `tiles`).
 - Sampling is done in the shader with `texelFetch`: the GS wrap modes (REPEAT, CLAMP, REGION_*), and nearest or
   bilinear chosen by the LOD as `fragment()` does it. Anisotropic filtering (`options.anisotropy` > 1) switches to a
   hardware sampler with anisotropy. That applies to 3D textures only (STQ, not FST), with both filters linear and

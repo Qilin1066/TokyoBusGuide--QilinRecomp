@@ -27,7 +27,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Steering by tilting a controller with motion sensors, or the phone or tablet itself.
 - A dead zone for the triggers, for one that is worn and never rests quite at zero.
 - The right stick's four ways can be given to any control: both pedals on the right stick, for example.
-- The list of controls says what each one does in the bus and in the menus. In Tokyo Bus Guide 2 it follows the key configuration chosen in the game.
+- The list of controls says what each one does in the bus and in the menus. In Tokyo Bus Guide 2 it follows the key configuration chosen in the game. On a phone's screen the buttons of Tokyo Bus Guide 1's indicators are named, and Tokyo Bus Guide 2's follow your key configuration.
 - A key or button of your choice for a screenshot.
 - "Default" beside a control you changed puts that one back.
 - A notice when a controller's battery, or the computer's, is nearly empty.
@@ -79,6 +79,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Launcher 48: moving the files folder, or unpacked discs, to another place no longer loses the rest of a file the drive couldn't read to its end. Such a file stays where it is, and the launcher names it.
 - No click where the sound runs out for a moment and comes back, as the volume moves, or as the sound is muted.
 - Steering wheels whose base reports its pedals late: a pedal nobody had touched counted as half pressed, or as floored.
+- Tokyo Bus Guide 1: no more thin black and blue lines over the title and the menus.
 - The brake and the accelerator begin at a light touch of the trigger or pedal. They jumped from nothing to a sixteenth of the way, and the pedals on a phone's screen to a quarter.
 
 ## [0.4.0] - 2026-12-27
