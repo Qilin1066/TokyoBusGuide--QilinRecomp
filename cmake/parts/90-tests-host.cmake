@@ -32,6 +32,12 @@ target_include_directories(tokyobus_settings_test PRIVATE ${qilin_src}/tokyobus/
 target_link_libraries(tokyobus_settings_test PRIVATE qilin_report qilin_paths qilin_file_store qilin_warnings Threads::Threads tokyobus_wheel_core)
 add_test(NAME tokyobus_settings_test COMMAND tokyobus_settings_test)
 set_tests_properties(tokyobus_settings_test PROPERTIES TIMEOUT 60)
+# Between the player's hands and the bus (dead zones, keys as feet, tilting, what each control does), and the run before.
+add_executable(tokyobus_hands_test ${qilin_src}/tokyobus/tests/hands_test.cpp ${qilin_src}/tokyobus/src/settings.cpp)
+target_include_directories(tokyobus_hands_test PRIVATE ${qilin_src}/tokyobus/src ${qilin_src}/host/include ${qilin_src}/runtime/include)
+target_link_libraries(tokyobus_hands_test PRIVATE qilin_report qilin_paths qilin_file_store qilin_warnings Threads::Threads tokyobus_wheel_core)
+add_test(NAME tokyobus_hands_test COMMAND tokyobus_hands_test)
+set_tests_properties(tokyobus_hands_test PROPERTIES TIMEOUT 60)
 # The controls on a phone's screen and the menu under a finger: no window needed.
 add_executable(tokyobus_touch_test ${qilin_src}/tokyobus/tests/touch_test.cpp)
 target_include_directories(tokyobus_touch_test PRIVATE ${qilin_src}/tokyobus/src ${qilin_src}/host/include ${qilin_src}/runtime/include)

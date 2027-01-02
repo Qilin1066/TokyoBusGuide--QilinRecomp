@@ -48,7 +48,8 @@ The layout keeps to SDL's safe area. In the menu a finger's drag scrolls (`menu_
 In tbg1 the pedals and the buttons follow the controller layout chosen in the game (`tbg1_pad_layout`, a byte of its
 memory): in its second and third, L1, R1, L2 and R2 are drawn too. On the buttons stands what they do in the bus, where
 the notes know it (`docs/wheels.md`, `docs/machine.md`): the doors in tbg1 (cross, or L2), the indicators in tbg2
-(square and circle). The horn's and the announcements' buttons aren't known yet.
+(square and circle). `control_jobs.hpp` says what each control does in the settings menu too; tbg2's by the game's own key
+configuration, from its memory. tbg1's horn's and the announcements' buttons aren't known yet.
 
 ## iPad (and iPhone)
 

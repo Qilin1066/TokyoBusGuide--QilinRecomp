@@ -81,6 +81,11 @@ struct MenuLayoutTest {
         Menu::Hooks hooks;
         hooks.wheel = &wheel, hooks.tbg2 = true, hooks.game_frame_rate_supported = true;
         hooks.reload_texture_packs = [] {};
+        hooks.control_jobs = [] {
+            ControlJobs jobs{};
+            jobs.fill({"Another view (the other way round)", "Back"});
+            return jobs;
+        };
         Menu menu(display, s, "C:/Users/Player/Saved Games/Tokyo Bus Guide", queue, "Tokyo Bus Guide 2", hooks);
         qilin::text::choose_language(language);  // (without a window the menu doesn't)
         IMGUI_CHECKVERSION();
@@ -206,10 +211,13 @@ struct MenuLayoutTest {
         page("Performance", tab(1));
         page("Play", tab(2));
         s.touch = TouchMode::always;
+        s.controls[kCtlCross].clear();  // ("Default" beside it)
         page("Play, the controls on the screen", {});
         s.touch_places[0] = {-40, 30};
         page("Play, the controls moved", {});
         page("Play, the controllers' test", press_on(2, "Test the controllers"));
+        s.tilt_steering = true;
+        page("Play, the steering and the pedals", press_on(2, "Steering and pedals"));
         page("Play, previous saves", press_on(2, "Previous saves"));
         s.wheel.enabled = true, s.wheel.angle_source = "moza";
         page("Wheel", tab(3));

@@ -70,6 +70,7 @@
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 #include "qilin/rt/vu.hpp"
+#include "run_end.hpp"
 #include "save_history.hpp"
 #include "settings.hpp"
 #include "thread.hpp"
@@ -96,6 +97,8 @@
 #if defined(TOKYOBUS_WINDOW)
 #include "gs_vk.hpp"
 #include "texture_packs.hpp"
+#include "battery_notice.hpp"
+#include "computer_battery.hpp"
 #include "menu.hpp"
 #include "pad_wheel_sdl.hpp"
 #include "qilin/host/paths.hpp"
@@ -826,6 +829,7 @@ int run(int argc, char** argv) {
 #else
     const std::filesystem::path folder = std::filesystem::current_path();  // (a build without the host layer)
 #endif
+    const RunEnd last_run = keep_last_log(folder);
     std::FILE* log = qilin::open_file(folder / "tokyobus.log", "w");
     const int log_error = errno;  // (before anything else can change it)
     qilin::rt::set_log_file(log);
@@ -833,6 +837,12 @@ int run(int argc, char** argv) {
     if (!log)
         qilin::rt::log("the log %s can't be written (%s): messages go to the console only",
                        qilin::utf8_path(folder / "tokyobus.log").c_str(), std::strerror(log_error));
+    if (last_run == RunEnd::error) qilin::rt::log("the last run ended with an error: its log is tokyobus.old.log");
+#if !defined(__ANDROID__) && !defined(QILIN_IOS)  // (there the system ends every app left alone for long)
+    if (last_run == RunEnd::unexplained)
+        qilin::rt::log("the last run ended without a word: no crash, the system or someone ended it (no memory left, the power, a task "
+                       "manager). Its log is tokyobus.old.log");
+#endif
 #if defined(TOKYOBUS_WINDOW)
     qilin::host::raise_through_desktop();
 #endif
@@ -1264,7 +1274,7 @@ int run(int argc, char** argv) {
             sound_modules.system().render(lr, frames);
             wav.write(lr, frames);
         },
-                                     sound::make_host_sink(settings.sound_device), sound::output_settings(settings));
+                                     sound::make_host_sink(settings.sound_device), sound::output_settings(settings), settings.sound_device);
         log_mixer_start();
         Menu::Hooks hooks;
         hooks.render_changed = [&gs, &wide, &configure_packs](const RenderSettings& r) {
@@ -1295,6 +1305,8 @@ int run(int argc, char** argv) {
         hooks.tbg2 = tbg2;
         // (Read while the game may write it: one byte.)
         if (!tbg2) hooks.pad_layout = [layout = m.ram() + kTbg1PadLayoutAddress] { return tbg1_pad_layout(std::atomic_ref<uint8_t>(*layout).load(std::memory_order_relaxed)); };
+        if (tbg2) hooks.control_jobs = [ram = m.ram()] { return tbg2_control_jobs(ram); };
+        else hooks.control_jobs = [layout = hooks.pad_layout] { return tbg1_control_jobs(layout()); };
         hooks.widescreen_supported = wide.supported();
         std::optional<Menu> menu_made(std::in_place, display, settings, folder, queue, opt.title, hooks);
         Menu& menu = *menu_made;
@@ -1311,6 +1323,10 @@ int run(int argc, char** argv) {
             problems.push_back(line + " (bind it again on F1's Play page)");
         }
         if (!restore_problem.empty()) menu.set_restore_note(restore_problem);
+#if !defined(_WIN32)  // (Windows said it in a box as it happened)
+        if (last_run == RunEnd::error)
+            problems.push_back("The game ended with an error last time. What it said is in " + qilin::utf8_path(folder / "tokyobus.old.log"));
+#endif
         if (!restore_problem.empty() || !problems.empty()) {
             std::string notice = restore_problem;
             for (const auto& line : problems) notice += (notice.empty() ? "" : "\n") + line;
@@ -1378,7 +1394,11 @@ int run(int argc, char** argv) {
         auto last = std::chrono::steady_clock::now();
         WheelRelease wheel_release;
         FeltRumble felt_low, felt_high;
-        bool mute_held = false, menu_was_open = false;
+        bool mute_held = false, shot_held = false, menu_was_open = false;
+        KeyTravel key_travel;
+        WhileDriving driving;
+        LowBatteries low_batteries;
+        double batteries_asked = 0.0;
         // F3's line on what holds the frame rate back, judged a second at a time.
         double judged = -1.0;
         uint64_t judged_pictures = 0, judged_wait_us = 0, judged_missed = 0;
@@ -1443,6 +1463,7 @@ int run(int argc, char** argv) {
         set_steps();
         if (display.in_background()) away_step();  // (left before there was a step to run)
         frame_tools::StillWatch still;
+        frame_tools::Hitches hitches;
         double watched = 0.0;
         unsigned pads_playing = 0;
         // Why the game is held without the menu, on the screen for as long; null: it isn't.
@@ -1615,6 +1636,7 @@ int run(int argc, char** argv) {
             if (gs_kept.owns_lock()) gs_kept.unlock();
             if (std::exchange(held_away, false) && !menu.wants_pause()) request_pause(false);
             if (closed || (menu.ok() && menu.quit_requested())) {
+                if (const std::string said = hitches.summary(); !said.empty()) qilin::rt::log("%s", said.c_str());
                 kernel::request_exit(0);
                 break;
             }
@@ -1676,6 +1698,11 @@ int run(int argc, char** argv) {
                 const std::lock_guard lk(g_gs_mutex);
                 vk.release_unused();
             }
+            if (const std::string hitch = hitches.look(wall, g_flips.load(std::memory_order_relaxed) + dmac::starts(dmac::kVif1), pause_requested(),
+                                                       {static_cast<double>(vk.pipelines_us()) / 1e3, static_cast<double>(disc_wait().read_us()) / 1e3,
+                                                        static_cast<double>(vk.card_wait_us()) / 1e3});
+                !hitch.empty())
+                qilin::rt::log("%.1f s: %s", wall, hitch.c_str());
             if (wall - watched >= 0.5) {
                 watched = wall;
                 if (const unsigned lowered = vk.take_lowered(); lowered && menu.ok())
@@ -1716,6 +1743,17 @@ int run(int argc, char** argv) {
                                    paced > 0.0 ? "the display's" : settings.frame_rate == kFrameRateDisplay ? "the console's: the display isn't near 60 Hz" : "the console's");
                 }
             }
+            // A controller just stops, and a full-screen game hides the system's own notice.
+            if (menu.ok() && wall >= batteries_asked) {
+                batteries_asked = wall + 20.0;
+                int place = 0;
+                for (const auto& c : display.controllers())
+                    if (const std::string text = low_batteries.controller(place++, c.name, c.battery, c.charging); !text.empty()) menu.notify(text, 10000);
+                low_batteries.round_done();
+#if !defined(__ANDROID__) && !defined(QILIN_IOS)  // (those show it over the game themselves)
+                if (const std::string text = low_batteries.computer(computer_battery().percent, computer_battery().in_use); !text.empty()) menu.notify(text, 10000);
+#endif
+            }
             if (settings.performance_overlay && !pause_requested()) {
                 if (judged < 0 || wall - judged >= 1.0) {
                     const uint64_t pictures = g_frames.load(std::memory_order_relaxed), waited = vk.card_wait_us();
@@ -1739,6 +1777,8 @@ int run(int argc, char** argv) {
             qilin::host::rest_screen(pause_requested());  // (the game and its sound wait: the screen may go off)
             sound_out->set_focused(display.focused());
             sound_out->set_settings(sound::output_settings(settings));  // (the menu's volume, stereo, balance: at once)
+            sound_out->choose_device(settings.sound_device);
+            display.read_tilt(settings.tilt_steering);
             HostInput in;
             // (Back and Start as the game may see them: not while they may be the menu's shortcut, nor once it fired.)
             in.buttons = menu.ok() ? menu.game_pad_buttons(display.buttons()) : display.buttons();
@@ -1760,8 +1800,24 @@ int run(int argc, char** argv) {
             const bool mute_now = !block_pad && control_pressed(controls, in, kCtlMute);
             if (mute_now && !mute_held) menu.switch_mute();
             mute_held = mute_now;
-            PadState pad = block_pad ? PadState{} : compose(controls, in);
-            if (!block_pad && menu.ok()) pad = touched_pad(pad, menu.touch_state(), settings.wheel.pad, menu.pad_layout());
+            const bool shot_now = !block_pad && control_pressed(controls, in, kCtlScreenshot);
+            if (shot_now && !shot_held) menu.screenshot();
+            shot_held = shot_now;
+            const unsigned pad_layout = menu.ok() ? menu.pad_layout() : 0;
+            const WheelPadMapping pedals = pedal_controls(settings.wheel.pad, pad_layout);
+            key_travel.steering_ms = settings.key_steering, key_travel.pedals_ms = settings.key_pedals, key_travel.pedals_most = settings.key_pedals_most;
+            key_travel.set_pedals(pedals, tbg2, pad_layout);
+            key_travel.now_ns = static_cast<uint64_t>(wall * 1e9);
+            PadState pad = block_pad ? PadState{} : compose(controls, in, &key_travel);
+            if (!block_pad && menu.ok()) pad = touched_pad(pad, menu.touch_state(), settings.wheel.pad, pad_layout);
+            // Tilted: a controller that can tell, or with none the phone or tablet itself (after the controls on the screen:
+            // on a phone the accelerator is there).
+            if (settings.tilt_steering && !block_pad) {
+                float radians = pads_playing ? 0.0f : display.device_tilt();
+                for (unsigned player = 0; player < 4; ++player)
+                    if (const auto held = display.pad_state(player); held.controller_instance && std::abs(held.tilt) > std::abs(radians)) radians = held.tilt;
+                steer_by_tilt(pad, radians, settings.tilt_full, driving.follow(pedals_pressed(pad, pedals), (pad.buttons & kPs2Start) != 0, key_travel.now_ns));
+            }
             if (!menu_open) apply_script(script, t, pad);
             if (reaches_game) {
                 apply_pokes();
@@ -1783,7 +1839,7 @@ int run(int argc, char** argv) {
                 iop.pads().set_wheel(0, lgdev_pad_share(w), settings.wheel.pad);  // (pad_wheel.hpp: the game's "Analog")
                 wheel.set_force(iop.lgdev().force());
             } else {
-                iop.pads().set_wheel(0, w, settings.wheel.pad);
+                iop.pads().set_wheel(0, w, pedals);  // (where the game has its pedals now: tbg1's three layouts)
                 wheel.set_force({});
             }
             const iop::Rumble r = reaches_game ? iop.pads().take_rumble(0) : iop::Rumble{};
@@ -2013,6 +2069,7 @@ int run(int argc, char** argv) {
 #if defined(TOKYOBUS_WINDOW)
     qilin::host::quit_done();  // (signing out of Windows waited for the saves and settings above)
 #endif
+    log_program_end();
     // Guest threads are still parked on their host threads: end the process without unwinding them.
     std::_Exit(exit_code);
 }

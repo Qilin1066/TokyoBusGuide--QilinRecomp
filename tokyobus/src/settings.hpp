@@ -28,6 +28,7 @@
 #include "pad_state.hpp"
 #include "qilin/host/picture.hpp"
 #include "settings_wheel.hpp"
+#include "steering.hpp"
 
 namespace tokyobus {
 
@@ -108,7 +109,7 @@ struct Settings {
     // The GS's pictures drawn 1-4 times the game's size each way; 0 (the file's "window"): as many times as the
     // window's height holds (at least 1). From the next start.
     unsigned render_resolution = 1;
-    // The picture's shape: 4:3 (the game's), 16:9, 16:10, 21:9 (ultrawide, 64:27), 32:9, or auto (the screen's, at
+    // The picture's shape: 4:3 (the game's), 16:9, 16:10, 21:9 (exactly that), 32:9, or auto (the screen's, at
     // least 4:3). Wider than 4:3: the 3D seen wider (the renderer widens its projection), not stretched. Applies at once.
     std::string aspect_ratio = "4:3";
     // Where the 2D (the HUD, the menus) goes on a picture wider than 4:3: edges (each part of the driving HUD at the
@@ -144,6 +145,15 @@ struct Settings {
     unsigned rumble_strength = 100;   // percent
     bool pause_on_disconnect = false; // the menu opens when a controller that plays goes away
     unsigned stick_deadzone = 15;     // both sticks: this much of their travel from the centre reads as the centre, 0-50
+    unsigned trigger_deadzone = 6;    // a trigger's play at its rest, 0-50 percent; the rest of its pull is the whole pedal
+    unsigned steering_reach = 100;    // the left stick: this much of its travel is the whole way, 20-100 percent
+    unsigned steering_gentle = 0;     // and how much gentler it is near its middle, 0-100
+    unsigned key_steering = 0;        // keys bound to the left stick turn it over this many ms, 0 (at once) to 1000
+    unsigned trigger_gentle = 0;      // 0 as the trigger has it, to 100: light pulls much lighter (gentle braking)
+    unsigned key_pedals_most = 100;   // how far a key or a button presses a pedal, 30-100 percent (the games scold a floored one)
+    unsigned key_pedals = 0;          // a key or a button on a pedal presses it over this many ms, 0 (at once) to 2000
+    bool tilt_steering = false;       // a tilted controller (or phone) turns the left stick while the bus is driven
+    unsigned tilt_full = 30;          // the degrees that turn it the whole way, 10 to 60
     std::array<std::vector<Binding>, kControlCount> controls;
     // The controls drawn on the screen for fingers (touch_controls.hpp).
     static constexpr unsigned kTouchSizeLeast = 50, kTouchSizeMost = 150, kTouchOpacityLeast = 10;
@@ -160,7 +170,7 @@ struct Settings {
     bool night_mode = false;          // quiet things louder, loud ones held down
     bool muted = false;               // silent until it is switched back; the volume stays as it is
     bool mute_unfocused = false;      // silent while another window has the keyboard
-    std::string sound_device;         // the playback device by its name; empty: the system's default (from the next start)
+    std::string sound_device;         // the playback device by its name; empty: the system's default
     // [console]
     int time_zone = 540;              // minutes from UTC, -720 to 840, for the console's clock (540: Japan, the console's)
 
@@ -179,6 +189,8 @@ void set_settings_game(SettingsGame game);
 SettingsGame settings_game();
 
 Settings default_settings();
+// One control back to its default keys and buttons, taken from any control that has one of them now.
+void default_control(Settings& s, Control c);
 // The picture as the display takes it.
 qilin::host::Picture picture_of(const Settings& s);
 
@@ -267,6 +279,8 @@ struct ControlTable {
         std::vector<int> keys;   // key codes
     };
     std::array<Entry, kControlCount> entries;
+    unsigned trigger_deadzone = 0, trigger_gentle = 0, steering_reach = 100, steering_gentle = 0;  // [controls]'s
+    bool right_stick_x = false, right_stick_y = false;  // the right stick, sideways or up and down, is bound to a control
 };
 ControlTable control_table(const Settings& s, const std::function<int(const std::string&)>& key_code,
                            std::vector<std::string>& unknown);
@@ -278,11 +292,23 @@ struct HostInput {
     float left_x = 0, left_y = 0, right_x = 0, right_y = 0;  // -1 to 1, y up, dead zone already removed
     float left_trigger = 0, right_trigger = 0;               // 0 to 1
 };
-// The DualShock 2 as the game reads it. A control bound to a trigger (pad:LT, pad:RT) is held from a sixteenth of its
-// pull and takes its pressure from it; any other input presses its button all the way (pressure 255). A key bound to
-// a stick's direction pushes that stick all the way.
-PadState compose(const ControlTable& t, const HostInput& in);
-// Whether a control is pressed (the program's own too: kCtlMute).
+// What keys and buttons do over a time: turn the left stick, and press the game's two pedals (pedal_controls). One is
+// kept from poll to poll; `now_ns` any clock that goes on with the game.
+struct KeyTravel {
+    unsigned steering_ms = 0, pedals_ms = 0, pedals_most = 100;  // Settings::key_steering, key_pedals, key_pedals_most
+    // The controls the game has its accelerator (the first two) and its brake on now (kControlCount: none).
+    Control pedals[4] = {kControlCount, kControlCount, kControlCount, kControlCount};
+    uint64_t now_ns = 0;
+    KeySteering turn;
+    PressedPedal foot[4];
+    void set_pedals(const WheelPadMapping& on, bool tbg2, unsigned layout);  // (`on`: pedal_controls')
+};
+// The DualShock 2 as the game reads it. A control bound to a trigger (pad:LT, pad:RT) or to a push of the right stick
+// takes its pressure from it, past the dead zone; any other input presses its button all the way (pressure 255), or as
+// `keys` has it. An input on a stick's direction pushes that stick as far as it is pressed itself. A right stick bound to
+// a control is no longer the DualShock's on that axis.
+PadState compose(const ControlTable& t, const HostInput& in, KeyTravel* keys = nullptr);
+// Whether a control is pressed (the program's own too: kCtlMute, kCtlScreenshot).
 bool control_pressed(const ControlTable& t, const HostInput& in, Control c);
 
 // The DualShock 2's motors as the host's rumble (Display::rumble(low, high)), with the settings' rumble and strength:

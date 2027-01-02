@@ -32,6 +32,7 @@
 #include <string>
 #include <utility>
 
+#include "control_jobs.hpp"
 #include "qilin/host/display.hpp"
 #include "save_history.hpp"
 #include "settings.hpp"
@@ -74,6 +75,8 @@ public:
         bool tbg2 = false;
         // tbg1's controller layout now (pad_wheel.hpp, tbg1_pad_layout); empty: 0.
         std::function<unsigned()> pad_layout;
+        // What each of the DualShock's controls does in the bus now (control_jobs.hpp); empty: nothing is said.
+        std::function<ControlJobs()> control_jobs;
     };
     // Without a window there is no menu (ok() is false); the game runs as before.
     // `queue`: the lock the GPU's queue is used under (the main loop's). `title`: the game's name for the menu's title
@@ -126,6 +129,8 @@ public:
     bool resting() const;
     // The sound off or on again, its volume kept: saved, and said in the corner (the mute key).
     void switch_mute();
+    // The picture as last shown to screenshots/ in the data folder, where it went said in the corner (F12, the screenshot key).
+    void screenshot();
     // A line under the frame times (F3): what holds them back, or empty.
     void set_frame_detail(const char* line) { frame_detail_ = line; }
     // F9's capture for a report (captures/capture-<date>-<time>.tar in the data folder: the next frames as PNG, the log,
@@ -163,7 +168,6 @@ private:
     std::string foot_words() const;  // the notice and the pause's note, now
     void draw_banner();
     bool key_bound(const char* name) const;
-    void screenshot();             // F12: screenshots/ in the data folder
     std::string report_details() const;
     void open_data_folder();
     bool take_capture_frame();
@@ -173,6 +177,8 @@ private:
     void end_capture(uint32_t release_buttons);
     void note_activity(const SDL_Event& e);  // for resting()
     void test_controllers();
+    void steering_settings();
+    uint32_t buttons_to_bind() const;
     void picture_colours();
     void one_press();
     bool move_touch(const SDL_Event& e, float x, float y);  // while the controls are being moved

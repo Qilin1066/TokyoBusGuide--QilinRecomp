@@ -21,6 +21,17 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - A guide to common problems and what to do about them: docs/troubleshooting.md.
 - Android: "GPU driver" in the app takes a Turnip driver of your choice, for Adreno devices whose own driver is older than Vulkan 1.3. It is checked before it is used, and a driver that doesn't get the game to its first picture is set aside.
 - Linux and Steam Deck: the downloads read Nintendo's Switch 2 controllers by USB cable (they need the system's libusb, and leave to open the controller, which the `steam-devices` rules give).
+- Steering wheels: in Tokyo Bus Guide 1's second and third controller layouts the pedals now drive the bus. They did what R2 and L2 do there: opened the doors.
+- "Steering and pedals" on the Play page: how far the stick goes to full lock, how gentle it is near the middle, and for keys how long the wheel takes to turn over and a foot to press a pedal down, so that a stop with the keyboard can be a gentle one.
+- Gentler pedals: a light touch of a wheel's pedal or of a trigger can count for less, each by itself, and a key needn't press a pedal to the floor (the games' passengers mind).
+- Steering by tilting a controller with motion sensors, or the phone or tablet itself.
+- A dead zone for the triggers, for one that is worn and never rests quite at zero.
+- The right stick's four ways can be given to any control: both pedals on the right stick, for example.
+- The list of controls says what each one does in the bus and in the menus. In Tokyo Bus Guide 2 it follows the key configuration chosen in the game.
+- A key or button of your choice for a screenshot.
+- "Default" beside a control you changed puts that one back.
+- A notice when a controller's battery, or the computer's, is nearly empty.
+- Previous saves: beside the last five, the last one of each of the past seven days is kept.
 
 ### Changed
 
@@ -31,6 +42,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Android: the game can be built before a Vulkan 1.3 driver is there.
 - PNG textures load faster, and the pictures of a problem report are made without stopping the game.
 - The launcher says where the compiled files go as you choose your disc, and lets you pick another folder there.
+- 21:9 is exactly 21:9. It was 64:27, a little wider, which left a thin strip on some screens.
+- Another sound device chosen in the menu is used at once, without a new start.
+- The log of the run before is kept as `tokyobus.old.log` and goes into a problem report (F9) too. After a crash, the next start wrote over what it had said. On Linux and macOS the next start also says that the last one ended with an error.
 
 ### Fixed
 
@@ -63,6 +77,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Linux: the game is compiled for one C library version (2.35) instead of your system's own. It keeps starting after Bazzite, Silverblue or SteamOS go back to an earlier image, and inside a Flatpak's or Steam's container.
 - The first press of Enter, or of a controller's A, does what the menu's highlighted button says, in its questions too, and a key held since the game answers nothing. It did nothing where a mouse or the program itself had opened the question. The same goes for the launcher. A controller's B now answers "Quit?" and "Sure?" with no, as Esc does.
 - Launcher 48: moving the files folder, or unpacked discs, to another place no longer loses the rest of a file the drive couldn't read to its end. Such a file stays where it is, and the launcher names it.
+- No click where the sound runs out for a moment and comes back, as the volume moves, or as the sound is muted.
+- Steering wheels whose base reports its pedals late: a pedal nobody had touched counted as half pressed, or as floored.
+- The brake and the accelerator begin at a light touch of the trigger or pedal. They jumped from nothing to a sixteenth of the way, and the pedals on a phone's screen to a quarter.
 
 ## [0.4.0] - 2026-12-27
 

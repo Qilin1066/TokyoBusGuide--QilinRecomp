@@ -861,10 +861,18 @@ void Menu::close() {
     request_pause(false);
 }
 
+// The buttons held now that a control can be given, the right stick pushed one way among them.
+uint32_t Menu::buttons_to_bind() const {
+    uint32_t held = display_.buttons_for_binding();
+    for (const host::Display::Controller& c : display_.controllers())
+        for (const uint32_t way : kRightStickWays) held |= right_stick_push(way, c.rx, c.ry) > 0.5f ? way : 0u;
+    return held;
+}
+
 void Menu::begin_capture(int control) {
     capture_ = control;
     capture_until_ = SDL_GetTicks() + kCaptureMs;
-    capture_held_ = display_.buttons_for_binding();
+    capture_held_ = buttons_to_bind();
     wait_release_ = false;
     note_.clear();
     auto& io = ImGui::GetIO();
@@ -931,7 +939,7 @@ void Menu::tick() {
     ImGuiIO& io = ImGui::GetIO();
     if (open_ && capture_ >= 0 && capture_ready()) {
         // A pad button or a click pressed since it began sets the control.
-        const uint32_t held = display_.buttons_for_binding();
+        const uint32_t held = buttons_to_bind();
         const uint32_t fresh = held & ~capture_held_;
         capture_held_ &= held;  // let go, a button counts again
         if (fresh) {
@@ -940,7 +948,7 @@ void Menu::tick() {
         }
     }
     // The mouse and the pad's navigation come back once the press that set a control is let go.
-    if (wait_release_ && (display_.buttons_for_binding() & capture_held_) == 0) {
+    if (wait_release_ && (buttons_to_bind() & capture_held_) == 0) {
         io.ConfigFlags = (io.ConfigFlags | ImGuiConfigFlags_NavEnableGamepad) & ~ImGuiConfigFlags_NoMouse;
         wait_release_ = false;
     }
@@ -1284,6 +1292,8 @@ void Menu::finish_capture(bool exiting) {
             if (!pictures[i]->empty()) tar.add(name + "/frame_" + std::to_string(i + 1) + ".png", pictures[i]->data(), pictures[i]->size());
         tar.add_text(name + "/tokyobus.ini", settings);
         tar.add_text_file(name + "/tokyobus.log", game_log);
+        if (std::filesystem::path before = game_log.parent_path() / "tokyobus.old.log"; std::filesystem::exists(before, ec))
+            tar.add_text_file(name + "/tokyobus.old.log", before);  // (the run before: after a crash, the one that matters)
         tar.add_text(name + "/info.txt", details);
         const bool ok = tar.close();
         const std::lock_guard hold(mailbox->m);
@@ -1435,15 +1445,44 @@ void Menu::test_controllers() {
         };
         float lx = c.lx, ly = c.ly, rx = c.rx, ry = c.ry;
         host::stick_deadzone(lx, ly, s_.stick_deadzone), host::stick_deadzone(rx, ry, s_.stick_deadzone);
+        lx = steered(lx, s_.steering_reach, s_.steering_gentle);
         stick(0, lx, ly), stick(2 * r + gap, rx, ry);
         const auto trigger = [&](float left, float pull) {
             const float w = r * 0.4f, h = 2 * r;
             to->AddRectFilled(ImVec2(at.x + left, at.y + h * (1 - std::clamp(pull, 0.0f, 1.0f))), ImVec2(at.x + left + w, at.y + h), dot);
             to->AddRect(ImVec2(at.x + left, at.y), ImVec2(at.x + left + w, at.y + h), edge);
         };
-        trigger(4 * r + 2 * gap, c.lt), trigger(4.4f * r + 3 * gap, c.rt);
+        trigger(4 * r + 2 * gap, steered(trigger_travel(c.lt, s_.trigger_deadzone), 100, s_.trigger_gentle)), trigger(4.4f * r + 3 * gap, steered(trigger_travel(c.rt, s_.trigger_deadzone), 100, s_.trigger_gentle));
         ImGui::Dummy(ImVec2(4.8f * r + 3 * gap, 2 * r));
         ImGui::PopID();
+    }
+    ImGui::TreePop();
+}
+
+void Menu::steering_settings() {
+    if (!ImGui::TreeNode("Steering and pedals")) return;
+    // (The main loop's table of the controls holds these: made again, controls_changed_.)
+    const auto slider = [this](const char* label, unsigned& value, int least, int most, const char* format) {
+        int v = int(value);
+        if (ImGui::SliderInt(label, &v, least, most, format, ImGuiSliderFlags_AlwaysClamp)) value = unsigned(v), controls_changed_ = true;
+    };
+    slider("The whole way at", s_.steering_reach, 20, 100, "%d%%");
+    ImGui::TextDisabled("(of the left stick's travel; a steering wheel has its own on the Wheel page)");
+    slider("Gentler near the middle", s_.steering_gentle, 0, 100, "%d%%");
+    std::array<float, 33> line;
+    for (size_t i = 0; i < line.size(); ++i) line[i] = steered(float(i) / float(line.size() - 1), s_.steering_reach, s_.steering_gentle);
+    ImGui::PlotLines("##steering", line.data(), int(line.size()), 0, nullptr, 0.0f, 1.0f, ImVec2(ImGui::GetFontSize() * 8, ImGui::GetFontSize() * 4));
+    slider("Triggers gentler at the start", s_.trigger_gentle, 0, 100, "%d%%");
+    slider("Keys turn it over", s_.key_steering, 0, 1000, s_.key_steering ? "%d ms" : "at once");
+    slider("A key or a button presses a pedal over", s_.key_pedals, 0, 2000, s_.key_pedals ? "%d ms" : "at once");
+    slider("... and as far as", s_.key_pedals_most, 30, 100, "%d%%");
+    ImGui::TextDisabled("(longer: gentler starts and stops, and taps hold a pedal part of the way)");
+    ImGui::Checkbox("Steer by tilting", &s_.tilt_steering);
+    ImGui::TextDisabled(touch_device_ ? "(this device, or a controller with motion sensors, turned like a steering wheel)"
+                                      : "(a controller with motion sensors, turned like a steering wheel)");
+    if (s_.tilt_steering) {
+        ImGui::TextDisabled("(while you use the accelerator or the brake; a stick pushed further goes first)");
+        slider("Tilted the whole way", s_.tilt_full, 10, 60, "%d°");
     }
     ImGui::TreePop();
 }
@@ -1540,7 +1579,7 @@ void Menu::picture_page() {
     {
         // The picture's shape (settings.hpp): the 3D widened to it by the renderer, not stretched.
         static const char* const kAspectNames[] = {"4:3", "16:9", "16:10", "21:9", "32:9", "auto"};
-        static const char* const kAspects[] = {"4:3 (the game's)", "16:9 widescreen", "16:10", "21:9 ultrawide (64:27)", "32:9 super ultrawide",
+        static const char* const kAspects[] = {"4:3 (the game's)", "16:9 widescreen", "16:10", "21:9 ultrawide", "32:9 super ultrawide",
                                                "Auto (the screen's shape)"};
         int aspect = 0;
         for (int i = 0; i < 6; ++i)
@@ -1761,7 +1800,12 @@ void Menu::play_page() {
         }
         ImGui::SameLine();
         ImGui::TextDisabled("(how far a stick moves before it steers)");
+        int play = int(s_.trigger_deadzone);
+        if (ImGui::SliderInt("Trigger dead zone", &play, 0, 50, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.trigger_deadzone = unsigned(play), controls_changed_ = true;
+        ImGui::SameLine();
+        ImGui::TextDisabled("(more for a trigger that doesn't come back all the way)");
     }
+    steering_settings();
     test_controllers();
     touch_settings();
     ImGui::SeparatorText("The DualShock 2's controls (a controller's sticks are its sticks)");
@@ -1770,6 +1814,8 @@ void Menu::play_page() {
         ImGui::TableSetupColumn("Pressed by (click one to remove it)", ImGuiTableColumnFlags_WidthStretch, 0.57f);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, 0.15f);
         ImGui::TableHeadersRow();
+        const ControlJobs jobs = hooks_.control_jobs ? hooks_.control_jobs() : ControlJobs{};
+        const Settings defaults = default_settings();
         for (unsigned c = 0; c < kControlCount; ++c) {
             ImGui::PushID(int(c));
             if (c == kButtonCount) {  // the stick directions, for keys
@@ -1790,6 +1836,8 @@ void Menu::play_page() {
             ImGui::TableNextColumn();
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(control_label(Control(c)));
+            if (jobs[c].drive) ImGui::TextDisabled("%s", qilin::text::say(jobs[c].drive).c_str());
+            if (jobs[c].menu) ImGui::TextDisabled("%s (in the game's menus)", qilin::text::say(jobs[c].menu).c_str());
             ImGui::TableNextColumn();
             if (capture_ == int(c)) {
                 const uint64_t left = capture_until_ > SDL_GetTicks() ? (capture_until_ - SDL_GetTicks() + 999) / 1000 : 0;
@@ -1815,6 +1863,10 @@ void Menu::play_page() {
             ImGui::BeginDisabled(capture_ >= 0);
             if (small_button("Add")) {
                 begin_capture(int(c));
+            }
+            if (s_.controls[c] != defaults.controls[c]) {
+                ImGui::SameLine();
+                if (small_button("Default")) default_control(s_, Control(c)), controls_changed_ = true, note_.clear();
             }
             ImGui::EndDisabled();
             ImGui::PopID();
@@ -1850,7 +1902,7 @@ void Menu::play_page() {
         // (The devices listed when the menu first shows them: asking the system each frame is slow.)
         static std::vector<std::string> devices = qilin::host::AudioOut::playback_devices();
         const std::string shown = s_.sound_device.empty() ? "The system's default" : s_.sound_device;
-        if (ImGui::BeginCombo("Sound device (from the next start)", shown.c_str())) {
+        if (ImGui::BeginCombo("Sound device", shown.c_str())) {
             if (ImGui::Selectable("The system's default", s_.sound_device.empty())) s_.sound_device.clear();
             for (const std::string& name : devices)
                 if (::ImGui::Selectable(name.c_str(), name == s_.sound_device)) s_.sound_device = name;
@@ -1860,7 +1912,7 @@ void Menu::play_page() {
 
     ImGui::SeparatorText("Save recovery");
     ImGui::TextWrapped("The memory card is copied before the game first changes it each time it runs; the five latest copies are "
-                       "kept. Restoring one restarts the game; the present card is kept as a copy first, so a restore can be undone.");
+                       "kept, and the last one of each of the seven days before. Restoring one restarts the game; the present card is kept as a copy first, so a restore can be undone.");
     if (ImGui::TreeNode("Previous saves")) {
         // (The button drawn every frame, the first included: it isn't cut short by the first load.)
         if (ImGui::Button("Refresh previous saves") || !history_loaded_) ask_saves(true), history_loaded_ = true;

@@ -191,7 +191,7 @@ narrowed x, so the wider view is clipped at the new edges, not the old ones.
   renderer's `setup_draw`), so 2D the game draws off the screen, or off a panel, stays out of view instead of being
   brought into the side bars by the narrowing (tbg2's menus slide pieces in from beyond x 640: a second "TOEI Bus"
   sign and "次へ" button showed at the right). The frame's width is FRAME.FBW * 64 (640 in both games).
-- The factor follows `aspect_ratio` live (`render_changed`): 16:9 is 4/3, 21:9 16/9.
+- The factor follows `aspect_ratio` live (`render_changed`): 16:9 is 4/3, 21:9 exactly 7/4 (not 64:27).
 
 ### tbg2
 

@@ -27,12 +27,12 @@ constexpr const char* kControlNames[kControlCount] = {
     "cross", "circle", "square", "triangle", "l1", "r1", "l2", "r2", "l3", "r3", "start", "select",
     "up", "down", "left", "right",
     "left_stick_up", "left_stick_down", "left_stick_left", "left_stick_right",
-    "right_stick_up", "right_stick_down", "right_stick_left", "right_stick_right", "mute"};
+    "right_stick_up", "right_stick_down", "right_stick_left", "right_stick_right", "mute", "screenshot"};
 constexpr const char* kControlLabels[kControlCount] = {
     "Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "L3 (left stick, pressed)", "R3 (right stick, pressed)",
     "START", "SELECT", "D-pad up", "D-pad down", "D-pad left", "D-pad right",
     "Left stick up", "Left stick down", "Left stick left", "Left stick right",
-    "Right stick up", "Right stick down", "Right stick left", "Right stick right", "Mute the sound"};
+    "Right stick up", "Right stick down", "Right stick left", "Right stick right", "Mute the sound", "Take a screenshot"};
 
 // Each control's button as the DualShock 2 reports it (PadState): its bit, and its place among the pressures (or -1).
 struct Ds2Button {
@@ -62,6 +62,8 @@ constexpr PadName kPadNames[] = {
     {"RT", "Pad RT", host::kPadRT},       {"L3", "Pad L3", host::kPadL3},        {"R3", "Pad R3", host::kPadR3},
     {"Misc", "Pad Share", host::kPadMisc}, {"P1", "Pad paddle P1", host::kPadP1}, {"P2", "Pad paddle P2", host::kPadP2},
     {"P3", "Pad paddle P3", host::kPadP3}, {"P4", "Pad paddle P4", host::kPadP4}, {"Touchpad", "Pad touchpad", host::kPadTouchpad},
+    {"RStickUp", "Pad right stick up", host::kPadRStickUp}, {"RStickDown", "Pad right stick down", host::kPadRStickDown},
+    {"RStickLeft", "Pad right stick left", host::kPadRStickLeft}, {"RStickRight", "Pad right stick right", host::kPadRStickRight},
 };
 
 std::string trim(const std::string& s) {
@@ -113,7 +115,7 @@ bool parse_binding(const std::string& text, Binding& b, std::string& why) {
                 b = {Binding::kPad, p.bit, {}};
                 return true;
             }
-        why = "'" + name + "' isn't a pad button (Up Down Left Right A B X Y Start Back Guide LB RB LT RT L3 R3 Misc P1 P2 P3 P4 Touchpad)";
+        why = "'" + name + "' isn't a pad button (Up Down Left Right A B X Y Start Back Guide LB RB LT RT L3 R3 Misc P1 P2 P3 P4 Touchpad RStickUp RStickDown RStickLeft RStickRight)";
         return false;
     }
     if (kind == "key") {
@@ -228,6 +230,12 @@ Settings default_settings() {
     }
     s.wheel.pad = default_pad_mapping(settings_game() == SettingsGame::tbg2);
     return s;
+}
+
+void default_control(Settings& s, Control c) {
+    const auto own = default_settings().controls[c];
+    for (auto& list : s.controls) std::erase_if(list, [&own](const Binding& b) { return std::find(own.begin(), own.end(), b) != own.end(); });
+    s.controls[c] = own;
 }
 
 void default_picture(Settings& s) {
@@ -440,7 +448,9 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         const std::string name = lower(trim(line.substr(0, eq)));
         // (Each of the DualShock's controls is checked by its own below; rumble, rumble_strength and stick_deadzone, as
         // every other section's settings, here: a second line silently winning over the first was a mistake unsaid.)
-        const bool scalar = section != "controls" || name == "stick_deadzone" || name == "rumble" || name == "rumble_strength" || name == "pause_on_disconnect" || name.starts_with("touch_") || name == "phone_rumble";
+        const bool scalar = section != "controls" || name == "stick_deadzone" || name == "rumble" || name == "rumble_strength" || name == "pause_on_disconnect" || name == "trigger_deadzone" ||
+                            name == "steering_reach" || name == "steering_gentle" || name == "key_steering" || name == "key_pedals" || name == "key_pedals_most" || name == "trigger_gentle" ||
+                            name == "tilt_steering" || name == "tilt_full" || name.starts_with("touch_") || name == "phone_rumble";
         if (!section.empty() && scalar && section != "?" && !scalar_seen.insert(section + "." + name).second)
             return fail("'" + name + "' is set twice");
         if (section.empty()) return fail("'" + name + "' comes before any [section]");
@@ -519,8 +529,8 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 else if (!number(s.render_resolution, 1, 4)) return fail("render_resolution is 1, 2, 3, 4 or window");
             } else if (name == "aspect_ratio") {
                 if (v != "auto" && v != "4:3" && v != "16:9" && v != "16:10" && v != "21:9" && v != "64:27" && v != "32:9")
-                    return fail("aspect_ratio is 4:3, 16:9, 16:10, 21:9 (64:27), 32:9 or auto");
-                s.aspect_ratio = v == "64:27" ? "21:9" : v;
+                    return fail("aspect_ratio is 4:3, 16:9, 16:10, 21:9, 32:9 or auto");
+                s.aspect_ratio = v == "64:27" ? "21:9" : v;  // (what 21:9 was before, in old files)
             } else if (name == "hud") {
                 if (v != "edges" && v != "middle" && v != "stretched") return fail("hud is edges, middle or stretched");
                 s.hud = v;
@@ -649,6 +659,15 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         }
         // [controls]
         if (name == "stick_deadzone") return number(s.stick_deadzone, 0, 50);
+        if (name == "trigger_deadzone") return number(s.trigger_deadzone, 0, 50);
+        if (name == "steering_reach") return number(s.steering_reach, 20, 100);
+        if (name == "steering_gentle") return number(s.steering_gentle, 0, 100);
+        if (name == "key_steering") return number(s.key_steering, 0, 1000);
+        if (name == "key_pedals") return number(s.key_pedals, 0, 2000);
+        if (name == "key_pedals_most") return number(s.key_pedals_most, 30, 100);
+        if (name == "trigger_gentle") return number(s.trigger_gentle, 0, 100);
+        if (name == "tilt_steering") return boolean(s.tilt_steering);
+        if (name == "tilt_full") return number(s.tilt_full, 10, 60);
         if (name == "rumble") return boolean(s.rumble);
         if (name == "pause_on_disconnect") return boolean(s.pause_on_disconnect);
         if (name == "rumble_strength") return number(s.rumble_strength, 0, 100);
@@ -670,8 +689,9 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         while (c < kControlCount && name != kControlNames[c]) ++c;
         if (c == kControlCount)
             return fail("'" + name + "' isn't one of the DualShock 2's controls (cross circle square triangle l1 r1 l2 r2 l3 r3 "
-                        "start select up down left right, left_stick_up/down/left/right, right_stick_up/down/left/right), mute "
-                        "or rumble, rumble_strength, pause_on_disconnect, stick_deadzone, touch_controls, touch_size, touch_opacity, "
+                        "start select up down left right, left_stick_up/down/left/right, right_stick_up/down/left/right), mute, screenshot "
+                        "or rumble, rumble_strength, pause_on_disconnect, stick_deadzone, trigger_deadzone, steering_reach, steering_gentle, "
+                        "key_steering, key_pedals, key_pedals_most, trigger_gentle, tilt_steering, tilt_full, touch_controls, touch_size, touch_opacity, "
                         "touch_left_handed, touch_places, touch_feel, phone_rumble");
         if (seen[c]) return fail("'" + name + "' is set twice");
         seen[c] = true;
@@ -791,7 +811,7 @@ std::string settings_text(const Settings& s) {
         "# render_resolution: the game drawn 1 to 4 times its own resolution each way (2: 1280 by 896), or window\n"
         "# (as many times as the window's height holds). Applies at once.\n"
         "render_resolution = " + (s.render_resolution == 0 ? std::string("window") : std::to_string(s.render_resolution)) + "\n"
-        "# aspect_ratio: 4:3 (the game's), 16:9, 16:10, 21:9 (ultrawide, 64:27), 32:9, or auto (the screen's own\n"
+        "# aspect_ratio: 4:3 (the game's), 16:9, 16:10, 21:9 (exactly that), 32:9, or auto (the screen's own\n"
         "# shape, at least 4:3): the streets seen wider, not stretched. Applies at once.\n"
         "aspect_ratio = " + s.aspect_ratio + "\n"
         "# hud: on a picture wider than 4:3, where the 2D goes: edges (each part of the driving HUD at the nearer\n"
@@ -859,6 +879,25 @@ std::string settings_text(const Settings& s) {
         "pause_on_disconnect = " + b(s.pause_on_disconnect) + "\n"
         "# The sticks' dead zone: this much of their travel from the centre, 0 to 50, reads as the centre.\n"
         "stick_deadzone = " + std::to_string(s.stick_deadzone) + "\n"
+        "# The triggers' dead zone, 0 to 50 percent: a trigger that doesn't come back all the way presses nothing. The\n"
+        "# rest of its pull is the whole pedal, from a light touch to the floor.\n"
+        "trigger_deadzone = " + std::to_string(s.trigger_deadzone) + "\n"
+        "# The left stick: how much of its travel turns the steering wheel the whole way (20 to 100 percent), and how\n"
+        "# much gentler it is near its middle (0 to 100).\n"
+        "steering_reach = " + std::to_string(s.steering_reach) + "\n"
+        "steering_gentle = " + std::to_string(s.steering_gentle) + "\n"
+        "# Keys on the left stick turn it over this many milliseconds (0: at once; up to 1000), and a key or a button\n"
+        "# on the accelerator or the brake presses it over this many (0: to the floor at once; up to 2000).\n"
+        "key_steering = " + std::to_string(s.key_steering) + "\n"
+        "key_pedals = " + std::to_string(s.key_pedals) + "\n"
+        "# How far they press it, 30 to 100 percent (the games scold a driver who floors a pedal).\n"
+        "key_pedals_most = " + std::to_string(s.key_pedals_most) + "\n"
+        "# A trigger's light pulls lighter: 0 as it is, to 100.\n"
+        "trigger_gentle = " + std::to_string(s.trigger_gentle) + "\n"
+        "# A controller with motion sensors, or a phone or tablet, steers the bus by being tilted like a wheel, while it\n"
+        "# is driven; tilt_full: the degrees that turn it the whole way, 10 to 60.\n"
+        "tilt_steering = " + b(s.tilt_steering) + "\n"
+        "tilt_full = " + std::to_string(s.tilt_full) + "\n"
         "# The controls drawn on the screen for fingers: auto (on a phone or tablet, once it is touched with no\n"
         "# controller connected), always, or off. Their size, 50 to 150 percent, how solid they are, 10 to 100\n"
         "# percent, and whether the bus is steered on the right.\n"
@@ -877,14 +916,16 @@ std::string settings_text(const Settings& s) {
         "# leaves it unused. The settings menu's Controls page sets them by pressing them.\n"
         "#   pad:<button>  a controller's button by an Xbox pad's names: Up Down Left Right A B X Y Start Back\n"
         "#                 Guide LB RB LT RT L3 R3 (LT and RT give the button the button their pull as its pressure);\n"
-        "#                 Misc (Share), P1 P2 P3 P4 (the paddles) and Touchpad where it has them\n"
+        "#                 Misc (Share), P1 P2 P3 P4 (the paddles) and Touchpad where it has them; RStickUp RStickDown\n"
+        "#                 RStickLeft RStickRight (the right stick, which presses a pedal as far as it is pushed)\n"
         "#   key:<name>    a key, as SDL names it: A-Z, 0-9, Up, Down, Left, Right, Space, Return, Backspace,\n"
         "#                 Tab, Left Shift, Keypad 8 ... (not Escape, F1, F3, F9 or F11: they're the program's)\n"
         "#   mouse         the mouse's left button\n"
         "# The face buttons are where they sit on the DualShock: cross at the bottom (an Xbox pad's A), circle on\n"
         "# the right (B). A controller's sticks are the DualShock's sticks; the left_stick_ and right_stick_ lines\n"
         "# are keys for them, each pushing its stick all the way. The pressure-sensitive buttons are pressed all\n"
-        "# the way by a button or a key, part way by a trigger. mute is the program's own: it switches the sound off and on.\n";
+        "# the way by a button or a key, part way by a trigger. mute and screenshot are the program's own: the sound off\n"
+        "# and on, and the picture to a file (as F12 does).\n";
     for (unsigned c = 0; c < kControlCount; ++c) {
         t += kControlNames[c];
         t += " =";
@@ -894,7 +935,7 @@ std::string settings_text(const Settings& s) {
     t += "\n"
          "[sound]\n"
          "# How loud, 0 to 100; stereo (false: mono); silent while another window has the keyboard\n"
-         "# (mute_unfocused); and the playback device, by name (empty: the system's default), from the next start.\n"
+         "# (mute_unfocused); and the playback device, by name (empty: the system's default).\n"
          "volume = " + std::to_string(s.volume) + "\n"
          "stereo = " + b(s.stereo) + "\n"
          "# The balance, -100 (left alone) to 100 (right alone); night mode: quiet things louder, loud ones held down;\n"
@@ -986,7 +1027,7 @@ float widescreen_factor(const Settings& s, float screen_aspect) {
     constexpr float k43 = 4.0f / 3.0f;
     if (s.aspect_ratio == "16:9") return (16.0f / 9.0f) / k43;
     if (s.aspect_ratio == "16:10") return (16.0f / 10.0f) / k43;
-    if (s.aspect_ratio == "21:9") return (64.0f / 27.0f) / k43;
+    if (s.aspect_ratio == "21:9") return (21.0f / 9.0f) / k43;
     if (s.aspect_ratio == "32:9") return (32.0f / 9.0f) / k43;
     if (s.aspect_ratio == "auto" && screen_aspect > 0.0f) return std::clamp(screen_aspect / k43, 1.0f, 4.0f);
     return 1.0f;
@@ -1106,11 +1147,16 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
 
 ControlTable control_table(const Settings& s, const std::function<int(const std::string&)>& key_code, std::vector<std::string>& unknown) {
     ControlTable t;
+    t.trigger_deadzone = s.trigger_deadzone, t.trigger_gentle = s.trigger_gentle, t.steering_reach = s.steering_reach, t.steering_gentle = s.steering_gentle;
     for (unsigned c = 0; c < kControlCount; ++c)
         for (const Binding& b : s.controls[c]) {
             ControlTable::Entry& e = t.entries[c];
             switch (b.kind) {
-                case Binding::kPad: e.pad |= b.pad; break;
+                case Binding::kPad:
+                    e.pad |= b.pad;
+                    t.right_stick_x |= (b.pad & (host::kPadRStickLeft | host::kPadRStickRight)) != 0;
+                    t.right_stick_y |= (b.pad & (host::kPadRStickUp | host::kPadRStickDown)) != 0;
+                    break;
                 case Binding::kMouse: e.mouse = true; break;
                 case Binding::kKey:
                     if (const int code = key_code(b.key); code >= 0) e.keys.push_back(code);
@@ -1121,45 +1167,84 @@ ControlTable control_table(const Settings& s, const std::function<int(const std:
     return t;
 }
 
-// How far a control is pressed, 0 to 1.
-static float pressed_by(const ControlTable::Entry& e, const HostInput& in) {
+// How far a control is pressed, 0 to 1, and whether by something that is only on or off (a key, a button, the mouse).
+struct Press {
+    float down = 0;
+    bool whole = false;
+};
+static Press pressed_by(const ControlTable& t, unsigned control, const HostInput& in) {
     constexpr uint32_t kTriggers = host::kPadLT | host::kPadRT;
-    constexpr float kHeld = 1.0f / 16;
-    float pull = 0;
-    if ((e.pad & host::kPadLT) && in.left_trigger > kHeld) pull = std::max(pull, std::min(in.left_trigger, 1.0f));
-    if ((e.pad & host::kPadRT) && in.right_trigger > kHeld) pull = std::max(pull, std::min(in.right_trigger, 1.0f));
-    if (e.pad & in.buttons & ~kTriggers) return 1.0f;
-    if (e.mouse && (in.buttons & host::kPadClick)) return 1.0f;
+    const ControlTable::Entry& e = t.entries[control];
+    if (e.pad & in.buttons & ~kTriggers) return {1.0f, true};
+    if (e.mouse && (in.buttons & host::kPadClick)) return {1.0f, true};
     if (in.key_down)
         for (const int code : e.keys)
-            if (in.key_down(code)) return 1.0f;
-    return pull;
+            if (in.key_down(code)) return {1.0f, true};
+    float pull = 0;
+    if (e.pad & host::kPadLT) pull = steered(trigger_travel(in.left_trigger, t.trigger_deadzone), 100, t.trigger_gentle);
+    if (e.pad & host::kPadRT) pull = std::max(pull, steered(trigger_travel(in.right_trigger, t.trigger_deadzone), 100, t.trigger_gentle));
+    for (const uint32_t way : kRightStickWays)
+        if (e.pad & way) pull = std::max(pull, right_stick_push(way, in.right_x, -in.right_y));
+    return {pull, false};
 }
 
-bool control_pressed(const ControlTable& t, const HostInput& in, Control c) { return pressed_by(t.entries[c], in) > 0; }
+// (The program's own, mute and screenshot, by a trigger or the right stick: from a good half of the way, not at a touch.)
+bool control_pressed(const ControlTable& t, const HostInput& in, Control c) {
+    const Press p = pressed_by(t, c, in);
+    return p.down > (c == kCtlMute || c == kCtlScreenshot ? 0.5f : 0.0f);
+}
 
-PadState compose(const ControlTable& t, const HostInput& in) {
-    const auto amount = [&](unsigned c) { return pressed_by(t.entries[c], in); };
+void KeyTravel::set_pedals(const WheelPadMapping& on, bool tbg2, unsigned layout) {
+    pedals[0] = on.accelerator, pedals[2] = on.brake;
+    // tbg1 in its standard controls takes either shoulder of each side.
+    const bool both = !tbg2 && layout == 0;
+    pedals[1] = !both ? kControlCount : on.accelerator == kCtlR2 ? kCtlR1 : kCtlR2;
+    pedals[3] = !both ? kControlCount : on.brake == kCtlL2 ? kCtlL1 : kCtlL2;
+}
+
+PadState compose(const ControlTable& t, const HostInput& in, KeyTravel* keys) {
+    std::array<Press, kControlCount> press;
+    for (unsigned c = 0; c < kControlCount; ++c) press[c] = pressed_by(t, c, in);
+    // A key's or a button's foot: down over a time (a trigger pulled further than it has come goes first).
+    if (keys) {
+        bool held[2] = {};
+        for (int i = 0; i < 4; ++i) held[i / 2] |= keys->pedals[i] < kControlCount && press[keys->pedals[i]].down > 0;
+        for (int i = 0; i < 4; ++i) {
+            if (keys->pedals[i] >= kControlCount) continue;
+            Press& p = press[keys->pedals[i]];
+            const float foot = keys->foot[i].press(p.whole, held[1 - i / 2], keys->pedals_ms, keys->now_ns) * float(std::clamp(keys->pedals_most, 30u, 100u)) / 100.0f;
+            p.down = p.whole ? foot : std::max(p.down, foot);
+        }
+    }
     PadState pad;
     for (unsigned c = 0; c < kButtonCount; ++c) {
-        const float a = amount(c);
+        const float a = press[c].down;
         if (a <= 0) continue;
         const Ds2Button& d = kDs2[c];
         pad.buttons |= d.bit;
         if (d.pressure >= 0) {
-            const auto p = static_cast<uint8_t>(std::lround(a * 255.0f));
+            const auto p = static_cast<uint8_t>(std::max(1L, std::lround(a * 255.0f)));  // (a button held has a pressure)
             pad.pressure[static_cast<size_t>(d.pressure)] = std::max(pad.pressure[static_cast<size_t>(d.pressure)], p);
         }
     }
-    float lx = in.left_x, ly = in.left_y, rx = in.right_x, ry = in.right_y;
-    if (amount(kCtlLeftUp) > 0) ly = 1;
-    if (amount(kCtlLeftDown) > 0) ly = -1;
-    if (amount(kCtlLeftLeft) > 0) lx = -1;
-    if (amount(kCtlLeftRight) > 0) lx = 1;
-    if (amount(kCtlRightUp) > 0) ry = 1;
-    if (amount(kCtlRightDown) > 0) ry = -1;
-    if (amount(kCtlRightLeft) > 0) rx = -1;
-    if (amount(kCtlRightRight) > 0) rx = 1;
+    float lx = steered(in.left_x, t.steering_reach, t.steering_gentle), ly = in.left_y;
+    float rx = t.right_stick_x ? 0.0f : in.right_x, ry = t.right_stick_y ? 0.0f : in.right_y;
+    // (Keys for both ways at once: the second of each pair goes first, as it always has.)
+    const auto push = [&press](float& axis, Control up, Control down) {
+        if (press[up].down > 0) axis = press[up].down;
+        if (press[down].down > 0) axis = -press[down].down;
+    };
+    push(ly, kCtlLeftUp, kCtlLeftDown);
+    if (const Press &l = press[kCtlLeftLeft], &r = press[kCtlLeftRight]; keys && keys->steering_ms && !(l.down > 0 && !l.whole) && !(r.down > 0 && !r.whole)) {
+        const float turned = keys->turn.turn(int(r.whole) - int(l.whole), keys->steering_ms, keys->now_ns);
+        if (std::abs(turned) > std::abs(lx) || l.whole || r.whole) lx = turned;
+    } else {
+        if (l.down > 0) lx = -l.down;
+        if (r.down > 0) lx = r.down;
+    }
+    push(ry, kCtlRightUp, kCtlRightDown);
+    if (press[kCtlRightLeft].down > 0) rx = -press[kCtlRightLeft].down;
+    if (press[kCtlRightRight].down > 0) rx = press[kCtlRightRight].down;
     // 0 to 255, 128 the middle, y down.
     const auto axis = [](float v) { return static_cast<uint8_t>(std::clamp(128.0f + v * 127.5f, 0.0f, 255.0f)); };
     pad.left_x = axis(lx), pad.left_y = axis(-ly);

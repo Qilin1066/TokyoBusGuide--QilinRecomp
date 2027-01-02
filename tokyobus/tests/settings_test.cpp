@@ -203,7 +203,7 @@ int main() {
     std::string error;
     check(parse_settings(text, back, error), ("the defaults don't read back: " + error).c_str());
     check(settings_text(back) == text, "the defaults read back differently");
-    for (unsigned c = 0; c < kControlCount; ++c) check(d.controls[c].empty() == (c == kCtlMute), "the DualShock's controls have a default, the program's own has none");
+    for (unsigned c = 0; c < kControlCount; ++c) check(d.controls[c].empty() == (c >= kCtlMute), "the DualShock's controls have a default, the program's own have none");
     check(parse_settings("", back, error) && settings_text(back) == text, "an empty file is the defaults");
 
     Settings changed = d;
@@ -230,6 +230,9 @@ int main() {
     changed.touch_feel = true, changed.phone_rumble = true;
     changed.touch_places[size_t(TouchPart::Gas)] = {-20, 35}, changed.touch_places[size_t(TouchPart::Settings)] = {0, -100};
     changed.controls[kCtlMute] = {{Binding::kKey, 0, "M"}};
+    changed.controls[kCtlScreenshot] = {{Binding::kPad, host::kPadRStickLeft, {}}};
+    changed.trigger_deadzone = 12, changed.steering_reach = 70, changed.steering_gentle = 40, changed.key_steering = 350, changed.key_pedals = 1200;
+    changed.tilt_steering = true, changed.tilt_full = 45;
     changed.controls[kCtlCross] = {{Binding::kMouse, 0, {}}, {Binding::kKey, 0, "Left Shift"}};
     changed.controls[kCtlR3].clear();
     check(parse_settings(settings_text(changed), back, error), ("changed settings don't read back: " + error).c_str());
@@ -251,7 +254,18 @@ int main() {
           "the colours, easing off");
     check(back.muted && back.balance == -35 && back.night_mode && !d.muted && d.balance == 0 && !d.night_mode, "the sound's switch, balance and night mode");
     check(back.touch_feel && back.phone_rumble && !d.touch_feel && !d.phone_rumble && back.touch_places == changed.touch_places, "the touch controls' feel and places");
-    check(back.controls[kCtlMute] == changed.controls[kCtlMute], "the mute key");
+    check(back.controls[kCtlMute] == changed.controls[kCtlMute] && back.controls[kCtlScreenshot] == changed.controls[kCtlScreenshot], "the mute key, the screenshot's");
+    check(back.trigger_deadzone == 12 && back.steering_reach == 70 && back.steering_gentle == 40 && back.key_steering == 350 && back.key_pedals == 1200 &&
+              back.tilt_steering && back.tilt_full == 45 && !d.tilt_steering && d.key_steering == 0 && d.key_pedals == 0,
+          "the steering and the pedals");
+    check(refused("[controls]\nkey_pedals = 1\nkey_pedals = 2\n", "line 3:") && refused("[controls]\nsteering_reach = 10\n", "line 2:"), "a pedal's time given twice, a wheel that hardly turns");
+    {
+        Settings one = default_settings();
+        one.controls[kCtlCross] = one.controls[kCtlL2], one.controls[kCtlL2].clear(), one.controls[kCtlSquare] = {{Binding::kKey, 0, "M"}};
+        default_control(one, kCtlL2);
+        check(one.controls[kCtlL2] == d.controls[kCtlL2] && one.controls[kCtlCross].empty() && one.controls[kCtlSquare].size() == 1,
+              "one control back to its default, its keys taken back, the others as they are");
+    }
     {
         ControlTable t;
         t.entries[kCtlMute].pad = host::kPadMisc;
@@ -336,12 +350,12 @@ int main() {
     check(refused("[display]\nhud = corners\n", "line 2:"), "a HUD place there isn't");
     check(refused("[display]\nhud_inset_x = 26\n", "line 2:"), "an inset over 25%");
     {
-        // The picture's shape, as a factor of 4:3: 16:9 is 4/3 of it, 21:9 (64:27) 16/9, 32:9 8/3; auto, the screen's,
+        // The picture's shape, as a factor of 4:3: 16:9 is 4/3 of it, 21:9 exactly 7/4 (what was 64:27 before), 32:9 8/3; auto, the screen's,
         // never narrower than 4:3.
         Settings w;
         std::string why;
         check(parse_settings("[display]\naspect_ratio = 64:27\n", w, why) && w.aspect_ratio == "21:9", "64:27 read as 21:9");
-        check(std::fabs(widescreen_factor(w, 0.0f) - 16.0f / 9.0f) < 1e-6f, "21:9: 16/9 of 4:3");
+        check(std::fabs(widescreen_factor(w, 0.0f) - 7.0f / 4.0f) < 1e-6f && std::fabs(render_settings_of(w, 0.0f).aspect - 21.0f / 9.0f) < 1e-6f, "21:9 is exactly 21:9");
         w.aspect_ratio = "16:9";
         check(std::fabs(widescreen_factor(w, 1.0f) - 4.0f / 3.0f) < 1e-6f, "16:9: 4/3 of 4:3");
         w.aspect_ratio = "32:9";
@@ -460,11 +474,11 @@ int main() {
                   p.pressure[kPressSquare] == 255 && p.pressure[kPressTriangle] == 255 && p.pressure[kPressR1] == 255 &&
                   p.pressure[kPressCircle] == 255 && p.pressure[kPressDown] == 255 && p.pressure[kPressRight] == 255,
               "the other buttons, and L3 and R3 with no pressure of their own");
-        // The triggers: held from a sixteenth of their pull, with it as their pressure; the digital bit alone is not it.
+        // The triggers: held past their dead zone, with the rest of their pull as their pressure; the digital bit alone is not it.
         in = keys({});
         in.right_trigger = 0.5f, in.left_trigger = 0.05f;
         p = compose(t, in);
-        check(p.buttons == kPs2R2 && p.pressure[kPressR2] == 128 && p.pressure[kPressL2] == 0, "RT half way: R2 at half pressure; LT under a sixteenth");
+        check(p.buttons == kPs2R2 && p.pressure[kPressR2] == 119 && p.pressure[kPressL2] == 0, "RT half way: R2 near half pressure; LT in its dead zone");
         in.buttons = host::kPadLT;
         in.left_trigger = 0.04f;
         p = compose(t, in);

@@ -78,7 +78,8 @@ motor, range or calibration commands are sent. Nothing of MOZA's is in the repos
 Each pedal is an axis with a released (`rest`) and floored (`full`) reading and dead zones at both ends (percent
 of the travel): "Find and calibrate" on the page listens for the axis moved most and records its range while the
 player presses it all the way and lets go. Unbound pedals on a device SDL calls a wheel are its axes 1 and 2
-(most bases with their own pedals), released where first seen. **Combined** pedals (one axis for both, old
+(most bases with their own pedals), released where first seen: in the axis's first report, not in the 0 SDL says before
+it (`reported`), which a pedal resting at its axis's end took for half pressed or floored. No pedal is pressed until then. **Combined** pedals (one axis for both, old
 wheels): the accelerator's side and the brake's are either side of the resting reading. Inverted pedals need
 nothing: `rest` above or below `full` both work. Dead zones are at most 45% at each end (the page's sliders stop there; the
 file's 0-100 is applied as at most 45); combined pedals have the brake side's own (`brake_deadzone_*`), on the page too. `pedal_travel`/`split_combined_pedals`.
@@ -133,13 +134,13 @@ are fatal (the game doesn't make them).
 | `steering_range` | 540 | degrees of the wheel for the game's full lock (30-3600) |
 | `steering_deadzone`, `steering_centre`, `steering_invert` | 0, 0, off | degrees; axis reading; |
 | `combined_pedals` | off | one axis for both pedals |
-| `accelerator`, `brake` (+ `_rest`, `_full`, `_deadzone_low`, `_deadzone_high`) | none, 0, 0, 3, 3 | an axis binding, its readings, percent |
+| `accelerator`, `brake` (+ `_rest`, `_full`, `_deadzone_low`, `_deadzone_high`, `_gentle`) | none, 0, 0, 3, 3, 0 | an axis binding, its readings, percent; `_gentle` up to 100: light presses lighter |
 | `button_<cross..right, extra1, extra2>` | none | `button:<guid>:<n>`, `hat:<guid>:<n>:<1/2/4/8>`, `axis:<guid>:<n>:<+1/-1>` |
 | `default_buttons` | on | the wheel's own buttons as a PlayStation wheel's |
 | `force_feedback`, `force_strength`, `centring`, `damper` | on, 70, 30, 10 | percent |
 | `game_forces`, `force_invert` | on, off | |
 | `tbg2_mode` | lgdev | `lgdev` or `pad` |
-| `pad_accelerator`, `pad_brake`, `pad_steering_gain` | r2, l2, 1 (tbg2: r1, l1, 1) | the wheel as the DualShock 2; an older file's `circle, cross` (the earlier default, neither game's pedals) reads as the game's default |
+| `pad_accelerator`, `pad_brake`, `pad_steering_gain` | r2, l2, 1 (tbg2: r1, l1, 1) | the wheel as the DualShock 2 (in tbg1's second and third controller layouts the pedals move with the game's: cross and square, the right stick; `pedal_controls`); an older file's `circle, cross` (the earlier default, neither game's pedals) reads as the game's default |
 
 ## Hooks other parts add
 

@@ -213,7 +213,7 @@ void test_code(const std::filesystem::path& folder, const std::vector<std::files
     // What of the menus' texts nobody reads on screen: files' names, ImGui's names, a report's text (it
     // stays English).
     const std::set<std::string_view> unseen = {
-        "settings ", "open", "close", "capture", "page=", "set=", "restore=", "no such setting", "screenshots", "captures", "tokyobus.log", "/frame_", "file://",
+        "settings ", "open", "close", "capture", "page=", "set=", "restore=", "no such setting", "screenshots", "captures", "tokyobus.log", "tokyobus.old.log", "/frame_", "file://",
         "pages", "bindings", "wheelbuttons", "wheel", "moza", "axis", "pad", "lgdev", "auto", "middle", "edges", "stretched", "custom", "original",
         " (Tokyo Bus Guide QilinRecomp ", "computer: ", " threads, ", " MB of memory\n", "graphics device: ", "driver: ", "Vulkan layers of other programs: ",
         "none", "render resolution: ", "the window's", " (as set)\n", "settings changed from the defaults: ", "frames captured: ",

@@ -155,9 +155,10 @@ If something doesn't work, [docs/troubleshooting.md](docs/troubleshooting.md) sa
 The same folder holds the rest of what the game keeps:
 
 - `tokyobus.log`: the last run's messages, written from the start. When something goes wrong, it says what; attach it
-  to a problem report.
+  to a problem report. `tokyobus.old.log` is the run before it: after a crash and a new start, the one that matters.
 - `memcards/card0`: the memory card, as a folder of the card's own files (back it up by copying the folder).
-- `save-backups/card0`: the card as it was before each of the last five runs changed it. F1's Play page, "Save
+- `save-backups/card0`: the card as it was before each of the last five runs changed it, and as it
+  was last on each of the last seven days. F1's Play page, "Save
   recovery", restores one ("Restore and restart").
 
 ## Licence
