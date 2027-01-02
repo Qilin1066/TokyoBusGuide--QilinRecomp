@@ -1522,10 +1522,14 @@ static void test_output() {
     CHECK(state->balance == 0 && !state->night);
     out.set_settings({50, true, false, true, -40, true});  // muted by the player, the volume kept; the balance and night mode
     CHECK(settles([&] { return state->muted && state->volume == 50 && state->balance == -40 && state->night && state->last_left == 1000 && state->last_right == 0; }));
+    out.choose_device("Headphones");
+    CHECK(settles([&] { return state->devices == 1; }));
+    out.choose_device("Headphones");  // (as every pass of the window's loop says it)
     out.set_settings({50, false, true});
     CHECK(settles([&] { return !state->muted && state->balance == 0 && !state->night; }));
     tokyobus::request_pause(true);
     CHECK(settles([] { return tokyobus::held_at(tokyobus::HoldPoint::sound); }));
+    CHECK(state->devices == 1);
     const uint64_t held = out.blocks();
     std::this_thread::sleep_for(50ms);
     CHECK(out.blocks() == held && tokyobus::held_at(tokyobus::HoldPoint::sound) && state->fades > 0);

@@ -60,6 +60,7 @@ public:
         short_ = {};
         return s;
     }
+    void choose_device(const std::string&) override { ++s_->devices; }
     void set_volume(unsigned percent, bool muted) override { s_->volume = percent, s_->muted = muted; }
     void set_shape(int balance, bool night) override { s_->balance = balance, s_->night = night; }
 
@@ -104,9 +105,9 @@ OutputSettings output_settings(const Settings& s) {
     return {std::min(s.volume, 100u), s.stereo, s.mute_unfocused, s.muted, std::clamp(s.balance, -100, 100), s.night_mode};
 }
 
-SoundOutput::SoundOutput(Source source, std::unique_ptr<AudioSink> sink, OutputSettings s)
+SoundOutput::SoundOutput(Source source, std::unique_ptr<AudioSink> sink, OutputSettings s, std::string device)
     : source_(std::move(source)), sink_(std::move(sink)), volume_(s.volume), stereo_(s.stereo), mute_unfocused_(s.mute_unfocused),
-      muted_(s.muted), night_(s.night), balance_(s.balance) {
+      muted_(s.muted), night_(s.night), balance_(s.balance), device_(std::move(device)) {
     if (!sink_) qilin::rt::fatal("sound: the mixer was given no output");
     // A system short of threads or memory for a moment: tried again a few times, 20 ms apart and longer. The sound
     // modules' timers run in the mixer, so the game can't go on without it (tbg2 waits for its sound driver for
@@ -187,6 +188,14 @@ void SoundOutput::run() {
                 prime = true;
             }
             continue;
+        }
+        if (device_changed_.exchange(false)) {
+            std::string name;
+            {
+                const std::lock_guard lock(device_mutex_);
+                name = device_;
+            }
+            sink_->choose_device(name);
         }
         const auto step = pacer.step(now_ns(), true);  // the SPU2 is always ready: it is computed on demand
         if (step.kind == qilin::host::AudioPacer::Step::Kind::wait) {

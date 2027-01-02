@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -36,6 +37,8 @@ public:
     virtual std::optional<size_t> queued_frames() = 0;
     virtual size_t pull_frames() const = 0;
     virtual void fade_out() = 0;
+    // Another playback device from now on ("": the system's default); may take as long as one takes to open.
+    virtual void choose_device(const std::string& name) { (void)name; }
     virtual void set_volume(unsigned percent, bool muted) = 0;
     // The balance, -100 (left alone) to 100 (right alone), and night mode (quiet things louder, loud ones held down).
     virtual void set_shape(int balance, bool night) { (void)balance, (void)night; }
@@ -60,7 +63,7 @@ struct NullSinkState {
     std::atomic<int> balance{0};
     std::atomic<bool> night{false};
     std::atomic<int16_t> last_left{0}, last_right{0};
-    std::atomic<uint32_t> fades{0};
+    std::atomic<uint32_t> fades{0}, devices{0};  // (devices chosen)
 };
 std::unique_ptr<AudioSink> make_null_sink(std::shared_ptr<NullSinkState> state, size_t pull = 512);
 
@@ -84,7 +87,7 @@ public:
     using Source = std::function<void(int16_t* left_right, size_t frames)>;
 
     // Starts the mixer thread.
-    SoundOutput(Source source, std::unique_ptr<AudioSink> sink, OutputSettings settings);
+    SoundOutput(Source source, std::unique_ptr<AudioSink> sink, OutputSettings settings, std::string device = {});
     ~SoundOutput();  // stops it
     // Asks the mixer to stop: false if it hasn't within `limit` (a thread of the game that waits for the disc holds the sound
     // modules' lock), and then this must be left as it is, as its end would wait for good.
@@ -94,6 +97,12 @@ public:
 
     // Any thread (the menu's, the window's).
     void set_settings(const OutputSettings& s);
+    // The playback device by its name, taken by the mixer before its next block (after a pause, where there is one).
+    void choose_device(const std::string& name) {
+        const std::lock_guard lock(device_mutex_);
+        if (name == device_) return;
+        device_ = name, device_changed_ = true;
+    }
     void set_focused(bool focused) { focused_.store(focused, std::memory_order_relaxed); }
 
     uint64_t blocks() const { return blocks_.load(std::memory_order_relaxed); }
@@ -120,6 +129,9 @@ private:
     std::atomic<uint64_t> blocks_{0};
     std::atomic<uint64_t> card_pulls_{0}, underruns_{0}, short_frames_{0}, late_wakes_{0}, forced_{0}, resyncs_{0};
     std::atomic<int64_t> latest_ns_{0};
+    std::mutex device_mutex_;
+    std::string device_;
+    std::atomic<bool> device_changed_{false};
     std::thread thread_;
 };
 

@@ -22,6 +22,7 @@ public:
     }
     size_t pull_frames() const override { return out_.pull_frames(); }
     void fade_out() override { out_.fade_out(); }
+    void choose_device(const std::string& name) override { out_.choose_device(name), notes(); }
     Shortfalls take_shortfalls() override {
         const qilin::host::AudioOut::PacedStats p = out_.take_paced_stats();
         return {p.pulls, p.underruns, p.short_frames};
