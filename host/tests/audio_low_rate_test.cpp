@@ -37,9 +37,11 @@ std::vector<int16_t> tone(double hz) {  // two seconds, both sides
     return samples;
 }
 
-// The loudest 20 ms of a tone as a device of `device_rate` plays it, against the tone's own level. (SDL's drivers for tests
-// have no device below 44.1 kHz: what the file got is put through SDL's own conversion to the low rate here.)
-double played(const fs::path& file, unsigned device_rate, double hz, bool paced) {
+// The loudest 20 ms of a tone as a device of `device_rate` plays it, against the tone's own level. Only the tone counts, or
+// what it is mirrored to: where a busy machine lets the sound run dry, its end is faded over 5 ms, which is no tone. (SDL's
+// drivers for tests have no device below 44.1 kHz: what the file got is put through SDL's own conversion to the low rate
+// here.) `told`: the rate the sound is given for.
+double played(const fs::path& file, unsigned device_rate, double hz, bool paced, unsigned told) {
     SDL_SetHintWithPriority(SDL_HINT_AUDIO_DISK_OUTPUT_FILE, file.string().c_str(), SDL_HINT_OVERRIDE);
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return -1;
     const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, static_cast<int>(kRate)};
@@ -52,7 +54,7 @@ double played(const fs::path& file, unsigned device_rate, double hz, bool paced)
     {
         const std::vector<int16_t> samples = tone(hz);
         qilin::host::AudioOut out(kRate);
-        out.take_device_rate_for_test(device_rate);
+        out.take_device_rate_for_test(told);
         constexpr size_t kPlayed = size_t{kRate} * 6 / 10;  // 0.6 s
         for (size_t at = 0; at + kBlock <= kPlayed; at += kBlock) {
             if (paced) {  // (all of it ahead: a machine too busy to keep a pace makes no gaps)
@@ -73,19 +75,20 @@ double played(const fs::path& file, unsigned device_rate, double hz, bool paced)
     int length = 0;
     if (!SDL_ConvertAudioSamples(&spec, reinterpret_cast<const Uint8*>(bytes.data()), static_cast<int>(bytes.size() / 4 * 4), &low, &sound, &length))
         return -1;
-    const size_t window = device_rate / 50;
+    const size_t window = device_rate / 50;  // (whole waves of every tone here)
+    const double heard = hz * 2 > device_rate ? device_rate - hz : hz, turn = 6.283185307179586 * heard / device_rate;
     double loudest = 0;
     for (size_t at = 0; (at + window) * 4 <= static_cast<size_t>(length); at += window) {
-        double sum = 0;
+        double with_cos = 0, with_sin = 0;
         for (size_t i = at; i < at + window; ++i) {
             int16_t left = 0;
             std::memcpy(&left, sound + i * 4, 2);
-            sum += double(left) * double(left);
+            with_cos += double(left) * std::cos(turn * double(i - at)), with_sin += double(left) * std::sin(turn * double(i - at));
         }
-        loudest = std::max(loudest, std::sqrt(sum / double(window)));
+        loudest = std::max(loudest, 2 * std::hypot(with_cos, with_sin) / double(window));
     }
     SDL_free(sound);
-    return loudest / (kLoud / std::sqrt(2.0));
+    return loudest / kLoud;
 }
 }  // namespace
 
@@ -127,10 +130,12 @@ int main() {
                           ("qilin_low_rate_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".raw");
     for (const bool paced : {false, true}) {
         const std::string way = paced ? "put: " : "push: ";
-        const double low = played(file, 16000, 1000, paced), high = played(file, 16000, 11000, paced), full = played(file, 48000, 11000, paced);
-        std::printf("%s1 kHz at 16 kHz %.3f, 11 kHz at 16 kHz %.3f, 11 kHz at 48 kHz %.3f\n", way.c_str(), low, high, full);
+        const double low = played(file, 16000, 1000, paced, 16000), high = played(file, 16000, 11000, paced, 16000),
+                     full = played(file, 48000, 11000, paced, 48000), untold = played(file, 16000, 11000, paced, 48000);
+        std::printf("%s1 kHz at 16 kHz %.3f, 11 kHz at 16 kHz %.3f (%.3f with nothing taken out), 11 kHz at 48 kHz %.3f\n", way.c_str(), low, high, untold, full);
         check(low > 0.95 && low < 1.05, way + "a 16 kHz device plays a 1 kHz tone as it is");
         check(high >= 0 && high < 0.05, way + "and an 11 kHz one not at all, rather than mirrored at 5 kHz");
+        check(untold > 0.5, way + "which this test would hear");
         check(full > 0.95 && full < 1.05, way + "a 48 kHz device plays it");
     }
     std::error_code ec;
