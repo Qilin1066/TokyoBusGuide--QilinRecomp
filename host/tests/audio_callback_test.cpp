@@ -169,17 +169,22 @@ int main() {
         AudioOut out;
         const std::vector<int16_t> sound(960 * 2, 1000);
         AudioOut::Stats sum{};
+        uint32_t called = 0;  // the device's requests in the gap
         const auto gap = [&](unsigned ms, bool rest) {
+            called = 0;
             for (const Uint64 end = SDL_GetTicks() + 300; SDL_GetTicks() < end; SDL_Delay(5)) out.push(sound.data(), 960, 48000);  // (more than is played: a turn can take 15 ms)
             (void)out.take_stats();
             if (rest) out.rest();
             SDL_Delay(ms);
+            // (The queue runs dry as the device plays it, not as time goes by: on a busy computer its thread can get no
+            // time for a second. 30 requests are more than is queued.)
+            for (const Uint64 end = SDL_GetTicks() + 10'000; (called += out.take_stats().callbacks) < 30 && SDL_GetTicks() < end;) SDL_Delay(10);
             out.push(sound.data(), 480, 48000);
             sum = out.take_stats();
         };
         gap(900, false);
         if (sum.stalls != 1 || sum.empty != 0 || sum.stall_ms < 890) {
-            std::printf("FAIL a game that stood still: stalls=%u (%.0f ms) empty=%u\n", sum.stalls, sum.stall_ms, sum.empty);
+            std::printf("FAIL a game that stood still: stalls=%u (%.0f ms) empty=%u, %u requests of the device\n", sum.stalls, sum.stall_ms, sum.empty, called);
             return 1;
         }
         gap(900, true);
