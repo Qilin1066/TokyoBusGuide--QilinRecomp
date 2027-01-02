@@ -45,7 +45,9 @@
 #include "qilin/host/layout.hpp"
 #include "qilin/host/linux_pads.hpp"
 #include "qilin/host/vulkan.hpp"
+#include "qilin/host/tilt.hpp"
 #include "qilin/host/wheel.hpp"
+#include "qilin/host/wheel_rest.hpp"
 #include "qilin/host/window_place.hpp"
 #include "qilin/host/window_watch.hpp"
 #include "qilin/host/driver_ahead.hpp"
@@ -439,6 +441,8 @@ struct Display::Impl {
         uint64_t join_order = 0;  // first observed press, including while all ports are occupied
         bool gyro = false;      // it has a gyroscope, and it is on
         bool gyro_tried = false;
+        bool accelerometer = false, accelerometer_on = false;  // (read_tilt)
+        TiltHand hand;
         bool excluded = false;  // the game reads it some other way (set_pad_excluded), as of the last poll
         uint32_t consumed_buttons = 0, menu_tapped = 0;
     };
@@ -547,11 +551,7 @@ struct Display::Impl {
         }
         const int axes = std::max(SDL_GetNumJoystickAxes(j), 0), button_count = std::max(SDL_GetNumJoystickButtons(j), 0);
         const int hats = std::max(SDL_GetNumJoystickHats(j), 0);
-        std::vector<int16_t> rest(size_t(axes), 0);
-        for (int a = 0; a < axes; ++a) {
-            Sint16 v = 0;
-            rest[size_t(a)] = SDL_GetJoystickAxisInitialState(j, a, &v) ? v : SDL_GetJoystickAxis(j, a);
-        }
+        const std::vector<int16_t> rest = axes_at_rest(j);
         const char* name = SDL_GetJoystickName(j);
         const std::string wheel_name = name ? name : "";
         SDL_CloseJoystick(j);
@@ -634,6 +634,50 @@ struct Display::Impl {
     unsigned deadzone = 25;  // the sticks' (set_stick_deadzone)
     float gyro[3] = {};      // rad/s
     bool gyro_ready = false;
+    // The tilt (read_tilt): the phone's own accelerometer, opened as it is first wanted.
+    bool tilt_wanted = false, device_sensor_asked = false, sensors_started = false;
+    SDL_Sensor* device_sensor = nullptr;
+    TiltHand device_hand;
+    float device_tilt = 0;
+    void read_device_tilt() {
+        device_tilt = 0;
+#if defined(__ANDROID__) || defined(QILIN_IOS)
+        if (!tilt_wanted) {
+            if (device_sensor) SDL_CloseSensor(std::exchange(device_sensor, nullptr));  // (it costs the battery)
+            device_sensor_asked = false;
+            return;
+        }
+        if (!std::exchange(device_sensor_asked, true)) {
+            if (!sensors_started) sensors_started = SDL_InitSubSystem(SDL_INIT_SENSOR);
+            int n = 0;
+            if (SDL_SensorID* const ids = sensors_started ? SDL_GetSensors(&n) : nullptr) {
+                for (int i = 0; i < n && !device_sensor; ++i)
+                    if (SDL_GetSensorTypeForID(ids[i]) == SDL_SENSOR_ACCEL) device_sensor = SDL_OpenSensor(ids[i]);
+                SDL_free(ids);
+            }
+            say(device_sensor ? "controllers: this device's tilt is read" : "controllers: this device can't say how it is tilted");
+        }
+        float at[3]{};
+        if (!device_sensor || !SDL_GetSensorData(device_sensor, at, 3)) return;
+        // (SDL's orientations as quarter turns to the left from upright.)
+        const auto quarters = [](SDL_DisplayOrientation o) {
+            return o == SDL_ORIENTATION_LANDSCAPE ? 1 : o == SDL_ORIENTATION_PORTRAIT_FLIPPED ? 2 : o == SDL_ORIENTATION_LANDSCAPE_FLIPPED ? 3 : 0;
+        };
+        const SDL_DisplayID screen = SDL_GetDisplayForWindow(window);
+        turn_to_screen(at[0], at[1], quarters(SDL_GetCurrentDisplayOrientation(screen)) - quarters(SDL_GetNaturalDisplayOrientation(screen)) + 4);
+        device_tilt = device_hand.follow(tilt_of(at[0], at[1], at[2]), SDL_GetTicks());
+#endif
+    }
+    void read_pad_tilt(Pad& pad) {
+        if (tilt_wanted != pad.accelerometer_on) {
+            pad.accelerometer_on = tilt_wanted;
+            pad.accelerometer = SDL_GamepadHasSensor(pad.pad, SDL_SENSOR_ACCEL) &&
+                                SDL_SetGamepadSensorEnabled(pad.pad, SDL_SENSOR_ACCEL, tilt_wanted) && tilt_wanted;
+        }
+        float at[3]{};
+        pad.state.tilt = pad.accelerometer && SDL_GetGamepadSensorData(pad.pad, SDL_SENSOR_ACCEL, at, 3)
+                             ? pad.hand.follow(tilt_of(at[0], at[1], at[2]), SDL_GetTicks()) : 0.0f;
+    }
     PhoneRumble phone_motor{say};
     bool gameplay_release_pending = false;
     Uint64 release_since = 0;  // when the wait began that is going on (0: not yet)
@@ -1383,6 +1427,8 @@ Display::~Display() {
         SDL_DestroyWindow(d.window);
         // Only what this display started: SDL_Quit would also end the sound
         // output's audio subsystem, which it owns and quits itself.
+        if (d.device_sensor) SDL_CloseSensor(d.device_sensor);
+        if (d.sensors_started) SDL_QuitSubSystem(SDL_INIT_SENSOR);
         SDL_QuitSubSystem(d.pads_left ? SDL_INIT_VIDEO : SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
     }
 }
@@ -1670,6 +1716,7 @@ bool Display::poll() {
     d.left_trigger = d.right_trigger = 0;
     d.gyro[0] = d.gyro[1] = d.gyro[2] = 0;
     d.gyro_ready = false;
+    d.read_device_tilt();
     for (Impl::Pad& pad : d.pads) {
         const bool excluded = d.pad_excluded && d.pad_excluded(static_cast<uint32_t>(pad.id));
         if (excluded == pad.excluded) continue;
@@ -1721,11 +1768,13 @@ bool Display::poll() {
         Display::PadState& r = pad.state;
         r.connected = true;
         r.controller_instance = pad.id;
+        r.wheel = std::find(d.mapped_wheels.begin(), d.mapped_wheels.end(), pad.id) != d.mapped_wheels.end();
         r.lx = unit(x), r.ly = unit(y);
         r.rx = unit(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX));
         r.ry = unit(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY));
         r.lt = std::max(0.0f, unit(lt)), r.rt = std::max(0.0f, unit(rt));
         r.buttons = held;
+        d.read_pad_tilt(pad);
         pad.analog_held = analog_pad_buttons(x, y, lt, rt, d.options.stick_as_dpad, pad.analog_held);
         constexpr uint32_t kDpad = kPadUp | kPadDown | kPadLeft | kPadRight;
         stick_dpad |= pad.analog_held & kDpad, real_dpad |= r.buttons & kDpad;
@@ -1913,6 +1962,8 @@ bool Display::gyro(float& x, float& y, float& z) const {
     x = d.gyro[0], y = d.gyro[1], z = d.gyro[2];
     return d.gyro_ready;
 }
+void Display::read_tilt(bool wanted) { impl_->tilt_wanted = wanted; }
+float Display::device_tilt() const { return focused() ? impl_->device_tilt : 0.0f; }
 bool Display::has_gyro() const {
     const Impl& d = *impl_;
     d.gyro_wanted = true;

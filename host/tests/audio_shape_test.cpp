@@ -85,7 +85,7 @@ int main() {
         const auto next = [&](unsigned n) { return (seed = seed * 1103515245u + 12345u) / 65536u % n; };
         float last[2] = {8000, -2000}, step = 0;
         for (int k = 0; k < 4000; ++k) {
-            if (next(6) == 0) shaper.set({next(2) != 0, next(2) != 0, int(next(201)) - 100});
+            if (next(6) == 0) shaper.set({next(2) != 0, next(2) != 0, int(next(201)) - 100, float(next(101)) / 100.0f});
             const size_t frames = 1 + next(700);
             part.resize(frames * 2);
             for (size_t i = 0; i < frames; ++i) part[i * 2] = 8000, part[i * 2 + 1] = -2000;
@@ -93,7 +93,29 @@ int main() {
             for (size_t i = 0; i < part.size(); ++i) step = std::max(step, std::fabs(part[i] - std::exchange(last[i & 1], part[i])));
         }
         std::printf("the largest step while the sound's settings change: %.1f of 8000\n", double(step));
-        check(step < 120, "changing the balance, mono and night mode makes no steps");
+        check(step < 120, "changing the volume, the balance, mono and night mode makes no steps");
+        shaper.jump({.volume = 0.5f});
+        part.assign(64, 8000);
+        shaper.process(part.data(), 32);
+        check(part[0] == 4000 && part[63] == 4000, "half the volume is half as loud");
+        shaper.set({.volume = 0});
+        part.assign(2 * 4800, 8000);
+        shaper.process(part.data(), 4800);
+        check(part[2] > 3900 && part.back() == 0, "the mute goes to silence, not at once");
+    }
+    {
+        // The queue running out and filling again: silence is reached and left in small steps.
+        AudioEdges edges;
+        edges.set_rate(48000);
+        std::vector<int16_t> sound(2 * 480, 12000), tail;
+        edges.play(sound.data(), 480);
+        check(sound[0] == 50 && sound[2 * 239] == 12000 && sound.back() == 12000, "the first sound comes in over 5 ms");
+        check(edges.fall(tail) && tail.size() == 2 * 240 && tail[0] == 11950 && tail.back() == 0, "the last goes out over 5 ms");
+        check(!edges.fall(tail), "once");
+        sound.assign(2 * 480, 12000);
+        edges.play(sound.data(), 100);
+        edges.play(sound.data() + 200, 380);
+        check(sound[0] == 50 && sound[198] == 5000 && sound[200] == 5050 && sound[2 * 300] == 12000, "and the next comes in again, across blocks");
     }
     std::puts(failures ? "audio_shape_test: FAILED" : "audio_shape_test: ok");
     return failures ? 1 : 0;

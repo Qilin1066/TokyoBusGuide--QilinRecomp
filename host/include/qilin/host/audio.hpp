@@ -159,6 +159,40 @@ private:
     }
 };
 
+// No click where the queue runs out and where it comes back: the last sound goes to silence over 5 ms instead of
+// stopping where its wave stood, and the first after a gap comes in over 5 ms (the menu opening and closing, a load).
+class AudioEdges {
+public:
+    void set_rate(unsigned rate) { frames_ = std::max(size_t{1}, size_t{rate} / 200), reset(); }
+    // Other sound follows, from silence.
+    void reset() { rise_ = 0, last_ = {}; }
+    size_t fade_frames() const { return frames_; }
+    bool rising() const { return rise_ < frames_; }
+    void play(int16_t* lr, size_t frames) {
+        for (size_t i = 0; i < frames && rise_ < frames_; ++i) {
+            const float gain = float(++rise_) / float(frames_);
+            lr[2 * i] = static_cast<int16_t>(float(lr[2 * i]) * gain), lr[2 * i + 1] = static_cast<int16_t>(float(lr[2 * i + 1]) * gain);
+        }
+        if (frames) last_ = {lr[2 * frames - 2], lr[2 * frames - 1]};
+    }
+    // The queue ran out: what is played after its last frame (fade_frames() of it), or nothing where that was silent.
+    bool fall(std::vector<int16_t>& out) {
+        const auto last = std::exchange(last_, {});
+        rise_ = 0;
+        if (last[0] == 0 && last[1] == 0) return false;
+        out.resize(frames_ * 2);
+        for (size_t i = 0; i < frames_; ++i) {
+            const float gain = 1.0f - float(i + 1) / float(frames_);
+            out[2 * i] = static_cast<int16_t>(float(last[0]) * gain), out[2 * i + 1] = static_cast<int16_t>(float(last[1]) * gain);
+        }
+        return true;
+    }
+
+private:
+    size_t frames_ = 240, rise_ = 0;
+    std::array<int16_t, 2> last_{};
+};
+
 // What a device of a low rate can't play, taken out before SDL makes its rate of the sound. SDL's resampler has no such
 // filter: on a Bluetooth headset whose microphone is in use (16 or 24 kHz, "hands-free") everything above half its rate
 // came back mirrored, as loud as it was. Eight poles at 0.42 of the device's rate; for devices of 40 kHz and more nothing
@@ -226,6 +260,7 @@ private:
 struct AudioShape {
     bool mono = false, night = false;
     int balance = 0;  // -100 (left only) to 100 (right only)
+    float volume = 1.0f;  // 0 to 1, after the rest (the night mode hears the game's own levels)
     bool operator==(const AudioShape&) const = default;
 };
 
@@ -243,6 +278,7 @@ public:
         want_[kRight] = std::min(1.0f, 1.0f + b);
         want_[kMono] = s.mono ? 1.0f : 0.0f;
         want_[kNight] = s.night ? 1.0f : 0.0f;
+        want_[kVolume] = std::clamp(s.volume, 0.0f, 1.0f);
     }
     void jump(const AudioShape& s) {
         set(s);
@@ -251,7 +287,7 @@ public:
         night_gain_ = 1;
     }
     bool idle() const {
-        return now_[kLeft] == 1 && now_[kRight] == 1 && now_[kMono] == 0 && now_[kNight] == 0 &&
+        return now_[kLeft] == 1 && now_[kRight] == 1 && now_[kVolume] == 1 && now_[kMono] == 0 && now_[kNight] == 0 &&
                std::equal(std::begin(want_), std::end(want_), std::begin(now_));
     }
     // T: int16_t, or float in the same units.
@@ -286,8 +322,8 @@ public:
             night_gain_ = to;
             for (size_t i = 0; i < n; ++i) {
                 T* const f = block + i * ch;
-                const float gain = from + (to - from) * float(i + 1) / float(n);
                 const float done = float(i + 1);
+                const float gain = (from + (to - from) * done / float(n)) * (was[kVolume] + by_sample[kVolume] * done);
                 const float left = was[kLeft] + by_sample[kLeft] * done, right = was[kRight] + by_sample[kRight] * done,
                             mono = was[kMono] + by_sample[kMono] * done;
                 float v[2 * 2] = {};  // (GCC 14 can't tell that `pairs` is the same in both loops)
@@ -303,7 +339,7 @@ public:
         }
     }
 private:
-    enum { kLeft, kRight, kMono, kNight, kValues };
+    enum { kLeft, kRight, kMono, kNight, kVolume, kValues };
     static constexpr size_t kBlock = 32;
     // Night mode: a third of the change in level over -20 dB, everything twice as loud. The level rises within 5 ms
     // and falls over half a second, so the gain doesn't pump with every note.
@@ -328,7 +364,7 @@ private:
     }
     unsigned rate_ = 48000;
     float step_ = 1.0f / 480, level_ = 0, night_gain_ = 1;
-    float now_[kValues] = {1, 1, 0, 0}, want_[kValues] = {1, 1, 0, 0};
+    float now_[kValues] = {1, 1, 0, 0, 1}, want_[kValues] = {1, 1, 0, 0, 1};
 };
 
 class AudioOut {
@@ -354,6 +390,10 @@ public:
     // Whether there is a device playing what is given. While there is none,
     // queued_frames() is 0 and means nothing.
     bool playing() const;
+    // Another device than the one asked for so far ("": the system's default), while it plays: the old one goes on until
+    // the new one has started. One that isn't there is taken when it comes. Waits for the device to open: not for a
+    // thread that draws.
+    void choose_device(const std::string& name);
     // The device in use, by its name ("" when it's the system's default).
     std::string device() const;
 
@@ -384,6 +424,9 @@ public:
     // The device stopped (true) or playing again: for an app sent to the
     // background (iPadOS). A device opened again meanwhile stays as asked.
     void set_paused(bool paused);
+    // No sound comes for now, on purpose (the game stands still, its menu is open): the queue running out is no fault.
+    // Until the next push().
+    void rest() { resting_.store(true, std::memory_order_relaxed); }
 
     double target_ms() const { const std::lock_guard lock(device_mutex_); return target_ms_; }
     // Of it, what a queue that kept running dry has added for now (audio_cushion.hpp), 0 to 40.
@@ -395,6 +438,11 @@ public:
     struct Stats {
         double average_ms = 0, max_ms = 0, ratio = 1, dropped_ms = 0;
         uint32_t pushes = 0, empty = 0, dropped = 0, callbacks = 0;
+        // `empty` by what was behind it, known once sound comes again: it came late (this thread woken late: the
+        // computer busy), or in time and the card took more than was queued. Not in `empty`: the game stood still
+        // (`stalls`, and how long the longest was), or there was no sound to come (rest()).
+        uint32_t late = 0, card = 0, stalls = 0;
+        double stall_ms = 0;
         uint32_t open_failures = 0, recoveries = 0;
         double outage_ms = 0;  // submitted sound discarded while no stream was available
     };
@@ -437,7 +485,6 @@ private:
     void unavailable(const char* reason);
     void mark_failed(const char* reason);
     void note(std::string text);
-    void apply_gain();  // device_mutex_ held
     void set_target(uint64_t now_ms);  // lifecycle and stream locks held: the target with the cushion
     mutable std::mutex device_mutex_;  // pointer/lifecycle, then SDL stream lock
     bool audio_initialized_ = false, warned_ = false, paused_ = false;
@@ -473,13 +520,18 @@ private:
     std::chrono::nanoseconds preferred_backoff_{std::chrono::seconds(1)};
     double smoothed_ms_ = kTargetMs, ratio_ = 1.0;  // the pushing thread's own
     // SDL stream lock protects the queue, format and resampler state, including callbacks.
-    std::atomic<float> gain_{1.0f};  // as asked for
-    float applied_gain_ = 1.0f;      // as the stream has it (device_mutex_)
+    std::atomic<unsigned> volume_{100};  // as asked for, percent
+    unsigned applied_volume_ = 100;      // as shaper_ has it
     AudioQueue queue_{0, 0};
     AudioBandLimit band_limit_;       // for a device of a low rate (give)
     std::atomic<unsigned> shape_{100};  // as asked for: the balance and 100, 256 for mono, 512 for night mode
     unsigned applied_shape_ = 100;      // as shaper_ has it
     AudioShaper shaper_;
+    AudioEdges edges_;                // push()'s (stream lock)
+    std::vector<int16_t> edged_;      // feed's
+    bool dry_ = false;                // ran out, and no sound since (stream lock)
+    std::atomic<bool> resting_{false};
+    std::atomic<uint32_t> late_{0}, card_short_{0}, stalls_{0}, stall_most_ms_{0};
     std::vector<int16_t> limited_;    // give's
     unsigned device_rate_ = 0;        // the device's own (0: not known)
     unsigned test_device_rate_ = 0;   // take_device_rate_for_test's

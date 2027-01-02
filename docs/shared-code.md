@@ -68,6 +68,15 @@ What a game's own code calls of the host layer around its loop (`dreamcast/src/p
 
 A Dreamcast port's `main` calls `program::tell_stop` after it has printed a stop's report.
 
+What a Dreamcast port's `main` tells the menu and the controls before `video::start`, where it is so for its game:
+
+- `Menu::set_control_note(control, ControlNote::...)`: what a control does (gas, brake, gears, reverse, horn, view), said on the Controls page and on the buttons drawn on the screen. With R as the gas, a tilt steers only while the gas or the brake is in use (`steering.hpp`, `WhileDriving`); in a game without a gas it always does.
+- `video::set_paddles(left, right)`: the Dreamcast buttons a wheel's paddles press.
+- `Menu::explain_frame_rate(true)`: another release whose frame rates aren't known, so the Display page says why it offers none.
+- `game::has_language(1 to 4)`: the languages the disc has; the Game page offers a choice from two on.
+
+The log goes by one line of a game's own runtime: `rt::end` writes "the program ends here" to the log (without it the next start says that the run before was ended from outside).
+
 Tokyo Bus Guide includes `host/host.cmake` from `cmake/parts/00-base.cmake` (its paths are its own folder's) and calls `qilin_host_library(tokyobus "Tokyo Bus Guide")` and `qilin_host_tests(tokyobus KIT_GAME tokyobus1 EXE tokyobus_tbg1)`; its program sets `tokyobus1` or `tokyobus2` with `set_app_name`, and `TOKYOBUS_SAVE_DIR` is its variable. It defines `qilin_warnings` and `QILIN_IOS` as the others do.
 
 ### C++

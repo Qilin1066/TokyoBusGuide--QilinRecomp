@@ -223,6 +223,11 @@ function(qilin_host_tests game)
     target_link_libraries(qilin_padtest PRIVATE qilin_host_${game} SDL3::SDL3-static qilin_warnings)
     add_test(NAME qilin_padtest COMMAND qilin_padtest)
     set_tests_properties(qilin_padtest PROPERTIES SKIP_RETURN_CODE 77)
+    # A wheel's pedals, found though its first report comes late (SDL's virtual joystick; no window).
+    add_executable(qilin_wheel_rest_test ${dir}/tests/wheel_rest_test.cpp)
+    target_link_libraries(qilin_wheel_rest_test PRIVATE qilin_host_${game} SDL3::SDL3-static qilin_warnings)
+    add_test(NAME qilin_wheel_rest_test COMMAND qilin_wheel_rest_test)
+    set_tests_properties(qilin_wheel_rest_test PROPERTIES SKIP_RETURN_CODE 77)
     # The data folder under a name outside the ANSI code page (read as Unicode on
     # Windows), with a save and a settings file in it: named by QILIN_SAVE_DIR, and
     # by the game's own variable, which comes first.

@@ -164,6 +164,40 @@ int main() {
         }
         std::printf("a device held for 1.8 s: the longest turn %d ms\n", static_cast<int>(longest));
     }
+    {
+        // Why the queue ran dry: the sound late, the game standing still, or nothing to come.
+        AudioOut out;
+        const std::vector<int16_t> sound(960 * 2, 1000);
+        AudioOut::Stats sum{};
+        const auto gap = [&](unsigned ms, bool rest) {
+            for (const Uint64 end = SDL_GetTicks() + 300; SDL_GetTicks() < end; SDL_Delay(5)) out.push(sound.data(), 960, 48000);  // (more than is played: a turn can take 15 ms)
+            (void)out.take_stats();
+            if (rest) out.rest();
+            SDL_Delay(ms);
+            out.push(sound.data(), 480, 48000);
+            sum = out.take_stats();
+        };
+        gap(900, false);
+        if (sum.stalls != 1 || sum.empty != 0 || sum.stall_ms < 890) {
+            std::printf("FAIL a game that stood still: stalls=%u (%.0f ms) empty=%u\n", sum.stalls, sum.stall_ms, sum.empty);
+            return 1;
+        }
+        gap(900, true);
+        if (sum.stalls != 0 || sum.empty != 0) {
+            std::printf("FAIL a pause is counted: stalls=%u empty=%u\n", sum.stalls, sum.empty);
+            return 1;
+        }
+        // Another device while it plays; one that isn't there; and back.
+        const auto devices = AudioOut::playback_devices();
+        out.choose_device("A device that isn't there");
+        if (!out.playing() || !out.device().empty()) { std::puts("FAIL a device that isn't there stops the sound"); return 1; }
+        if (!devices.empty()) {
+            out.choose_device(devices.front());
+            if (!out.playing() || out.device() != devices.front()) { std::puts("FAIL the named device isn't taken while it plays"); return 1; }
+            out.choose_device("");
+            if (!out.playing() || !out.device().empty()) { std::puts("FAIL back to the default device"); return 1; }
+        }
+    }
     std::puts("outage recovery, subsystem ownership, concurrent callbacks, formats, volume, shutdown and a device that stops: passed");
     return 0;
 }

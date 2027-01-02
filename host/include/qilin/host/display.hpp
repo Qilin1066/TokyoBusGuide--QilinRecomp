@@ -94,6 +94,8 @@ public:
         uint32_t buttons = 0;
         float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
         uint32_t controller_instance = 0;  // connection ID, changes on reconnect
+        bool wheel = false;  // a steering wheel: its paddles are LB and RB, its pedals the triggers
+        float tilt = 0;  // the right side down, in radians (read_tilt; 0 without a sensor)
     };
     // A player's pad: port A's (0) or another player's (1-3). Every
     // controller SDL lists is opened; each takes a place when it first has a
@@ -142,6 +144,10 @@ public:
     // without a finite sample from a pad. has_gyro reports sensor availability.
     bool gyro(float& x, float& y, float& z) const;
     bool has_gyro() const;
+    // Whether the next polls read how far the controllers, and a phone or tablet itself, are tilted (tilt.hpp): off
+    // until asked for. PadState::tilt, and the device's own here.
+    void read_tilt(bool wanted);
+    float device_tilt() const;
     // Whether the window has the keyboard's focus (headless: always). While
     // another window has it, the buttons, keys and pads all read as nothing
     // held, and no pad rumbles.

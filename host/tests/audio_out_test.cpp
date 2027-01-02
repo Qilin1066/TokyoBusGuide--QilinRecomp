@@ -152,6 +152,20 @@ int main() {
         }
     }
     {
+        // Another device while it plays.
+        const auto devices = AudioOut::playback_devices();
+        AudioOut out(48000);
+        check(out.playing() && out.device().empty(), "the system's default at first");
+        if (!devices.empty()) {
+            out.choose_device(devices.front());
+            check(out.playing() && out.device() == devices.front(), "the device chosen while it plays is used at once");
+        }
+        out.choose_device("A device that isn't there");
+        check(out.playing() && out.device().empty(), "one that isn't there: the default");
+        out.choose_device("");
+        check(out.playing() && out.device().empty(), "and the default again");
+    }
+    {
         // A device asked for by a name nothing has: the system's default.
         AudioOut out(48000, "A device that isn't there");
         check(out.playing() && out.device().empty(), "a device that isn't connected: the system's default");

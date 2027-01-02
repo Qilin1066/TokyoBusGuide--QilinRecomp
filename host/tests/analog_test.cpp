@@ -1,6 +1,7 @@
 #include "qilin/host/analog.hpp"
 #include "qilin/host/controller_key.hpp"
 #include "qilin/host/pad.hpp"
+#include "qilin/host/tilt.hpp"
 #include <cstdio>
 #include <cmath>
 #include <limits>
@@ -12,6 +13,24 @@ int main() {
         std::printf("%s %s\n", ok ? "ok" : "FAIL", what);
         if (!ok) ++failures;
     };
+    {
+        const auto near = [](float a, float b) { return std::abs(a - b) < 0.01f; };
+        check(near(tilt_of(0, 9.8f, 0), 0) && near(tilt_of(0, 0, 9.8f), 0), "level, upright or flat");
+        check(near(tilt_of(-4.9f, 8.487f, 0), 0.5236f) && near(tilt_of(4.9f, 0, 8.487f), -0.5236f), "the right side down 30 degrees, and the left");
+        check(tilt_of(0, 0, 0) == 0 && tilt_of(std::numeric_limits<float>::quiet_NaN(), 1, 0) == 0, "no sample is no tilt");
+        // A phone turned a quarter to the left: its right edge (+x) is up; then its top edge is the right side, down a little.
+        float x = 9.8f, y = 0;
+        turn_to_screen(x, y, 1);
+        check(near(x, 0) && near(y, 9.8f), "a phone held across, level");
+        x = 8.487f, y = 4.9f;
+        turn_to_screen(x, y, 1);
+        check(near(tilt_of(x, y, 0), 0.5236f), "a phone held across, its right side down");
+        x = -8.487f, y = -4.9f;
+        turn_to_screen(x, y, 3);
+        check(near(tilt_of(x, y, 0), 0.5236f), "and held the other way round");
+        TiltHand hand;
+        check(near(hand.follow(0.5f, 1000), 0.5f) && hand.follow(0.0f, 1010) > 0.3f && near(hand.follow(0.0f, 1400), 0), "a tremble is smoothed, a turn followed");
+    }
     {
         const std::map<std::string, std::string> known{{"model:n:previous:2", "HID#A"}};
         check(controller_key("model:n:new", "HID#A", {}, known) == "model:n:previous:2",
