@@ -81,6 +81,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Steering wheels whose base reports its pedals late: a pedal nobody had touched counted as half pressed, or as floored.
 - Tokyo Bus Guide 1: no more thin black and blue lines over the title and the menus.
 - The brake and the accelerator begin at a light touch of the trigger or pedal. They jumped from nothing to a sixteenth of the way, and the pedals on a phone's screen to a quarter.
+- The screen changing its mode just as the game starts (full screen, a monitor waking up) no longer ends the start with an error about the graphics card.
 
 ## [0.4.0] - 2026-12-27
 

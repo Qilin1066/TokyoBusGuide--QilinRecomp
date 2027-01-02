@@ -206,6 +206,11 @@ function(qilin_host_tests game)
     target_link_libraries(qilin_vktest PRIVATE qilin_host_${game} qilin_warnings)
     add_test(NAME qilin_vktest COMMAND qilin_vktest)
     set_tests_properties(qilin_vktest PROPERTIES SKIP_RETURN_CODE 77)
+    # The hidden window's surface lost three times before a graphics card is chosen: made again. (It ended the start.)
+    add_executable(qilin_first_surfaces_test ${dir}/tests/first_surfaces_test.cpp)
+    target_link_libraries(qilin_first_surfaces_test PRIVATE qilin_host_${game} SDL3::SDL3-static qilin_warnings)
+    add_test(NAME qilin_first_surfaces_test COMMAND qilin_first_surfaces_test)
+    set_tests_properties(qilin_first_surfaces_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 ENVIRONMENT QILIN_LOSE_FIRST_SURFACES=3)
     # The pipeline cache's file: its header checks, then on a device the saver
     # thread, a failed write kept pending, the end's write. Skips (77) after the
     # header checks where there's no Vulkan 1.3 device (a failure with
